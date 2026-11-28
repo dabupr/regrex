@@ -23,4 +23,4 @@ A reported formula counts for a relation when every column it uses belongs to th
 
 ## Results on 2026-11-28
 
-27 of 31 relations found, 2 false positives (both in `exercise.csv`), 85 s in total on 4 cores (19 s of it on `track.csv`, 5 s on `track.csv` with `switches.csv`). Missing: four Feynman equations with square roots of differences or sums of terms. The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).
+27 of 31 relations found, no false positive, 85 s in total on 4 cores (19 s of it on `track.csv`, 5 s on `track.csv` with `switches.csv`). Missing: four Feynman equations with square roots of differences or sums of terms. The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).

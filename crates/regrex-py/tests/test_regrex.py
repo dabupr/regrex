@@ -131,7 +131,10 @@ def test_quick_scan_file():
     report = regrex.scan_file(DATA / "invoices.csv", ignore=["invoice"], max_size=3, quick=True)
     assert report["quick"]["sample_rows"] == 60
     assert report["quick"]["dropped"] == []
-    assert {d["column"] for d in report["derived"]} >= {"price", "subtotal"}
+    derived = {d["column"]: d for d in report["derived"]}
+    assert "subtotal" in derived
+    # price = subtotal / quantity is the same relation, listed with it.
+    assert {"column": "price", "formula": "subtotal / quantity"} in derived["subtotal"]["equivalent"]
 
 
 def test_describe_file_gives_the_structure(tmp_path):
