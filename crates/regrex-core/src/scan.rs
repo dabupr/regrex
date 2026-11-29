@@ -534,7 +534,7 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
     let tolerance = |r: usize| 1e-9 * ys[r].abs().max(1.0);
     let sample = spread(&rows, COPY_SAMPLE_ROWS);
     let needed = (sample.len() * 3).div_ceil(4);
-    let (a, b) = COPY_SCALES.iter().find_map(|&a| {
+    let Some((a, b)) = COPY_SCALES.iter().find_map(|&a| {
         let mut offsets: Vec<f64> = sample.iter().map(|&r| ys[r] - a * xs[r]).collect();
         offsets.sort_by(f64::total_cmp);
         let mut b = offsets[offsets.len() / 2];
@@ -547,7 +547,9 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
             .count()
             >= needed;
         fits.then_some((a, b))
-    })?;
+    }) else {
+        return about_the_same(table, x, y, config, &rows);
+    };
     let mut formula = Expr::Var(x);
     if a == -1.0 {
         formula = Expr::unary(crate::expr::UnaryOp::Neg, formula);
@@ -564,6 +566,62 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
     let mut found = derived(table, y, formula, &rows, &matched);
     found.copy = true;
     explains_more_than_the_usual_value(table, y, config, &rows, &found).then_some(found)
+}
+
+/// `y` is about `x`: the same point measured twice, a few centimetres
+/// apart on coordinates kilometres wide. Both columns must be far from
+/// zero for their spread (coordinates, not small measurements), and `y`
+/// within a ten-thousandth of its range of `x` in enough rows.
+fn about_the_same(
+    table: &Table,
+    x: usize,
+    y: usize,
+    config: &ScanConfig,
+    rows: &[usize],
+) -> Option<DerivedColumn> {
+    if table.is_timestamp(x) || table.is_timestamp(y) {
+        return None;
+    }
+    let (xs, ys) = (&table.columns[x], &table.columns[y]);
+    let range = |c: &[f64]| {
+        let (lo, hi) = rows
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+                (lo.min(c[r]), hi.max(c[r]))
+            });
+        (lo, hi - lo)
+    };
+    let ((ylo, yr), (xlo, xr)) = (range(ys), range(xs));
+    // Far from zero: the values are at least ten times their range.
+    if !(yr > 0.0 && xr > 0.0 && ylo.abs() >= 10.0 * yr && xlo.abs() >= 10.0 * xr) {
+        return None;
+    }
+    let limit = 1e-4 * yr;
+    let mut errors: Vec<(usize, f64)> = rows.iter().map(|&r| (r, (ys[r] - xs[r]).abs())).collect();
+    let matched: Vec<usize> = errors
+        .iter()
+        .filter(|e| e.1 <= limit)
+        .map(|e| e.0)
+        .collect();
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+        return None;
+    }
+    errors.retain(|e| e.1 <= limit);
+    let largest = errors.iter().map(|e| e.1).fold(0.0, f64::max);
+    // Written with two significant digits, rounded up.
+    let within = {
+        let p = 10f64.powi(largest.log10().floor() as i32 - 1);
+        (largest / p).ceil() * p
+    };
+    let mut found = derived(table, y, Expr::Var(x), rows, &matched);
+    found.formula_text = format!(
+        "about {} (within {})",
+        table.names[x],
+        crate::expr::format_number(within)
+    );
+    found.copy = true;
+    found.within = Some(within);
+    Some(found)
 }
 
 /// Looks for a formula that computes column `target` from the others.
@@ -1499,9 +1557,19 @@ pub(crate) fn row_tolerance<'a>(
     } else {
         config.rel_tolerance
     };
+    // Far from zero, the relative error is taken of the column's range:
+    // coordinates near 4 580 000 m spread over 15 km are not right within
+    // 4.6 m, which any formula of the other coordinate gets.
+    let (lo, hi) = table.columns[target]
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    let range = if hi > lo { hi - lo } else { f64::INFINITY };
     move |r: usize| {
         let y = table.columns[target][r];
-        rounding.max(relative * y.abs()).max(1e-12)
+        rounding.max(relative * y.abs().min(range)).max(1e-12)
     }
 }
 
@@ -2780,6 +2848,38 @@ mod tests {
         assert_eq!(doubled.inputs, vec![3], "{}", doubled.formula_text);
         assert_eq!(doubled.exceptions, vec![5]);
         assert!(found.iter().filter(|d| d.copy).count() == 3);
+    }
+
+    #[test]
+    fn far_from_zero_a_column_is_about_another_and_not_any_formula_of_it() {
+        // Northings of a few km of track, and the same points surveyed
+        // again a few cm off: about the same, and no formula with a
+        // made-up term (`y + cos(pk)`) passes for exact.
+        let n = 60;
+        let y: Vec<f64> = (0..n)
+            .map(|i| 4_100_000.0 + 37.0 * ((i * 13) % 59) as f64)
+            .collect();
+        let survey: Vec<f64> = y
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.03 * (((i * 7) % 11) as f64 - 5.0))
+            .collect();
+        let pk: Vec<f64> = (0..n).map(|i| 1000.0 + 17.0 * i as f64).collect();
+        let table = Table {
+            names: ["y", "survey_y", "pk"].map(String::from).to_vec(),
+            columns: vec![y, survey, pk],
+            decimals: vec![Some(3), Some(4), Some(0)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let copies = find_copies(&table, &config);
+        let about = copies[1].as_ref().expect("survey_y is about y");
+        assert_eq!(about.formula_text, "about y (within 0.15)");
+        assert_eq!(about.within, Some(0.15));
+        // Within 1e-6 of 4 100 000 (4.1 m) any formula of y would do; the
+        // range (2 km) makes it 2 mm.
+        let tol = row_tolerance(&table, 1, &config);
+        assert!(tol(0) < 0.003, "{}", tol(0));
     }
 
     #[test]

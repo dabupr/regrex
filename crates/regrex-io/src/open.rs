@@ -40,6 +40,11 @@ pub struct JoinedJson {
     /// matched points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub median_distance: Option<f64>,
+    /// For a match on the nearest point onto a line with a chainage, the
+    /// columns added with where each point falls along it and how far to
+    /// its right (see [`Joined::along`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub along: Vec<String>,
 }
 
 impl JoinedJson {
@@ -53,19 +58,27 @@ impl JoinedJson {
             rows: j.rows,
             repeated_rows: j.repeated,
             median_distance: j.median_distance,
+            along: j.along.clone(),
         }
     }
 
     /// One sentence, such as `Matched 90 of 100 rows with b on line, pk.`
     pub fn summary(&self) -> String {
         if let Some(d) = self.median_distance {
-            return format!(
+            let mut s = format!(
                 "Matched {} of {} rows to the nearest point of the other file on {}, median distance {}.",
                 self.matched_rows,
                 self.rows,
                 self.keys.join(", "),
                 regrex_core::expr::format_number(d)
             );
+            if !self.along.is_empty() {
+                s.push_str(&format!(
+                    " Where each point falls along the line and how far to its right: {}.",
+                    self.along.join(", ")
+                ));
+            }
+            return s;
         }
         let mut s = format!(
             "Matched {} of {} rows with {} on {}.",

@@ -31,6 +31,11 @@ pub struct Joined {
     /// For a match on the nearest point, the median distance between the
     /// matched points.
     pub median_distance: Option<f64>,
+    /// For a match on the nearest point onto a line with a chainage (a
+    /// track every metre with its PK), the columns added with where each
+    /// point falls along the line and how far to its right, such as
+    /// `PK along line` and `side of line`.
+    pub along: Vec<String>,
 }
 
 /// The value of a key cell: numbers match when they are equal (`100` and
@@ -65,19 +70,25 @@ pub fn join(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), Lo
     }
 }
 
+/// Whether column `n` of `l` names rows: text, or whole numbers (a line, a
+/// chainage); a measurement in both files is one more thing to compare,
+/// not a key.
+fn names_rows(l: &Loaded, n: &str) -> bool {
+    is_text(l, n)
+        || l.table.names.iter().position(|m| m == n).is_some_and(|c| {
+            l.table.columns[c]
+                .iter()
+                .all(|v| !v.is_finite() || v.fract() == 0.0)
+        })
+}
+
+/// Whether column `n` of `l` is text.
+fn is_text(l: &Loaded, n: &str) -> bool {
+    l.categories.iter().any(|c| c == n) || l.skipped.iter().any(|c| c == n)
+}
+
 /// [`join`] on equal keys.
 fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), LoadError> {
-    // Text and whole numbers name rows (a line, a chainage); a measurement
-    // in both files is one more thing to compare, not a key.
-    let names_rows = |l: &Loaded, n: &str| {
-        l.categories.iter().any(|c| c == n)
-            || l.skipped.iter().any(|c| c == n)
-            || l.table.names.iter().position(|m| m == n).is_some_and(|c| {
-                l.table.columns[c]
-                    .iter()
-                    .all(|v| !v.is_finite() || v.fract() == 0.0)
-            })
-    };
     let keys: Vec<(usize, usize)> = a
         .header
         .iter()
@@ -149,6 +160,7 @@ fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), 
         rows: a.rows.len(),
         repeated,
         median_distance: None,
+        along: Vec::new(),
     };
     Ok((build_table(header, rows, Vec::new()), joined))
 }
@@ -268,23 +280,157 @@ impl Tree {
     }
 }
 
+/// The column of `l` that runs along its lines, such as a PK: sorted by
+/// it, consecutive points of a group are a steady distance apart for each
+/// step of it. `None` when no column does.
+fn chainage_column(
+    l: &Loaded,
+    groups: &HashMap<Vec<String>, Vec<(f64, f64, usize)>>,
+    coords: (usize, usize),
+) -> Option<usize> {
+    let t = &l.table;
+    let mut best: Option<(usize, f64)> = None;
+    for c in 0..t.columns.len() {
+        if c == coords.0 || c == coords.1 || t.is_category(c) {
+            continue;
+        }
+        let col = &t.columns[c];
+        let mut ratios = Vec::new();
+        let mut still = 0usize;
+        for points in groups.values() {
+            let mut p: Vec<(f64, f64, f64)> = points
+                .iter()
+                .filter(|q| col[q.2].is_finite())
+                .map(|q| (col[q.2], q.0, q.1))
+                .collect();
+            p.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for w in p.windows(2) {
+                let dc = w[1].0 - w[0].0;
+                let d = (w[1].1 - w[0].1).hypot(w[1].2 - w[0].2);
+                if dc > 0.0 && d > 0.0 {
+                    ratios.push(dc / d);
+                } else {
+                    still += 1;
+                }
+            }
+        }
+        if ratios.len() < 20 || still * 10 > ratios.len() {
+            continue;
+        }
+        let mut sorted = ratios.clone();
+        sorted.sort_by(f64::total_cmp);
+        let m = sorted[sorted.len() / 2];
+        let steady = ratios.iter().filter(|r| (*r / m - 1.0).abs() < 0.1).count() as f64
+            / ratios.len() as f64;
+        if steady >= 0.9 && best.is_none_or(|b| steady > b.1) {
+            best = Some((c, steady));
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// Where a point falls along a line: its chainage and how far to the
+/// right of the line it is, or `None` off every line.
+type Placed = Option<(f64, f64)>;
+
+/// The lines of a file with a chainage: the points of each group in order
+/// of it, to tell where a point of the other file falls along them.
+struct Lines {
+    /// The chainage column.
+    chainage: usize,
+    /// Per group, (chainage, x, y) in order of the chainage.
+    points: Vec<Vec<(f64, f64, f64)>>,
+    /// For each row, its group and its place in it.
+    at: HashMap<usize, (usize, usize)>,
+}
+
+impl Lines {
+    fn new(
+        l: &Loaded,
+        groups: &HashMap<Vec<String>, Vec<(f64, f64, usize)>>,
+        chainage: usize,
+    ) -> Self {
+        let col = &l.table.columns[chainage];
+        let mut points = Vec::new();
+        let mut at = HashMap::new();
+        for g in groups.values() {
+            let mut p: Vec<(f64, f64, f64, usize)> = g
+                .iter()
+                .filter(|q| col[q.2].is_finite())
+                .map(|q| (col[q.2], q.0, q.1, q.2))
+                .collect();
+            p.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (i, q) in p.iter().enumerate() {
+                at.insert(q.3, (points.len(), i));
+            }
+            points.push(p.into_iter().map(|q| (q.0, q.1, q.2)).collect());
+        }
+        Lines {
+            chainage,
+            points,
+            at,
+        }
+    }
+
+    /// The chainage of the foot of `q` on the line next to row `row`, and
+    /// how far `q` is to the right of the line (left is negative), going
+    /// the way the chainage grows.
+    fn project(&self, row: usize, q: (f64, f64)) -> Option<(f64, f64)> {
+        let &(g, i) = self.at.get(&row)?;
+        let p = &self.points[g];
+        let mut best: Option<(f64, f64, f64)> = None;
+        for s in [i.checked_sub(1), Some(i)].into_iter().flatten() {
+            let (Some(a), Some(b)) = (p.get(s), p.get(s + 1)) else {
+                continue;
+            };
+            let (vx, vy) = (b.1 - a.1, b.2 - a.2);
+            let len2 = vx * vx + vy * vy;
+            if len2 == 0.0 {
+                continue;
+            }
+            let (wx, wy) = (q.0 - a.1, q.1 - a.2);
+            let t = ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0);
+            let d = (wx - t * vx).hypot(wy - t * vy);
+            if best.is_none_or(|b| d < b.2) {
+                let side = -(vx * wy - vy * wx) / len2.sqrt();
+                best = Some((a.0 + t * (b.0 - a.0), side, d));
+            }
+        }
+        best.map(|b| (b.0, b.1))
+    }
+}
+
 /// [`join`] on the nearest point: each row of the smaller file gets the
 /// row of the other one whose point is nearest, among the rows with the
 /// same text keys. `None` when either file has no coordinates or their
 /// points do not overlap.
 fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)> {
     let (ca, cb) = (coordinates(a)?, coordinates(b)?);
-    // Text columns of both files with the same name narrow the search
-    // (a line, a track); numbers in both are compared by the scan.
-    let text = |l: &Loaded, n: &str| {
-        l.categories.iter().any(|c| c == n) || l.skipped.iter().any(|c| c == n)
+    // Columns of both files with the same name that name rows (text, or
+    // whole numbers with few values such as a track numbered 1 and 2)
+    // narrow the search; other numbers in both are compared by the scan.
+    let few = |l: &Loaded, n: &str| {
+        let Some(c) = l.header.iter().position(|m| m == n) else {
+            return false;
+        };
+        let mut seen = std::collections::HashSet::new();
+        l.rows.iter().all(|row| {
+            key_cell(row.get(c).map_or("", String::as_str)).is_none_or(|v| {
+                seen.insert(v);
+                seen.len() <= 100
+            })
+        })
+    };
+    let text = |l: &Loaded, n: &str, other: &Loaded| {
+        let both = names_rows(l, n) && names_rows(other, n);
+        both && (is_text(l, n) || is_text(other, n) || (few(l, n) && few(other, n)))
     };
     let keys: Vec<(usize, usize)> = a
         .header
         .iter()
         .enumerate()
         .filter_map(|(i, n)| b.header.iter().position(|m| m == n).map(|j| (i, j)))
-        .filter(|&(i, j)| text(a, &a.header[i]) && text(b, &b.header[j]))
+        .filter(|&(i, _)| text(a, &a.header[i], b))
         .collect();
     let group = |row: &[String], side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
         keys.iter()
@@ -326,9 +472,112 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         steps.get(steps.len() / 2).copied()?
     };
     let limit = 10.0 * spacing;
+    // Where each point falls along the line of the other file, when that
+    // file has a chainage: a switch given as a point has its own PK and
+    // offset, which are those of the point on the track.
+    let lines = chainage_column(answer, &groups, c_answer).map(|c| Lines::new(answer, &groups, c));
     let trees: HashMap<Vec<String>, Tree> =
         groups.into_iter().map(|(g, p)| (g, Tree::new(p))).collect();
     let (qx, qy) = (&ask.table.columns[c_ask.0], &ask.table.columns[c_ask.1]);
+    // The track a point is measured on may be named by another column than
+    // the one both files share (`track` and `measured_on`): every column
+    // of the asking file whose values are all values of a key is tried.
+    let ask_keys: Vec<usize> = keys.iter().map(side_ask).collect();
+    let mut pairings: Vec<(Option<String>, Vec<usize>)> = vec![(None, ask_keys.clone())];
+    if lines.is_some() {
+        for (ki, k) in keys.iter().enumerate() {
+            let values: std::collections::HashSet<String> = answer
+                .rows
+                .iter()
+                .filter_map(|row| key_cell(row.get(side_answer(k)).map_or("", String::as_str)))
+                .collect();
+            for (j, name) in ask.header.iter().enumerate() {
+                if ask_keys.contains(&j) || pairings.len() > 2 {
+                    continue;
+                }
+                let cells: Vec<String> = ask
+                    .rows
+                    .iter()
+                    .filter_map(|row| key_cell(row.get(j).map_or("", String::as_str)))
+                    .collect();
+                let distinct: std::collections::HashSet<&String> = cells.iter().collect();
+                if 2 * cells.len() >= ask.rows.len()
+                    && distinct.len() >= 2
+                    && distinct.iter().all(|v| values.contains(*v))
+                {
+                    let mut with = ask_keys.clone();
+                    with[ki] = j;
+                    pairings.push((Some(name.clone()), with));
+                }
+            }
+        }
+    }
+    let nearest = |r: usize, cols: &[usize]| -> Option<(usize, f64)> {
+        let (x, y) = (qx[r], qy[r]);
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let row = &ask.rows[r];
+        let g: Option<Vec<String>> = cols
+            .iter()
+            .map(|&c| key_cell(row.get(c).map_or("", String::as_str)))
+            .collect();
+        let (m, d2) = trees.get(&g?)?.nearest(x, y)?;
+        let d = d2.sqrt();
+        (d <= limit).then_some((m, d))
+    };
+    // For each pairing, the position along the line and the side of each
+    // asking row; a pairing that places fewer than half the rows is left
+    // out, and of the others only the best is kept.
+    // (suffix of the column names, (chainage, side) per row, score)
+    let mut along: Vec<(String, Vec<Placed>, usize)> = Vec::new();
+    let mut along_names = Vec::new();
+    if let Some(lines) = &lines {
+        let chainage = &answer.table.names[lines.chainage];
+        for (by, cols) in &pairings {
+            let at: Vec<Placed> = (0..ask.rows.len())
+                .map(|r| {
+                    let (m, _) = nearest(r, cols)?;
+                    lines.project(m, (qx[r], qy[r]))
+                })
+                .collect();
+            if 2 * at.iter().flatten().count() < ask.rows.len() {
+                continue;
+            }
+            // How well it gives a column of the asking file: the share of
+            // rows where some column is within a tenth of the spacing of
+            // the chainage there.
+            let close = |c: &Vec<f64>| {
+                at.iter()
+                    .zip(c)
+                    .filter(|(p, v)| p.is_some_and(|p| (p.0 - **v).abs() <= 0.1 * spacing))
+                    .count()
+            };
+            let score = (0..ask.table.columns.len())
+                .filter(|&c| c != c_ask.0 && c != c_ask.1)
+                .map(|c| close(&ask.table.columns[c]))
+                .max()
+                .unwrap_or(0);
+            let suffix = by.as_ref().map_or(String::new(), |b| format!(" by {b}"));
+            along.push((suffix, at, score));
+        }
+        // Several pairings: the one that gives a column of the file, when
+        // one gives one for most rows, or the shared keys.
+        let best = along
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| 2 * p.2 >= ask.rows.len())
+            .max_by_key(|(i, p)| (p.2, std::cmp::Reverse(*i)))
+            .map_or(0, |(i, _)| i);
+        if !along.is_empty() {
+            let kept = along.swap_remove(best);
+            along = vec![kept];
+        }
+        for (suffix, _, _) in &along {
+            along_names.push(format!("{chainage} along line{suffix}"));
+            along_names.push(format!("side of line{suffix}"));
+        }
+    }
     let extra: Vec<usize> = (0..b.header.len())
         .filter(|j| !keys.iter().any(|k| k.1 == *j))
         .collect();
@@ -341,23 +590,13 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
             name.clone()
         });
     }
+    header.extend(along_names.iter().cloned());
     let mut distances = Vec::new();
     let mut rows = Vec::new();
-    for (r, row) in ask.rows.iter().enumerate() {
-        let (x, y) = (qx[r], qy[r]);
-        if !(x.is_finite() && y.is_finite()) {
-            continue;
-        }
-        let Some(tree) = group(row, side_ask).and_then(|g| trees.get(&g)) else {
+    for r in 0..ask.rows.len() {
+        let Some((m, d)) = nearest(r, &ask_keys) else {
             continue;
         };
-        let Some((m, d2)) = tree.nearest(x, y) else {
-            continue;
-        };
-        let d = d2.sqrt();
-        if d > limit {
-            continue;
-        }
         distances.push(d);
         let (ra, rb) = if b_asks { (m, r) } else { (r, m) };
         let mut out = a.rows[ra].clone();
@@ -367,6 +606,15 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
                 .iter()
                 .map(|&j| b.rows[rb].get(j).cloned().unwrap_or_default()),
         );
+        for (_, at, _) in &along {
+            match at[r] {
+                Some((c, side)) => {
+                    out.push(format!("{c:.4}"));
+                    out.push(format!("{side:.4}"));
+                }
+                None => out.extend([String::new(), String::new()]),
+            }
+        }
         rows.push(out);
     }
     // Most points of the asking file must lie on the other one.
@@ -386,6 +634,7 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         rows: ask.rows.len(),
         repeated: 0,
         median_distance: Some(distances[distances.len() / 2]),
+        along: along_names,
     };
     Some((build_table(header, rows, Vec::new()), joined))
 }
@@ -475,10 +724,100 @@ mod tests {
         assert!(how.median_distance.unwrap() < 0.12);
         assert_eq!(
             j.header,
-            ["line", "pk", "coord_x", "coord_y", "switch", "geom"]
+            [
+                "line",
+                "pk",
+                "coord_x",
+                "coord_y",
+                "switch",
+                "geom",
+                "pk along line",
+                "side of line"
+            ]
         );
         assert_eq!(j.rows[0][1], "1017");
         assert_eq!(j.rows[1][1], "1150");
+        assert_eq!(how.along, ["pk along line", "side of line"]);
+    }
+
+    #[test]
+    fn tells_where_points_fall_along_the_line_and_on_which_side() {
+        // Two tracks of a ring, 4 m apart, a point every metre with its PK;
+        // switches given as points with their own PK and offset, measured
+        // on the track that `measured_on` names, not always their own.
+        let mut track = Vec::new();
+        for (via, radius) in [("1", 100.0), ("2", 104.0)] {
+            for i in 0..300 {
+                let t = i as f64 / radius;
+                track.push(vec![
+                    "L1".to_string(),
+                    via.to_string(),
+                    format!("{}", 1000 + i),
+                    format!("{:.3}", radius * t.cos()),
+                    format!("{:.3}", radius * t.sin()),
+                ]);
+            }
+        }
+        let a = build_table(
+            ["line", "via", "pk", "coord_x", "coord_y"]
+                .map(String::from)
+                .to_vec(),
+            track,
+            Vec::new(),
+        );
+        // Going the way the PK grows (anticlockwise), outwards is right.
+        let switch = |on: i32, pk: f64, offset: f64| {
+            let radius = if on == 1 { 100.0 } else { 104.0 };
+            let t = (pk - 1000.0) / radius;
+            let r = radius + offset;
+            format!("POINT ({:.4} {:.4})", r * t.cos(), r * t.sin())
+        };
+        let rows: Vec<Vec<String>> = [
+            (1, 1, 1012.3, 0.75),
+            (2, 1, 1050.6, 3.2),
+            (2, 1, 1101.25, 3.9),
+            (1, 2, 1150.5, -3.6),
+            (2, 1, 1201.75, 2.95),
+            (1, 2, 1240.1, -4.1),
+        ]
+        .iter()
+        .map(|&(via, on, pk, off): &(i32, i32, f64, f64)| {
+            vec![
+                "L1".to_string(),
+                via.to_string(),
+                on.to_string(),
+                format!("{pk}"),
+                format!("{off}"),
+                switch(on, pk, off),
+            ]
+        })
+        .collect();
+        let b = build_table(
+            ["line", "via", "measured_on", "pk", "offset", "geom"]
+                .map(String::from)
+                .to_vec(),
+            rows,
+            Vec::new(),
+        );
+        let (j, how) = join(&b, &a, "track").unwrap();
+        assert_eq!(how.keys[..2], ["line", "via"]);
+        assert_eq!(
+            how.along,
+            [
+                "pk along line by measured_on",
+                "side of line by measured_on"
+            ]
+        );
+        let col = |n: &str| j.header.iter().position(|h| h == n).unwrap();
+        for row in &j.rows {
+            let pk: f64 = row[col("pk")].parse().unwrap();
+            let off: f64 = row[col("offset")].parse().unwrap();
+            let along: f64 = row[col("pk along line by measured_on")].parse().unwrap();
+            let side: f64 = row[col("side of line by measured_on")].parse().unwrap();
+            // Chords of 1 m on a 100 m radius are 1 mm inside the arc.
+            assert!((along - pk).abs() < 0.05, "{along} vs {pk}");
+            assert!((side - off).abs() < 0.01, "{side} vs {off}");
+        }
     }
 
     #[test]

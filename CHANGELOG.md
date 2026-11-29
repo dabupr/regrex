@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Points matched to a line with a chainage (`--with`, on the nearest point) get where they fall along it and how far to its right, as the columns `<chainage> along line` and `side of line`: switches given as WKT points turn out to carry exactly the PK and offset of their spot on the track. When another column of the points names the track they are measured on (a track other than their own), that pairing is used instead, as `... by <column>`.
+- A column far from zero that stays within a ten-thousandth of its range of another is reported as `about <column> (within w)`: the same coordinates surveyed twice, a few centimetres apart.
+- Shared columns of whole numbers with few values (a track numbered 1 and 2) narrow a match on the nearest point, as text columns do.
+
+### Fixed
+
+- Far from zero, the relative tolerance is taken of a column's range instead of its value: on coordinates near 4 000 000 m it was 4 m, so made-up formulas such as `y + cos(pk)` passed for exact.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

@@ -149,3 +149,19 @@ relations = [
   { columns = ["x", "y", "geom"], formula = "the point is the track point, within a few cm" },
   { columns = ["profile_code", "profile_name"], formula = "one name per code" },
 ]
+
+# Signals beside the track (benchmarks/scripts/signals.py), given as WKT
+# points with the PK and the offset they were placed at: matched to the
+# nearest point of their track, the PK is where the point falls along it
+# and the offset how far to its right.
+
+[[file]]
+path = "data/signals.csv"
+with = "data/track.csv"
+relations = [
+  { columns = ["pk", "pk along line", "pk (track)"], formula = "pk = where the point falls along the track" },
+  { columns = ["offset", "side of line"], formula = "offset = how far to the right of the track" },
+  { columns = ["profile_code", "profile_name"], formula = "one name per code" },
+  { columns = ["key", "line", "track"], formula = "key = line + \"|\" + track" },
+  { columns = ["asset_code", "asset_id"], formula = "asset_code = \"SIG\" + (asset_id - 1000)" },
+]
