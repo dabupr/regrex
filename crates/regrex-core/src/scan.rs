@@ -712,7 +712,21 @@ fn explain_column_inner(
         inputs: candidates_cols.clone(),
         rows: rows.len(),
     });
-    let (formula, matched) = best_formula(table, &candidates_cols, target, &rows, config)?;
+    let (mut formula, mut matched) = best_formula(table, &candidates_cols, target, &rows, config)?;
+    // Too large for the enumeration, a sum of a few small terms may still
+    // give the column (`G * m1 * m2 * (1/r2 - 1/r1)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+        if let Some((sum, sum_rows)) =
+            crate::sums::sparse_sum(table, &candidates_cols, target, &rows, config)
+        {
+            if sum_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &sum, &rows, sum_rows.len())
+            {
+                formula = sum;
+                matched = sum_rows;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),

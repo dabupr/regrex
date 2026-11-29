@@ -24,4 +24,4 @@ A reported formula counts for a relation when every column it uses belongs to th
 
 ## Results on 2026-11-29
 
-32 of 36 relations found, no false positive, 92 s in total on 4 cores (10 s of it on `track.csv`, 5 s on `track.csv` with `switches.csv`, 9 s on `signals.csv` with `track.csv`). Missing: four Feynman equations with square roots of differences or sums of terms. The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).
+34 of 36 relations found, no false positive, 96 s in total on 4 cores (10 s of it on `track.csv`, 5 s on `track.csv` with `switches.csv`, 9 s on `signals.csv` with `track.csv`). Missing: two relativistic Feynman equations with `sqrt(1 - v^2/c^2)` ([#48](https://github.com/dabupr/regrex/issues/48)). The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).
