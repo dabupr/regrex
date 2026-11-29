@@ -16,7 +16,7 @@ order of the rows:
 - `x`, `y` follow the track, one metre apart, so `pk` is the distance
   travelled along it.
 - `key = line + "|" + track`, `profile_code` <-> `profile_name`, and the
-  number in `asset_code` is `asset_id - 4835`.
+  number in `asset_code` is `asset_id - 1000`.
 - `accel` is noise: nothing explains it.
 
 Run with Python 3 and no dependencies: python benchmarks/scripts/track.py
@@ -29,10 +29,10 @@ import random
 
 rng = random.Random(20261127)
 PROFILES = [
-    ("S140700", "Track circuit FTGS 917"),
-    ("S140701", "Track circuit FTGS 46"),
-    ("S140900", "Track circuit TI 21-M"),
-    ("S140500", "Track circuit FS2500"),
+    ("P210", "Track circuit type A"),
+    ("P211", "Track circuit type B"),
+    ("P230", "Track circuit type C"),
+    ("P250", "Track circuit type D"),
 ]
 
 
@@ -103,7 +103,7 @@ def track(line, number, start_pk, length, x0, y0, heading):
     x, y, z = x0, y0, rng.uniform(-20, 60)
     profile = rng.randrange(len(PROFILES))
     accel = 0.0
-    asset = rng.randint(10000, 10400)
+    asset = rng.randint(20000, 20400)
     for i, ((kind, k, cant, widening), (skind, g)) in enumerate(zip(metres, slopes)):
         heading += k  # one metre of track turns by k radians
         x += math.cos(heading)
@@ -133,7 +133,7 @@ def track(line, number, start_pk, length, x0, y0, heading):
                 "profile_code": PROFILES[profile][0],
                 "profile_name": PROFILES[profile][1],
                 "asset_id": asset if has_asset else "",
-                "asset_code": f"SIG{asset - 4835}" if has_asset else "",
+                "asset_code": f"SIG{asset - 1000}" if has_asset else "",
                 "accel": accel,
             }
         )
@@ -144,7 +144,7 @@ def main():
     rows = []
     for line, start in [("L1", 100000), ("L3", 2800)]:
         for number in ("1", "2"):
-            x0, y0 = rng.uniform(428000, 436000), rng.uniform(4578000, 4590000)
+            x0, y0 = rng.uniform(250000, 258000), rng.uniform(3120000, 3132000)
             rows += track(line, number, start, 900, x0, y0, rng.uniform(0, 2 * math.pi))
     out = os.path.join(os.path.dirname(__file__), "..", "data", "track.csv")
     with open(out, "w", newline="") as f:

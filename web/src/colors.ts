@@ -12,7 +12,7 @@ export function setColumns(names: string[]) {
   for (const n of names) if (!order.has(n)) order.set(n, order.size);
 }
 
-/** The CSS colour of a column: `GIS5550` read as `code#num` shares the colour of `code`. */
+/** The CSS colour of a column: `SIG1234` read as `code#num` shares the colour of `code`. */
 export function columnColor(name: string): string {
   const base = name.replace(/#[a-z]+$/, "");
   let i = order.get(name) ?? order.get(base);

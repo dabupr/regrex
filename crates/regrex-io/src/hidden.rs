@@ -2,8 +2,8 @@
 //!
 //! A text column can hold numbers that a formula may use:
 //!
-//! - prefix + number, as in `GIS5550` or `VIEW_EXPORT_ELEMENTS.10385`, read
-//!   as `codi#num`;
+//! - prefix + number, as in `SIG1234` or `ROW.2001`, read
+//!   as `code#num`;
 //! - a fraction, as in `Crossing 1/8,5`, read as its value in `nom#ratio`;
 //! - a WKT point, `POINT (431923.55 4586893.94)`, read as `geom#x`,
 //!   `geom#y` (and `geom#z`);
@@ -26,7 +26,7 @@ pub(crate) struct Hidden {
 /// Share of the non-empty cells a reading must cover.
 const MIN_SHARE: f64 = 0.9;
 /// Share of the cells that a fraction, or the most common prefix, must be
-/// found in: the others may be named in another way (`Switch`, `VCAN0143`).
+/// found in: the others may be named in another way (`Switch`, `SW0143`).
 const MIN_PART: f64 = 0.3;
 /// Share of the cells of a list column that must hold more than one item.
 const MIN_LISTS: f64 = 0.1;
@@ -151,7 +151,7 @@ fn prefixed(name: &str, cells: &[&str], present: usize) -> Option<Hidden> {
         *counts.entry(p.as_str()).or_default() += 1;
     }
     // Most cells are a prefix and a number; the number is read after the
-    // most common prefix (`GIS5550` but not `VCAN0143`), whose numbers may
+    // most common prefix (`SIG1234` but not `SW0143`), whose numbers may
     // follow their own rule.
     let all: usize = counts.values().sum();
     let (prefix, &n) = counts
@@ -253,16 +253,16 @@ mod tests {
 
     #[test]
     fn reads_a_prefix_and_number() {
-        let h = &hidden_numbers("codi", &["GIS5550", "GIS5551", "", "GIS5600"], false)[0];
-        assert_eq!(h.name, "codi#num");
+        let h = &hidden_numbers("code", &["SIG1234", "SIG1235", "", "SIG1290"], false)[0];
+        assert_eq!(h.name, "code#num");
         assert_eq!(
             h.values,
-            vec![Some(5550.0), Some(5551.0), None, Some(5600.0)]
+            vec![Some(1234.0), Some(1235.0), None, Some(1290.0)]
         );
-        let mixed = ["GIS1", "GIS2", "VCAN7", "GIS3", "VCAN8"];
-        let h = &hidden_numbers("codi", &mixed, false)[0];
+        let mixed = ["SIG1", "SIG2", "SW7", "SIG3", "SW8"];
+        let h = &hidden_numbers("code", &mixed, false)[0];
         assert_eq!(h.values, vec![Some(1.0), Some(2.0), None, Some(3.0), None]);
-        let fid = ["VIEW.10385", "VIEW.10386", "VIEW.10390"];
+        let fid = ["ROW.2001", "ROW.2002", "ROW.2006"];
         assert_eq!(names(&fid), ["c#num"]);
     }
 

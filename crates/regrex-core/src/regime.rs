@@ -123,7 +123,7 @@ pub(crate) fn explain_by_regime(
         .enumerate()
         .filter(|&(c, p)| {
             c != target
-                // `codi#num` is read out of `codi`: no regime of its own.
+                // `code#num` is read out of `code`: no regime of its own.
                 && base_name(&table.names[c]) != base_name(&table.names[target])
                 && (p.role == Role::Regime
                     || p.category && matches!(p.role, Role::Flag | Role::Code))
@@ -377,7 +377,7 @@ fn correlation_ratio_many(groups: &[f64], y: &[f64]) -> f64 {
     adjusted.max(0.0).sqrt()
 }
 
-/// The column a number read out of text comes from: `codi` for `codi#num`.
+/// The column a number read out of text comes from: `code` for `code#num`.
 pub(crate) fn base_name(name: &str) -> &str {
     name.split('#').next().unwrap_or(name)
 }
