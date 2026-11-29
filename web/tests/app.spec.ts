@@ -437,7 +437,7 @@ test("switches given as points are matched to the nearest point of the track", a
   );
 });
 
-test("the start page lists examples that open in one click, alone or with a second file", async ({ page }) => {
+test("the start page lists examples that open in one click", async ({ page }) => {
   await page.goto("./");
   const examples = page.locator("#examples button.example");
   expect(await examples.count()).toBeGreaterThanOrEqual(12);
@@ -448,6 +448,7 @@ test("the start page lists examples that open in one click, alone or with a seco
   await expect(page.locator('article[data-column="target"]')).toContainText("target = m * g * z", { timeout: 45_000 });
 
   await page.goto("./");
-  await page.getByRole("button", { name: /Track \+ switches/ }).click();
-  await expect(page.locator("#joined")).toContainText("Matched 16 of 16 rows to the nearest point");
+  await page.getByRole("button", { name: /Women in STEM/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="ShareWomen"]')).toContainText("ShareWomen = Women / Total", { timeout: 45_000 });
 });

@@ -22,7 +22,8 @@ function svg<K extends keyof SVGElementTagNameMap>(
 const title = (text: string) => svg("title", {}, text);
 
 /** Short number for axes and tooltips. */
-export function short(x: number): string {
+export function short(x: number | null): string {
+  if (x === null || !Number.isFinite(x)) return "–";
   if (x === 0) return "0";
   const a = Math.abs(x);
   if (a >= 1e6 || a < 1e-3) return x.toExponential(2).replace(/\.?0+e/, "e");

@@ -1299,7 +1299,9 @@ function highlight(rows: number[]) {
   for (const r of rows) ui.preview.querySelector(`tr[data-row="${r}"]`)?.classList.add("bad");
 }
 
-function fmt(x: number): string {
+/** A number for display. The engine sends a value it could not compute (a division by zero) as null. */
+function fmt(x: number | null): string {
+  if (x === null || !Number.isFinite(x)) return "not a number";
   return Number.isInteger(x) ? String(x) : String(Number(x.toPrecision(8)));
 }
 
@@ -1372,7 +1374,8 @@ async function openExample(ex: Example) {
     showError(`Could not open the example: ${(e as Error).message}`);
   }
 }
-ui.example.addEventListener("click", () => void openExample(EXAMPLES[0].examples[0]));
+const INVOICES = EXAMPLES.flatMap((g) => g.examples).find((e) => e.file === "invoices.csv")!;
+ui.example.addEventListener("click", () => void openExample(INVOICES));
 document.getElementById("examples")?.replaceChildren(
   ...EXAMPLES.map((g) =>
     el(

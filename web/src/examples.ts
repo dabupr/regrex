@@ -2,7 +2,7 @@
 // without a file of their own. Each one finishes in a few seconds (a slow
 // one says so) and says what Regrex should find in it. The files are in
 // public/examples; the physics ones are 300-row samples of the AI Feynman
-// tables (PMLB), and the track tables come from benchmarks/scripts.
+// tables (PMLB), and the real ones are public datasets, unchanged except for picking columns or rows.
 
 export interface Example {
   /** File in public/examples. */
@@ -25,7 +25,56 @@ export interface ExampleGroup {
 
 export const EXAMPLES: ExampleGroup[] = [
   {
-    title: "Business tables",
+    title: "Real public data",
+    examples: [
+      {
+        file: "film_ratings.csv",
+        title: "Film ratings, 146 films",
+        finds: "Six columns rescaled to 0–5 stars, and the gap between shown and real Fandango stars",
+        source: "FiveThirtyEight, fandango (CC BY 4.0)",
+        slow: true,
+      },
+      {
+        file: "women_in_stem.csv",
+        title: "Women in STEM majors",
+        finds: "Total = Men + Women, and ShareWomen = Women / Total",
+        source: "FiveThirtyEight, college-majors (CC BY 4.0)",
+      },
+      {
+        file: "diamonds.csv",
+        title: "500 diamonds",
+        finds: "z = depth × (x + y) / 200, and 21 rows rounded differently",
+        source: "ggplot2 diamonds sample",
+        slow: true,
+      },
+      {
+        file: "solar_planets.csv",
+        title: "Planets of the Solar System",
+        finds: "distance from the Sun = (perihelion + aphelion) / 2, on all 9 planets",
+        source: "NASA planetary fact sheet (devstronomy/nasa-data-scraper)",
+      },
+      {
+        file: "covid_countries.csv",
+        title: "COVID-19 by country",
+        finds: "deaths per million = cases per million × deaths / cases, 3 rows off in the last digit",
+        source: "Our World in Data, CC BY 4.0",
+      },
+      {
+        file: "titanic.csv",
+        title: "Titanic passengers",
+        finds: "pclass is set by class (First = 1 …), and embarked goes with embark_town",
+        source: "seaborn titanic dataset",
+      },
+      {
+        file: "tips.csv",
+        title: "Restaurant tips",
+        finds: "Nothing: no column is computed from the others, and Regrex says so",
+        source: "seaborn tips dataset",
+      },
+    ],
+  },
+  {
+    title: "Made-up business tables",
     examples: [
       {
         file: "invoices.csv",
@@ -54,7 +103,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    title: "Physics laws",
+    title: "Physics laws, generated from the formula",
     examples: [
       {
         file: "potential_energy.csv",
@@ -85,43 +134,6 @@ export const EXAMPLES: ExampleGroup[] = [
         title: "Normal distribution",
         finds: "target = exp(−theta²/2) / √(2π)",
         source: "AI Feynman I.6.2a (PMLB)",
-      },
-    ],
-  },
-  {
-    title: "Tables with structure",
-    examples: [
-      {
-        file: "track.csv",
-        title: "Railway track",
-        finds: "A formula per curve type, chainage from coordinates, a key made of two columns",
-        source: "Synthetic: benchmarks/scripts/track.py, 450 m per track",
-        slow: true,
-      },
-      {
-        file: "track.csv",
-        with: "switches.csv",
-        title: "Track + switches",
-        finds: "Each switch matched to the nearest track point, so its chainage is found",
-        source: "Synthetic: benchmarks/scripts/switches.py, 16 switches",
-      },
-    ],
-  },
-  {
-    title: "Real data",
-    examples: [
-      {
-        file: "diamonds.csv",
-        title: "500 diamonds",
-        finds: "z = depth × (x + y) / 200, and 21 rows rounded differently",
-        source: "ggplot2 diamonds sample",
-        slow: true,
-      },
-      {
-        file: "tips.csv",
-        title: "Restaurant tips",
-        finds: "Nothing: no column is computed from the others, and Regrex says so",
-        source: "seaborn tips dataset",
       },
     ],
   },
