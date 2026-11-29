@@ -2,6 +2,7 @@ import { dependencyGraph, scatter, scatterLegend } from "./charts";
 import { Engine } from "./engine";
 import { groups, loadChoice, saveChoice, suggestions } from "./columns";
 import { colorize, columnColor, columnName, setColumns } from "./colors";
+import { EXAMPLES, type Example } from "./examples";
 import { columnarFormat, readColumnar } from "./formats";
 import type { DatasetInfo, Derived, ExplainOptions, Known, NearMiss, SearchEvent, TextRelation } from "./types";
 import {
@@ -1358,10 +1359,44 @@ ui.drop.addEventListener("drop", (e) => {
   const f = (e as DragEvent).dataTransfer?.files[0];
   if (f) void readFile(f);
 });
-ui.example.addEventListener("click", async () => {
-  const res = await fetch(`${import.meta.env.BASE_URL}invoices.csv`);
-  await openFile("invoices.csv", await res.arrayBuffer());
-});
+async function fetchExample(file: string): Promise<ArrayBuffer> {
+  const res = await fetch(`${import.meta.env.BASE_URL}examples/${file}`);
+  if (!res.ok) throw new Error(`${file}: ${res.status} ${res.statusText}`);
+  return res.arrayBuffer();
+}
+async function openExample(ex: Example) {
+  try {
+    const [bytes, other] = await Promise.all([fetchExample(ex.file), ex.with ? fetchExample(ex.with) : undefined]);
+    await openFile(ex.file, bytes, undefined, ex.with && other ? { name: ex.with, bytes: other } : undefined);
+  } catch (e) {
+    showError(`Could not open the example: ${(e as Error).message}`);
+  }
+}
+ui.example.addEventListener("click", () => void openExample(EXAMPLES[0].examples[0]));
+document.getElementById("examples")?.replaceChildren(
+  ...EXAMPLES.map((g) =>
+    el(
+      "div",
+      { class: "example-group" },
+      el("h3", {}, g.title),
+      el(
+        "ul",
+        {},
+        ...g.examples.map((ex) => {
+          const b = el(
+            "button",
+            { type: "button", class: "example" },
+            el("b", {}, ex.title),
+            el("span", { class: "finds" }, ex.finds),
+            el("span", { class: "source" }, ex.slow ? `${ex.source} · about 20 s` : ex.source),
+          );
+          b.addEventListener("click", () => void openExample(ex));
+          return el("li", {}, b);
+        }),
+      ),
+    ),
+  ),
+);
 // Cells copied from a spreadsheet arrive as tab-separated text.
 document.addEventListener("paste", (e) => {
   if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;

@@ -436,3 +436,18 @@ test("switches given as points are matched to the nearest point of the track", a
     "Matched 40 of 40 rows to the nearest point of the other file on (x, y) ~ (geom#x, geom#y), median distance 0.12",
   );
 });
+
+test("the start page lists examples that open in one click, alone or with a second file", async ({ page }) => {
+  await page.goto("./");
+  const examples = page.locator("#examples button.example");
+  expect(await examples.count()).toBeGreaterThanOrEqual(12);
+
+  await page.getByRole("button", { name: /Potential energy/ }).click();
+  await expect(page.locator("#file-name")).toHaveText("potential_energy.csv");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="target"]')).toContainText("target = m * g * z", { timeout: 45_000 });
+
+  await page.goto("./");
+  await page.getByRole("button", { name: /Track \+ switches/ }).click();
+  await expect(page.locator("#joined")).toContainText("Matched 16 of 16 rows to the nearest point");
+});

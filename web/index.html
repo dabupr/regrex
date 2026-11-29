@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Find the formulas behind your data. Upload a CSV, Excel, JSON, Parquet, Arrow or SQLite file and Regrex tells you which columns are computed from others, and which rows break the rule. Runs entirely in your browser." />
     <title>Regrex: find the formulas behind your data</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232b59c3'/%3E%3Ctext x='16' y='22' font-family='Georgia,serif' font-size='18' font-style='italic' fill='white' text-anchor='middle'%3Ef(x)%3C/text%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d1f22'/%3E%3Ctext x='16' y='22' font-family='Georgia,serif' font-size='18' font-style='italic' fill='white' text-anchor='middle'%3Ef(x)%3C/text%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -44,7 +44,12 @@
           You can also paste cells copied from a spreadsheet (Ctrl+V).<br />
           No file at hand? <button id="example" class="link" type="button">Try an example with 60 invoices</button>
         </p>
-        <p class="privacy">🔒 Your data never leaves your computer: everything runs in your browser.</p>
+        <p class="privacy">Your data never leaves your computer: everything runs in your browser.</p>
+        <section class="gallery" aria-labelledby="gallery-title">
+          <h2 id="gallery-title">More examples</h2>
+          <p class="muted small">Each one takes a few seconds. Open one, then press <b>Find derived columns</b>.</p>
+          <div id="examples"></div>
+        </section>
       </section>
 
       <section id="how" class="how" aria-labelledby="how-title">
