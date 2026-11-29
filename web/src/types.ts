@@ -145,6 +145,10 @@ export interface Derived {
   matched_rows: number;
   checked_rows: number;
   match_ratio: number;
+  /** How sure the formula is. */
+  confidence?: "sure" | "likely" | "doubtful";
+  /** Why, such as "holds on all 1000 rows" or "2 fitted constants on 40 rows". */
+  confidence_reasons?: string[];
   exception_rows: number[];
   exceptions: ExceptionDetail[];
   known: Known | null;

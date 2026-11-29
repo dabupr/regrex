@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Points matched to a line with a chainage (`--with`, on the nearest point) get where they fall along it and how far to its right, as the columns `<chainage> along line` and `side of line`: switches given as WKT points turn out to carry exactly the PK and offset of their spot on the track. When another column of the points names the track they are measured on (a track other than their own), that pairing is used instead, as `... by <column>`.
 - A column far from zero that stays within a ten-thousandth of its range of another is reported as `about <column> (within w)`: the same coordinates surveyed twice, a few centimetres apart.
+- Each formula says how sure it is: `sure`, `likely` or `doubtful`, from the rows checked, the share it reproduces, the constants fitted to the data (and the rows each rests on), and whether it is approximate or leaves rows to a second formula (JSON `confidence` and `confidence_reasons`, a badge in the web app, `[likely: ...]` after the formula in the text report, and in the agent report) ([#71](https://github.com/dabupr/regrex/issues/71)).
 - Shared columns of whole numbers with few values (a track numbered 1 and 2) narrow a match on the nearest point, as text columns do.
 
 ### Fixed

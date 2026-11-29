@@ -25,6 +25,8 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
       "matched_rows": 59,
       "checked_rows": 60,
       "match_ratio": 0.9833333333333333,
+      "confidence": "likely",
+      "confidence_reasons": ["holds on 98% of 60 rows", "no fitted constant"],
       "exception_rows": [42],
       "exceptions": [
         {
@@ -77,6 +79,8 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
 | `derived[].matched_rows` | Rows that follow the formula, within the rounding of the column. |
 | `derived[].checked_rows` | Rows with no missing value in the column or its inputs. |
 | `derived[].match_ratio` | `matched_rows / checked_rows`. |
+| `derived[].confidence` | How sure the formula is: `sure` (exact or nearly so on at least 50 rows, with at least 30 rows per fitted constant), `likely` (a caveat: some exceptions, fewer rows, an approximate relation or a second formula for other rows) or `doubtful` (fewer than 20 rows, fewer than 10 rows per fitted constant, or more than 5% of rows broken). A fitted constant is one no one writes by hand (`0.0795775`, not `0.21` or `1 / (4 * π)`); a formula fitted again on each run of rows spends its constants on every run. |
+| `derived[].confidence_reasons` | Why, in short phrases such as `holds on all 1000 rows` or `2 fitted constants on 40 rows`. The text report shows the ones that lowered the level after the formula, as `[likely: holds on 96% of 2000 rows]`. |
 | `derived[].exception_rows` | Every row that breaks the formula. |
 | `derived[].exceptions` | Value in the file and value the formula gives, for the first 100 exceptions. |
 | `derived[].exceptions[].diagnosis` | The most likely mistake, or `null` when no simple mistake reproduces the value. |

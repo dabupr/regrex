@@ -992,6 +992,14 @@ function kindBadges(d: Derived): HTMLElement[] {
   if (steps) out.push(el("span", { class: "badge kind-badge", title: "Links each row to the previous one, in the order of the table" }, "between rows"));
   if (d.within !== undefined && d.within !== null)
     out.push(el("span", { class: "badge approx-badge", title: "Holds only to within this error" }, `≈ approximate, within ${Number(d.within.toPrecision(2))}`));
+  if (d.confidence)
+    out.push(
+      el(
+        "span",
+        { class: `badge confidence-badge confidence-${d.confidence}`, title: (d.confidence_reasons ?? []).join("; ") },
+        d.confidence,
+      ),
+    );
   return out;
 }
 
