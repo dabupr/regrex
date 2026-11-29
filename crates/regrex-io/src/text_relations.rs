@@ -8,7 +8,7 @@
 //!   Only the direct ones are kept: when a circuit sets its key and the key
 //!   sets the line, the circuit setting the line is left out.
 //!
-//! Numbers hidden in text (`GIS5550` = an id − 4835) are read as columns
+//! Numbers hidden in text (`SIG1234` = an id − 1000) are read as columns
 //! instead when the file is loaded, so the formula search finds those.
 
 use crate::{cells::is_missing, Loaded};

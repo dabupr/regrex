@@ -133,7 +133,7 @@ relations = [
   { columns = ["pk", "x", "y"], formula = "pk = previous pk + distance between consecutive (x, y)" },
   { columns = ["key", "line", "track"], formula = "key = line + \"|\" + track" },
   { columns = ["profile_code", "profile_name"], formula = "one name per code" },
-  { columns = ["asset_code", "asset_id"], formula = "asset_code = \"SIG\" + (asset_id - 4835)" },
+  { columns = ["asset_code", "asset_id"], formula = "asset_code = \"SIG\" + (asset_id - 1000)" },
 ]
 
 # Switches given only as WKT points (benchmarks/scripts/switches.py), matched
