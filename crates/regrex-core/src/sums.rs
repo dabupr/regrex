@@ -88,11 +88,12 @@ fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
         if d.abs() < 1e-300 {
             return None;
         }
-        for row in 0..k {
+        let pivot_row = m[col].clone();
+        for (row, r) in m.iter_mut().enumerate() {
             if row != col {
-                let f = m[row][col] / d;
-                for c in col..=k {
-                    m[row][c] -= f * m[col][c];
+                let f = r[col] / d;
+                for (x, p) in r.iter_mut().zip(&pivot_row).skip(col) {
+                    *x -= f * p;
                 }
             }
         }
@@ -281,11 +282,12 @@ pub fn sparse_sum(
             if d.abs() < 1e-12 {
                 return None;
             }
-            for row in 0..k {
+            let pivot_row = m[col].clone();
+            for (row, r) in m.iter_mut().enumerate() {
                 if row != col {
-                    let f = m[row][col] / d;
-                    for c in col..=k {
-                        m[row][c] -= f * m[col][c];
+                    let f = r[col] / d;
+                    for (x, p) in r.iter_mut().zip(&pivot_row).skip(col) {
+                        *x -= f * p;
                     }
                 }
             }
