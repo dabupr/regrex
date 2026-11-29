@@ -1,42 +1,42 @@
 :root {
-  /* A calm, neutral base with one accent. Colour is kept for what it means:
-     a column, or whether a formula is exact, partial or approximate. */
-  --bg: #f6f6f4;
+  /* A cool neutral base with one clear accent. Colour is kept for what it
+     means: a column, or whether a formula is exact, partial or approximate. */
+  --bg: #f5f7fa;
   --surface: #ffffff;
-  --text: #1d1f22;
-  --muted: #5c6066;
-  --border: #dcdcd7;
-  --accent: #2f5574;
+  --text: #1a1f27;
+  --muted: #59616e;
+  --border: #dbe0e7;
+  --accent: #2659a6;
   --accent-text: #ffffff;
-  --good: #2e6a4c;
-  --warn: #8a5314;
-  --warn-bg: #f8f1e6;
-  --code: #efefec;
-  --accent-2: #5a6475;
-  --good-bg: #eef4f0;
-  /* Muted, low-saturation colours for columns. */
-  --c0: #3b5c80; --c1: #8b5a3c; --c2: #3f6e5f; --c3: #7a5878; --c4: #7d6a32;
-  --c5: #4a6a86; --c6: #8f4f4a; --c7: #5b6d40; --c8: #625d84; --c9: #3d6c71;
+  --good: #217346;
+  --warn: #9a5400;
+  --warn-bg: #fdf3e4;
+  --code: #eef1f5;
+  --accent-2: #5357a8;
+  --good-bg: #ebf6ef;
+  /* Column colours: distinct, medium saturation. */
+  --c0: #2f62b0; --c1: #ad4c25; --c2: #1f7a68; --c3: #9a3f8c; --c4: #8a6400;
+  --c5: #22709f; --c6: #b03a4f; --c7: #4a7524; --c8: #6a4fb0; --c9: #1b7480;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #161718;
-    --surface: #1e1f21;
-    --text: #e4e4e1;
-    --muted: #a2a5aa;
-    --border: #34363a;
-    --accent: #9db7d0;
-    --accent-text: #111416;
-    --good: #8fc1a5;
-    --warn: #d9ae74;
-    --warn-bg: #2a2420;
-    --code: #27292c;
-    --accent-2: #aab2bf;
-    --good-bg: #1c2621;
-    --c0: #9fb6d1; --c1: #d0a68d; --c2: #96bfae; --c3: #c5a3c1; --c4: #ccb987;
-    --c5: #a3b8cb; --c6: #d49d98; --c7: #b0c196; --c8: #b0aacb; --c9: #93bec1;
+    --bg: #12161c;
+    --surface: #1a1f27;
+    --text: #e6e9ee;
+    --muted: #a3abb8;
+    --border: #2e3541;
+    --accent: #85aef0;
+    --accent-text: #0e1420;
+    --good: #6cc99a;
+    --warn: #f0b060;
+    --warn-bg: #2b2317;
+    --code: #232a35;
+    --accent-2: #a9adf0;
+    --good-bg: #16271e;
+    --c0: #8cb2f2; --c1: #f0a07a; --c2: #6fcdb6; --c3: #e08fd2; --c4: #e0c060;
+    --c5: #7cc0ea; --c6: #f08fa0; --c7: #a8d47a; --c8: #b7a2f2; --c9: #6fcfd8;
     color-scheme: dark;
   }
 }
@@ -57,7 +57,7 @@ a { color: var(--accent); }
 .top { border-bottom: 1px solid var(--border); background: var(--surface); }
 .top-inner { display: flex; align-items: center; justify-content: space-between; height: 56px; }
 .brand { font-weight: 700; font-size: 18px; color: var(--text); text-decoration: none; display: flex; gap: 8px; align-items: center; }
-.logo { background: var(--text); color: var(--surface); border-radius: 4px; padding: 0 6px; font-family: Georgia, serif; font-style: italic; font-weight: 400; }
+.logo { background: var(--accent); color: var(--accent-text); border-radius: 4px; padding: 0 6px; font-family: Georgia, serif; font-style: italic; font-weight: 400; }
 .gh { font-size: 14px; }
 
 .hero { text-align: center; padding: 48px 0 24px; }
@@ -296,7 +296,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .text-list li { padding: 6px 0; border-top: 1px solid var(--border); font-size: 14px; }
 
 /* Examples on the start page. */
-.gallery { margin: 32px auto 0; max-width: 860px; text-align: left; }
+.gallery { margin: 24px auto 8px; max-width: 860px; text-align: left; }
 .gallery > h2 { text-align: center; }
 .gallery .small { text-align: center; font-size: 14px; margin: 4px 0 16px; }
 .example-group h3 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 8px; }
