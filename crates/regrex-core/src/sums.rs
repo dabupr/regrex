@@ -187,7 +187,7 @@ fn sum_expr(parts: &[(f64, Term)]) -> Expr {
     out.unwrap_or(Expr::Const(0.0))
 }
 
-/// A sum of two to [`MAX_TERMS`] terms of `inputs` that reproduces column
+/// A sum of two to four terms of `inputs` that reproduces column
 /// `target` on at least `config.min_match` of `rows`, with the rows it
 /// matches. `None` when no such sum is found.
 pub fn sparse_sum(
