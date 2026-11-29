@@ -1045,6 +1045,7 @@ fn derived(
             .reduce(f64::max),
         regime: Some(formula),
         steps: false,
+        rounding: None,
     }
 }
 

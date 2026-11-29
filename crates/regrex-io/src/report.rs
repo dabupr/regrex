@@ -380,6 +380,11 @@ pub struct DerivedJson {
     /// absent when the formula holds exactly, up to rounding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<f64>,
+    /// How the column is written when it is not plain rounding of the
+    /// formula, such as `truncated to 2 decimals`, `rounded up to whole
+    /// numbers` or `in steps of 0.05`; `formula` then ends with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<String>,
     /// The same relation solved for its other columns (`m = target / (g *
     /// z)` next to `target = m * g * z`), which are not listed apart; see
     /// [`regrex_core::same_relations`].
@@ -758,6 +763,7 @@ impl DerivedJson {
             }),
             between_rows: d.steps,
             within: d.within,
+            rounding: d.rounding.as_ref().map(|r| r.text.clone()),
             equivalent: Vec::new(),
         }
     }

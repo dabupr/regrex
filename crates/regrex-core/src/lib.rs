@@ -47,6 +47,7 @@ pub mod progress;
 pub mod progressive;
 pub mod regime;
 pub mod relations;
+pub mod rounding;
 pub mod scan;
 pub mod search;
 pub mod simplify;

@@ -204,6 +204,11 @@ pub struct DerivedColumn {
     /// matched (a gradient given with 4 decimals next to heights computed
     /// with 15); `None` when it holds exactly, up to rounding.
     pub within: Option<f64>,
+    /// How the column is written when it is not plain rounding of the
+    /// formula (truncated, rounded up, in steps): see [`crate::rounding`].
+    /// `formula_text` then ends with it, and only rows that break it are
+    /// exceptions.
+    pub rounding: Option<crate::rounding::Rounding>,
 }
 
 /// A second formula for some rows of a derived column.
@@ -530,6 +535,7 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
     }
     // A copy gives exactly the same values, up to floating point error: a
     // value within rounding (`0.01 * station` for `station div 100`) is an
+    // value rounding: None,
     // approximation, left to the search.
     let tolerance = |r: usize| 1e-9 * ys[r].abs().max(1.0);
     let sample = spread(&rows, COPY_SAMPLE_ROWS);
@@ -870,6 +876,33 @@ fn explain_column_inner(
             Rejection::UsualValue,
         ));
         return None;
+    }
+    // Written by another rule than plain rounding (truncated, rounded up,
+    // in steps): say so, and keep as exceptions only the rows that break it.
+    // An offset of half a unit is how the enumeration fits truncated or
+    // rounded-up values: the same formula without it, with the rule, is
+    // kept when it explains as many rows.
+    if let Some(plain) = crate::rounding::without_half_unit(table, &found) {
+        if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, &rows) {
+            if rule_rows.len() >= found.matched {
+                found = DerivedColumn {
+                    matched: 0,
+                    ..plain
+                };
+            }
+        }
+    }
+    if let Some((rule, rule_rows)) = crate::rounding::find(table, &found, &rows) {
+        if rule_rows.len() > found.matched {
+            let set: std::collections::HashSet<usize> = rule_rows.iter().copied().collect();
+            found.exceptions = rows.iter().copied().filter(|r| !set.contains(r)).collect();
+            found.matched = rule_rows.len();
+            found.formula_text = format!("{}, {}", found.formula_text, rule.text);
+            if let [crate::rounding::Rule::Within(w)] = rule.rules[..] {
+                found.within = Some(w);
+            }
+            found.rounding = Some(rule);
+        }
     }
     Some(found)
 }
@@ -1573,6 +1606,7 @@ pub(crate) fn row_tolerance<'a>(
     };
     // Far from zero, the relative error is taken of the column's range:
     // coordinates near 4 580 000 m spread over 15 km are not right within
+    // coordinates near 4 580 000 m spread over 15 km are not right rounding: None,
     // 4.6 m, which any formula of the other coordinate gets.
     let (lo, hi) = table.columns[target]
         .iter()
@@ -1618,6 +1652,7 @@ fn derived(
         regime: None,
         steps: false,
         within: None,
+        rounding: None,
     }
 }
 
@@ -2894,6 +2929,29 @@ mod tests {
         // range (2 km) makes it 2 mm.
         let tol = row_tolerance(&table, 1, &config);
         assert!(tol(0) < 0.003, "{}", tol(0));
+    }
+
+    #[test]
+    fn truncated_cents_are_said_to_be_and_not_an_offset() {
+        // Fitted as `0.21 * net - 0.005` the cents would hide how they are
+        // written.
+        let net: Vec<f64> = (0..200)
+            .map(|i| 5.0 + ((i * 7919) % 49_500) as f64 / 100.0)
+            .collect();
+        let vat: Vec<f64> = net
+            .iter()
+            .map(|v| (0.21 * v * 100.0 + 1e-9).floor() / 100.0)
+            .collect();
+        let table = Table {
+            names: ["net", "vat"].map(String::from).to_vec(),
+            columns: vec![net, vat],
+            decimals: vec![Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let vat = found.iter().find(|d| d.target == 1).expect("vat");
+        assert_eq!(vat.formula_text, "0.21 * net, truncated to 2 decimals");
+        assert_eq!(vat.matched, 200);
     }
 
     #[test]

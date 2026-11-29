@@ -303,6 +303,7 @@ impl ReviewItem {
             regime: None,
             steps: false,
             within: None,
+            rounding: None,
         })
     }
 }

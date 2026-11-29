@@ -199,6 +199,7 @@ mod tests {
             regime: None,
             steps: false,
             within: None,
+            rounding: None,
         }
     }
 
