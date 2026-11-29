@@ -104,7 +104,7 @@ fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
 
 /// The shortest writing of `c` (0, or the fewest significant digits) for
 /// which `keeps` still holds.
-fn round_nicely(c: f64, keeps: &dyn Fn(f64) -> bool) -> f64 {
+pub(crate) fn round_nicely(c: f64, keeps: &dyn Fn(f64) -> bool) -> f64 {
     // A term that does nothing is dropped.
     if keeps(0.0) {
         return 0.0;

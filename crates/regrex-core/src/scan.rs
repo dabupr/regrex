@@ -733,6 +733,20 @@ fn explain_column_inner(
             }
         }
     }
+    // A distance between two columns that cross each other (`gap =
+    // abs(male_share - female_share)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+        if let Some((abs, abs_rows)) =
+            abs_difference(table, &candidates_cols, target, &rows, config)
+        {
+            if abs_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &abs, &rows, abs_rows.len())
+            {
+                formula = abs;
+                matched = abs_rows;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),
@@ -1865,6 +1879,137 @@ fn distinct_values_in(y: &[f64], rows: &[usize], limit: usize) -> usize {
     seen.len()
 }
 
+/// Share of rows on each side of zero a difference must have for its
+/// absolute value to be worth trying: otherwise `abs(a - b)` is `a - b` or
+/// `b - a`, which the enumeration already tries.
+const ABS_SIDE_SHARE: f64 = 0.05;
+
+/// The best `abs(a - b)` or `abs(a + b)` of two inputs for a column never
+/// below zero, with the rows it gives, when `a - b` (or `a + b`) takes both
+/// signs.
+fn abs_difference(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    use crate::expr::UnaryOp;
+    let y = &table.columns[target];
+    if rows.iter().any(|&r| y[r] < 0.0) {
+        return None;
+    }
+    let tolerance = row_tolerance(table, target, config);
+    let side = (ABS_SIDE_SHARE * rows.len() as f64).ceil() as usize;
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for (i, &a) in cols.iter().enumerate() {
+        for &b in &cols[i + 1..] {
+            for op in [BinaryOp::Sub, BinaryOp::Add] {
+                let (xa, xb) = (&table.columns[a], &table.columns[b]);
+                let below = rows
+                    .iter()
+                    .filter(|&&r| op.apply(xa[r], xb[r]) < 0.0)
+                    .count();
+                if below < side || rows.len() - below < side {
+                    continue;
+                }
+                let e = Expr::unary(UnaryOp::Abs, Expr::binary(op, Expr::Var(a), Expr::Var(b)));
+                let m = matching_rows(&e, table, rows, y, &tolerance);
+                if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                    best = Some((e, m));
+                }
+            }
+        }
+    }
+    // One input: `abs(k * a + c)`, from `y^2 = k^2 a^2 + 2 k c a + c^2`,
+    // a straight least-squares fit.
+    for &a in cols {
+        let x = &table.columns[a];
+        let Some([p2, p1, _]) = quadratic_fit(rows.iter().map(|&r| (x[r], y[r] * y[r]))) else {
+            continue;
+        };
+        if p2.is_nan() || p2 <= 0.0 {
+            continue;
+        }
+        let k = p2.sqrt();
+        let c = p1 / (2.0 * k);
+        let below = rows.iter().filter(|&&r| k * x[r] + c < 0.0).count();
+        if below < side || rows.len() - below < side {
+            continue;
+        }
+        let make = |k: f64, c: f64| {
+            let kx = if k == 1.0 {
+                Expr::Var(a)
+            } else {
+                Expr::binary(BinaryOp::Mul, Expr::Const(k), Expr::Var(a))
+            };
+            let inner = if c == 0.0 {
+                kx
+            } else {
+                Expr::binary(BinaryOp::Add, kx, Expr::Const(c))
+            };
+            Expr::unary(UnaryOp::Abs, inner)
+        };
+        let count = |k: f64, c: f64| matching_rows(&make(k, c), table, rows, y, &tolerance).len();
+        let full = count(k, c);
+        let k = crate::sums::round_nicely(k, &|v| v != 0.0 && count(v, c) >= full);
+        let c = crate::sums::round_nicely(c, &|v| count(k, v) >= full);
+        let e = make(k, c);
+        let m = matching_rows(&e, table, rows, y, &tolerance);
+        if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+            best = Some((e, m));
+        }
+    }
+    best.filter(|(_, m)| !m.is_empty())
+}
+
+/// Least-squares `y = p2 x^2 + p1 x + p0` over the points.
+fn quadratic_fit(points: impl Iterator<Item = (f64, f64)>) -> Option<[f64; 3]> {
+    // Normal equations: sums of x^0..x^4 and of y x^0..x^2.
+    let mut sx = [0.0f64; 5];
+    let mut sy = [0.0f64; 3];
+    for (x, y) in points {
+        if !(x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        let mut p = 1.0;
+        for (i, s) in sx.iter_mut().enumerate() {
+            *s += p;
+            if i < 3 {
+                sy[i] += p * y;
+            }
+            p *= x;
+        }
+    }
+    if sx[0] < 3.0 {
+        return None;
+    }
+    // Rows for p0, p1, p2.
+    let mut m = [
+        [sx[0], sx[1], sx[2], sy[0]],
+        [sx[1], sx[2], sx[3], sy[1]],
+        [sx[2], sx[3], sx[4], sy[2]],
+    ];
+    for col in 0..3 {
+        let pivot = (col..3).max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))?;
+        m.swap(col, pivot);
+        if m[col][col].abs() < 1e-300 {
+            return None;
+        }
+        let lead = m[col];
+        for (i, row) in m.iter_mut().enumerate() {
+            if i != col {
+                let f = row[col] / lead[col];
+                for (v, l) in row.iter_mut().zip(lead) {
+                    *v -= f * l;
+                }
+            }
+        }
+    }
+    let p: Vec<f64> = (0..3).map(|i| m[i][3] / m[i][i]).collect();
+    Some([p[2], p[1], p[0]])
+}
+
 /// Rows (from `rows`) where `formula` reproduces `y` within tolerance.
 pub(crate) fn matching_rows(
     formula: &Expr,
@@ -1899,8 +2044,79 @@ fn select_inputs(table: &Table, target: usize, max_inputs: usize, skip: &[bool])
     } else if let Some(extra) = second_factor(table, target, &ranked, max_inputs) {
         cols.push(extra);
     }
+    // A rate is barely correlated with the counts it is made of: add the
+    // two columns whose ratio it follows.
+    if let Some((a, b)) = ratio_pair(table, target, &ranked) {
+        for c in [a, b] {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
+    }
     cols.sort_unstable();
     cols
+}
+
+/// Columns looked at for [`ratio_pair`], best ranked first.
+const RATIO_SHORTLIST: usize = 24;
+/// Values the target and both columns of a ratio must take.
+const RATIO_MIN_VALUES: usize = 20;
+/// How closely the target must follow a ratio of two columns.
+const RATIO_SCORE: f64 = 0.999;
+
+/// Two columns `a`, `b` whose ratio `a / b` or share `a / (a + b)` the
+/// target follows almost exactly, as an unemployment rate follows the
+/// unemployed over the labour force.
+fn ratio_pair(table: &Table, target: usize, ranked: &[usize]) -> Option<(usize, usize)> {
+    let y = &table.columns[target];
+    // Dates, and columns one input already follows, are no rates.
+    if table.is_timestamp(target)
+        || ranked
+            .first()
+            .is_none_or(|&c| input_score(&table.columns[c], y) >= RATIO_SCORE)
+    {
+        return None;
+    }
+    // Counts and rates take many values; flags and dates make flukes
+    // (two dates a few minutes apart have a ratio of nearly 1).
+    let many = |c: usize| distinct_values(&table.columns[c], RATIO_MIN_VALUES) >= RATIO_MIN_VALUES;
+    if !many(target) {
+        return None;
+    }
+    let short: Vec<usize> = ranked
+        .iter()
+        .copied()
+        .filter(|&c| many(c) && !table.is_timestamp(c))
+        .take(RATIO_SHORTLIST)
+        .collect();
+    let mut best: Option<(f64, usize, usize)> = None;
+    let mut ratio = vec![0.0; y.len()];
+    for &a in &short {
+        for &b in &short {
+            if a == b {
+                continue;
+            }
+            let (xa, xb) = (&table.columns[a], &table.columns[b]);
+            for share in [false, true] {
+                if share && b < a {
+                    // a / (a + b) and b / (a + b) add up to 1: one is enough.
+                    continue;
+                }
+                for (r, v) in ratio.iter_mut().enumerate() {
+                    let d = if share { xa[r] + xb[r] } else { xb[r] };
+                    *v = if d != 0.0 { xa[r] / d } else { f64::NAN };
+                }
+                let score = correlation(&ratio, y, |v| v).abs();
+                if score.is_finite()
+                    && score >= RATIO_SCORE
+                    && best.is_none_or(|(s, _, _)| score > s)
+                {
+                    best = Some((score, a, b));
+                }
+            }
+        }
+    }
+    best.map(|(_, a, b)| (a, b))
 }
 
 /// Columns with at most this many different values are treated as
@@ -2952,6 +3168,86 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert_eq!(vat.formula_text, "0.21 * net, truncated to 2 decimals");
         assert_eq!(vat.matched, 200);
+    }
+
+    #[test]
+    fn a_rate_is_found_from_the_counts_it_is_made_of() {
+        // The rate barely follows either count, while salaries and a code
+        // follow it a little: correlation alone leaves the counts out.
+        let n = 120;
+        let wave = |i: usize, a: usize, m: usize| ((i * a) % m) as f64;
+        let share: Vec<f64> = (0..n).map(|i| 0.02 + 0.001 * wave(i, 29, 61)).collect();
+        let labour: Vec<f64> = (0..n).map(|i| 2000.0 + 977.0 * wave(i, 37, 101)).collect();
+        let unemployed: Vec<f64> = (0..n).map(|i| (share[i] * labour[i]).round()).collect();
+        let employed: Vec<f64> = (0..n).map(|i| labour[i] - unemployed[i]).collect();
+        let rate: Vec<f64> = (0..n)
+            .map(|i| unemployed[i] / (employed[i] + unemployed[i]))
+            .map(|v| (v * 1e9).round() / 1e9)
+            .collect();
+        let near = |k: f64, a: usize, m: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| (k * rate[i] + 0.004 * k * wave(i, a, m) / m as f64).round())
+                .collect()
+        };
+        let (code, total, median) = (near(1e5, 7, 13), near(2e5, 11, 17), near(3e5, 5, 19));
+        let (p25, p75) = (near(4e5, 3, 23), near(5e5, 13, 29));
+        let table = Table {
+            names: [
+                "code",
+                "total",
+                "employed",
+                "unemployed",
+                "rate",
+                "median",
+                "p25",
+                "p75",
+            ]
+            .map(String::from)
+            .to_vec(),
+            columns: vec![code, total, employed, unemployed, rate, median, p25, p75],
+            decimals: vec![
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(0),
+                Some(9),
+                Some(0),
+                Some(0),
+                Some(0),
+            ],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let rate = found.iter().find(|d| d.target == 4).expect("rate");
+        assert_eq!(rate.formula_text, "unemployed / (employed + unemployed)");
+        assert_eq!(rate.matched, n);
+    }
+
+    #[test]
+    fn a_gap_between_two_shares_is_an_absolute_value() {
+        let n = 200;
+        let male: Vec<f64> = (0..n)
+            .map(|i| 0.02 + 0.96 * ((i * 61) % 197) as f64 / 196.0)
+            .map(|v| (v * 1e6).round() / 1e6)
+            .collect();
+        let total: Vec<f64> = (0..n)
+            .map(|i| 1000.0 + ((i * 7919) % 5003) as f64)
+            .collect();
+        let gap: Vec<f64> = male.iter().map(|m| (2.0 * m - 1.0f64).abs()).collect();
+        let table = Table {
+            names: ["total", "male_share", "gap"].map(String::from).to_vec(),
+            columns: vec![total, male, gap],
+            decimals: vec![Some(0), Some(6), Some(6)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let gap = found.iter().find(|d| d.target == 2).expect("gap");
+        assert_eq!(gap.formula_text, "abs(2 * male_share - 1)");
+        assert_eq!(gap.matched, n);
+        // A column always above zero gets no abs.
+        assert!(found
+            .iter()
+            .all(|d| !d.formula_text.contains("abs") || d.target == 2));
     }
 
     #[test]

@@ -294,6 +294,7 @@ impl Parser<'_> {
                         "log" | "ln" => UnaryOp::Log,
                         "sin" => UnaryOp::Sin,
                         "cos" => UnaryOp::Cos,
+                        "abs" => UnaryOp::Abs,
                         "floor" => {
                             self.pos += 1;
                             let arg = self.expr()?;
