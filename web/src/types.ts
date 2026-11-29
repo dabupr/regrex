@@ -46,6 +46,8 @@ export interface Joined {
   repeated: number;
   /** For a match on the nearest point, the median distance between the points. */
   median_distance: number | null;
+  /** Columns added with where each point falls along the other file's line and how far to its right. */
+  along: string[];
 }
 
 /** A formula per value of a text column, such as a curve type. */
@@ -143,6 +145,10 @@ export interface Derived {
   matched_rows: number;
   checked_rows: number;
   match_ratio: number;
+  /** How sure the formula is. */
+  confidence?: "sure" | "likely" | "doubtful";
+  /** Why, such as "holds on all 1000 rows" or "2 fitted constants on 40 rows". */
+  confidence_reasons?: string[];
   exception_rows: number[];
   exceptions: ExceptionDetail[];
   known: Known | null;

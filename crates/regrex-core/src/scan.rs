@@ -204,6 +204,11 @@ pub struct DerivedColumn {
     /// matched (a gradient given with 4 decimals next to heights computed
     /// with 15); `None` when it holds exactly, up to rounding.
     pub within: Option<f64>,
+    /// How the column is written when it is not plain rounding of the
+    /// formula (truncated, rounded up, in steps): see [`crate::rounding`].
+    /// `formula_text` then ends with it, and only rows that break it are
+    /// exceptions.
+    pub rounding: Option<crate::rounding::Rounding>,
 }
 
 /// A second formula for some rows of a derived column.
@@ -530,11 +535,12 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
     }
     // A copy gives exactly the same values, up to floating point error: a
     // value within rounding (`0.01 * station` for `station div 100`) is an
+    // value rounding: None,
     // approximation, left to the search.
     let tolerance = |r: usize| 1e-9 * ys[r].abs().max(1.0);
     let sample = spread(&rows, COPY_SAMPLE_ROWS);
     let needed = (sample.len() * 3).div_ceil(4);
-    let (a, b) = COPY_SCALES.iter().find_map(|&a| {
+    let Some((a, b)) = COPY_SCALES.iter().find_map(|&a| {
         let mut offsets: Vec<f64> = sample.iter().map(|&r| ys[r] - a * xs[r]).collect();
         offsets.sort_by(f64::total_cmp);
         let mut b = offsets[offsets.len() / 2];
@@ -547,7 +553,9 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
             .count()
             >= needed;
         fits.then_some((a, b))
-    })?;
+    }) else {
+        return about_the_same(table, x, y, config, &rows);
+    };
     let mut formula = Expr::Var(x);
     if a == -1.0 {
         formula = Expr::unary(crate::expr::UnaryOp::Neg, formula);
@@ -564,6 +572,62 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
     let mut found = derived(table, y, formula, &rows, &matched);
     found.copy = true;
     explains_more_than_the_usual_value(table, y, config, &rows, &found).then_some(found)
+}
+
+/// `y` is about `x`: the same point measured twice, a few centimetres
+/// apart on coordinates kilometres wide. Both columns must be far from
+/// zero for their spread (coordinates, not small measurements), and `y`
+/// within a ten-thousandth of its range of `x` in enough rows.
+fn about_the_same(
+    table: &Table,
+    x: usize,
+    y: usize,
+    config: &ScanConfig,
+    rows: &[usize],
+) -> Option<DerivedColumn> {
+    if table.is_timestamp(x) || table.is_timestamp(y) {
+        return None;
+    }
+    let (xs, ys) = (&table.columns[x], &table.columns[y]);
+    let range = |c: &[f64]| {
+        let (lo, hi) = rows
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+                (lo.min(c[r]), hi.max(c[r]))
+            });
+        (lo, hi - lo)
+    };
+    let ((ylo, yr), (xlo, xr)) = (range(ys), range(xs));
+    // Far from zero: the values are at least ten times their range.
+    if !(yr > 0.0 && xr > 0.0 && ylo.abs() >= 10.0 * yr && xlo.abs() >= 10.0 * xr) {
+        return None;
+    }
+    let limit = 1e-4 * yr;
+    let mut errors: Vec<(usize, f64)> = rows.iter().map(|&r| (r, (ys[r] - xs[r]).abs())).collect();
+    let matched: Vec<usize> = errors
+        .iter()
+        .filter(|e| e.1 <= limit)
+        .map(|e| e.0)
+        .collect();
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+        return None;
+    }
+    errors.retain(|e| e.1 <= limit);
+    let largest = errors.iter().map(|e| e.1).fold(0.0, f64::max);
+    // Written with two significant digits, rounded up.
+    let within = {
+        let p = 10f64.powi(largest.log10().floor() as i32 - 1);
+        (largest / p).ceil() * p
+    };
+    let mut found = derived(table, y, Expr::Var(x), rows, &matched);
+    found.formula_text = format!(
+        "about {} (within {})",
+        table.names[x],
+        crate::expr::format_number(within)
+    );
+    found.copy = true;
+    found.within = Some(within);
+    Some(found)
 }
 
 /// Looks for a formula that computes column `target` from the others.
@@ -654,7 +718,21 @@ fn explain_column_inner(
         inputs: candidates_cols.clone(),
         rows: rows.len(),
     });
-    let (formula, matched) = best_formula(table, &candidates_cols, target, &rows, config)?;
+    let (mut formula, mut matched) = best_formula(table, &candidates_cols, target, &rows, config)?;
+    // Too large for the enumeration, a sum of a few small terms may still
+    // give the column (`G * m1 * m2 * (1/r2 - 1/r1)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+        if let Some((sum, sum_rows)) =
+            crate::sums::sparse_sum(table, &candidates_cols, target, &rows, config)
+        {
+            if sum_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &sum, &rows, sum_rows.len())
+            {
+                formula = sum;
+                matched = sum_rows;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),
@@ -798,6 +876,33 @@ fn explain_column_inner(
             Rejection::UsualValue,
         ));
         return None;
+    }
+    // Written by another rule than plain rounding (truncated, rounded up,
+    // in steps): say so, and keep as exceptions only the rows that break it.
+    // An offset of half a unit is how the enumeration fits truncated or
+    // rounded-up values: the same formula without it, with the rule, is
+    // kept when it explains as many rows.
+    if let Some(plain) = crate::rounding::without_half_unit(table, &found) {
+        if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, &rows) {
+            if rule_rows.len() >= found.matched {
+                found = DerivedColumn {
+                    matched: 0,
+                    ..plain
+                };
+            }
+        }
+    }
+    if let Some((rule, rule_rows)) = crate::rounding::find(table, &found, &rows) {
+        if rule_rows.len() > found.matched {
+            let set: std::collections::HashSet<usize> = rule_rows.iter().copied().collect();
+            found.exceptions = rows.iter().copied().filter(|r| !set.contains(r)).collect();
+            found.matched = rule_rows.len();
+            found.formula_text = format!("{}, {}", found.formula_text, rule.text);
+            if let [crate::rounding::Rule::Within(w)] = rule.rules[..] {
+                found.within = Some(w);
+            }
+            found.rounding = Some(rule);
+        }
     }
     Some(found)
 }
@@ -1499,9 +1604,20 @@ pub(crate) fn row_tolerance<'a>(
     } else {
         config.rel_tolerance
     };
+    // Far from zero, the relative error is taken of the column's range:
+    // coordinates near 4 580 000 m spread over 15 km are not right within
+    // coordinates near 4 580 000 m spread over 15 km are not right rounding: None,
+    // 4.6 m, which any formula of the other coordinate gets.
+    let (lo, hi) = table.columns[target]
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    let range = if hi > lo { hi - lo } else { f64::INFINITY };
     move |r: usize| {
         let y = table.columns[target][r];
-        rounding.max(relative * y.abs()).max(1e-12)
+        rounding.max(relative * y.abs().min(range)).max(1e-12)
     }
 }
 
@@ -1536,6 +1652,7 @@ fn derived(
         regime: None,
         steps: false,
         within: None,
+        rounding: None,
     }
 }
 
@@ -2780,6 +2897,61 @@ mod tests {
         assert_eq!(doubled.inputs, vec![3], "{}", doubled.formula_text);
         assert_eq!(doubled.exceptions, vec![5]);
         assert!(found.iter().filter(|d| d.copy).count() == 3);
+    }
+
+    #[test]
+    fn far_from_zero_a_column_is_about_another_and_not_any_formula_of_it() {
+        // Northings of a few km of track, and the same points surveyed
+        // again a few cm off: about the same, and no formula with a
+        // made-up term (`y + cos(pk)`) passes for exact.
+        let n = 60;
+        let y: Vec<f64> = (0..n)
+            .map(|i| 4_100_000.0 + 37.0 * ((i * 13) % 59) as f64)
+            .collect();
+        let survey: Vec<f64> = y
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.03 * (((i * 7) % 11) as f64 - 5.0))
+            .collect();
+        let pk: Vec<f64> = (0..n).map(|i| 1000.0 + 17.0 * i as f64).collect();
+        let table = Table {
+            names: ["y", "survey_y", "pk"].map(String::from).to_vec(),
+            columns: vec![y, survey, pk],
+            decimals: vec![Some(3), Some(4), Some(0)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let copies = find_copies(&table, &config);
+        let about = copies[1].as_ref().expect("survey_y is about y");
+        assert_eq!(about.formula_text, "about y (within 0.15)");
+        assert_eq!(about.within, Some(0.15));
+        // Within 1e-6 of 4 100 000 (4.1 m) any formula of y would do; the
+        // range (2 km) makes it 2 mm.
+        let tol = row_tolerance(&table, 1, &config);
+        assert!(tol(0) < 0.003, "{}", tol(0));
+    }
+
+    #[test]
+    fn truncated_cents_are_said_to_be_and_not_an_offset() {
+        // Fitted as `0.21 * net - 0.005` the cents would hide how they are
+        // written.
+        let net: Vec<f64> = (0..200)
+            .map(|i| 5.0 + ((i * 7919) % 49_500) as f64 / 100.0)
+            .collect();
+        let vat: Vec<f64> = net
+            .iter()
+            .map(|v| (0.21 * v * 100.0 + 1e-9).floor() / 100.0)
+            .collect();
+        let table = Table {
+            names: ["net", "vat"].map(String::from).to_vec(),
+            columns: vec![net, vat],
+            decimals: vec![Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let vat = found.iter().find(|d| d.target == 1).expect("vat");
+        assert_eq!(vat.formula_text, "0.21 * net, truncated to 2 decimals");
+        assert_eq!(vat.matched, 200);
     }
 
     #[test]

@@ -283,6 +283,9 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 
 /* Formulas per type. */
 .kind-badge { background: var(--code); color: var(--accent); }
+.confidence-sure { background: var(--code); color: var(--muted, inherit); }
+.confidence-likely { background: var(--warn-bg); color: var(--warn); }
+.confidence-doubtful { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
 .approx-badge { background: var(--warn-bg); color: var(--warn); }
 .card table.pieces { margin-top: 10px; width: 100%; min-width: 0; border-collapse: collapse; font-size: 14px; }
 .pieces th, .pieces td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--border); vertical-align: top; }

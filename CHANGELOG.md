@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Points matched to a line with a chainage (`--with`, on the nearest point) get where they fall along it and how far to its right, as the columns `<chainage> along line` and `side of line`: switches given as WKT points turn out to carry exactly the PK and offset of their spot on the track. When another column of the points names the track they are measured on (a track other than their own), that pairing is used instead, as `... by <column>`.
+- A column far from zero that stays within a ten-thousandth of its range of another is reported as `about <column> (within w)`: the same coordinates surveyed twice, a few centimetres apart.
+- Each formula says how sure it is: `sure`, `likely` or `doubtful`, from the rows checked, the share it reproduces, the constants fitted to the data (and the rows each rests on), and whether it is approximate or leaves rows to a second formula (JSON `confidence` and `confidence_reasons`, a badge in the web app, `[likely: ...]` after the formula in the text report, and in the agent report) ([#71](https://github.com/dabupr/regrex/issues/71)).
+- Sums of two to four small terms, too large for the enumeration, are found by sparse regression when no single formula fits: products of up to four inputs with powers from -2 to 2 are the candidate terms, and a beam search over their Gram matrix picks the few whose combination gives the column within its rounding. Feynman I.13.12 (`G * m1 * m2 / r2 - G * m1 * m2 / r1`) and II.11.27 are now found; inputs with fewer than 8 values make no terms, since a few terms of them fit anything ([#67](https://github.com/dabupr/regrex/issues/67)).
+- A column written by a rule of its own is said to be, instead of leaving each row it changes as an exception: `vat = 0.21 * net, truncated to 2 decimals`, `rounded up to whole numbers`, `rounded down to ...`, `in steps of 0.05`, a mix (`rounded to 2 decimals on 60% of rows, truncated on 40%`), or, with no rule, `within 0.01` for a value measured rather than computed (diamonds: `z = 0.005 * depth * (x + y), within 0.01` on 1980 of 2000 rows). The rule is tested on the differences between the column and the formula already found, so it never lets a wrong formula pass, and it must explain clearly more rows than plain rounding; rows that break it stay exceptions (JSON `derived[].rounding`) ([#121](https://github.com/dabupr/regrex/issues/121)).
+- Shared columns of whole numbers with few values (a track numbered 1 and 2) narrow a match on the nearest point, as text columns do.
+
+### Fixed
+
+- Far from zero, the relative tolerance is taken of a column's range instead of its value: on coordinates near 4 000 000 m it was 4 m, so made-up formulas such as `y + cos(pk)` passed for exact.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

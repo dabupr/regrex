@@ -262,7 +262,10 @@ function renderStructure() {
     ? "Find relations between two files that share columns such as a line and a chainage, or that both give coordinates."
     : joined.median_distance != null
       ? `Matched ${joined.matched} of ${joined.rows} rows to the nearest point of the other file on ` +
-        `${joined.keys.join(", ")}, median distance ${fmt(joined.median_distance)}.`
+        `${joined.keys.join(", ")}, median distance ${fmt(joined.median_distance)}.` +
+        (joined.along.length
+          ? ` Where each point falls along the line and how far to its right: ${joined.along.join(", ")}.`
+          : "")
       : `Matched ${joined.matched} of ${joined.rows} rows with ${joined.file} on ${joined.keys.join(", ")}.` +
         (joined.repeated ? ` ${joined.repeated} rows of ${joined.file} repeat an earlier one and were left out.` : "");
   ui.addOther.textContent = joined ? "⇄ Match with another file" : "⇄ Match with a second file";
@@ -990,6 +993,14 @@ function kindBadges(d: Derived): HTMLElement[] {
   if (steps) out.push(el("span", { class: "badge kind-badge", title: "Links each row to the previous one, in the order of the table" }, "between rows"));
   if (d.within !== undefined && d.within !== null)
     out.push(el("span", { class: "badge approx-badge", title: "Holds only to within this error" }, `≈ approximate, within ${Number(d.within.toPrecision(2))}`));
+  if (d.confidence)
+    out.push(
+      el(
+        "span",
+        { class: `badge confidence-badge confidence-${d.confidence}`, title: (d.confidence_reasons ?? []).join("; ") },
+        d.confidence,
+      ),
+    );
   return out;
 }
 

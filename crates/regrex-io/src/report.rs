@@ -345,6 +345,16 @@ pub struct DerivedJson {
     pub checked_rows: usize,
     /// `matched_rows / checked_rows`.
     pub match_ratio: f64,
+    /// How sure the formula is: `sure`, `likely` or `doubtful` (see
+    /// [`regrex_core::confidence`]).
+    pub confidence: &'static str,
+    /// Why, in short phrases such as `holds on all 1000 rows` or `2 fitted
+    /// constants on 40 rows`.
+    pub confidence_reasons: Vec<String>,
+    /// The reasons that lowered the confidence, worst first; empty when
+    /// sure. Shown in the text report.
+    #[serde(skip)]
+    pub confidence_caveats: Vec<String>,
     /// Data rows (1 = first row after the header) that break the formula.
     pub exception_rows: Vec<usize>,
     /// Details of the first [`MAX_EXCEPTION_DETAILS`] exceptions.
@@ -370,6 +380,11 @@ pub struct DerivedJson {
     /// absent when the formula holds exactly, up to rounding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<f64>,
+    /// How the column is written when it is not plain rounding of the
+    /// formula, such as `truncated to 2 decimals`, `rounded up to whole
+    /// numbers` or `in steps of 0.05`; `formula` then ends with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<String>,
     /// The same relation solved for its other columns (`m = target / (g *
     /// z)` next to `target = m * g * z`), which are not listed apart; see
     /// [`regrex_core::same_relations`].
@@ -638,6 +653,18 @@ pub struct DiagnosisJson {
 pub const MAX_EXCEPTION_DETAILS: usize = 100;
 
 impl DerivedJson {
+    /// `   [likely: 40 rows]` after a formula that is not sure, or nothing.
+    pub fn caveat_text(&self) -> String {
+        if self.confidence_caveats.is_empty() {
+            return String::new();
+        }
+        format!(
+            "   [{}: {}]",
+            self.confidence,
+            self.confidence_caveats.join(", ")
+        )
+    }
+
     /// Converts a [`DerivedColumn`] found in `table`.
     pub fn new(table: &Table, d: &DerivedColumn) -> Self {
         Self::with_context(table, d, &[])
@@ -694,6 +721,7 @@ impl DerivedJson {
                 }
             })
             .collect();
+        let sure = regrex_core::confidence::assess(d);
         DerivedJson {
             column: names[d.target].clone(),
             formula: d.formula_text.clone(),
@@ -702,6 +730,9 @@ impl DerivedJson {
             matched_rows: d.matched,
             checked_rows: d.checked,
             match_ratio: d.match_ratio(),
+            confidence: sure.level.as_str(),
+            confidence_reasons: sure.reasons,
+            confidence_caveats: sure.caveats,
             exception_rows: d.exceptions.iter().map(|r| r + 1).collect(),
             exceptions,
             known: if d.copy || d.regime.is_some() || d.steps {
@@ -732,6 +763,7 @@ impl DerivedJson {
             }),
             between_rows: d.steps,
             within: d.within,
+            rounding: d.rounding.as_ref().map(|r| r.text.clone()),
             equivalent: Vec::new(),
         }
     }
@@ -950,8 +982,12 @@ impl ScanReport {
                 // One line per piece: `  Clothoid  1 / (c0 + c1 * pk), ...`.
                 let _ = write!(
                     s,
-                    "  {:<width$} = by {}   {}/{} rows",
-                    d.column, g.column, d.matched_rows, d.checked_rows
+                    "  {:<width$} = by {}   {}/{} rows{}",
+                    d.column,
+                    g.column,
+                    d.matched_rows,
+                    d.checked_rows,
+                    d.caveat_text()
                 );
                 let lw = g
                     .pieces
@@ -972,8 +1008,12 @@ impl ScanReport {
             }
             let _ = write!(
                 s,
-                "  {:<width$} = {:<fwidth$}   {}/{} rows",
-                d.column, d.formula, d.matched_rows, d.checked_rows
+                "  {:<width$} = {:<fwidth$}   {}/{} rows{}",
+                d.column,
+                d.formula,
+                d.matched_rows,
+                d.checked_rows,
+                d.caveat_text()
             );
             let mut known = d
                 .known

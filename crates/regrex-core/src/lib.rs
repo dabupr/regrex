@@ -34,6 +34,7 @@
 
 #![warn(missing_docs)]
 
+pub mod confidence;
 pub mod constants;
 pub mod diagnose;
 pub mod enumerate;
@@ -46,10 +47,12 @@ pub mod progress;
 pub mod progressive;
 pub mod regime;
 pub mod relations;
+pub mod rounding;
 pub mod scan;
 pub mod search;
 pub mod simplify;
 pub mod steps;
+pub mod sums;
 pub mod units;
 
 pub use error::Error;

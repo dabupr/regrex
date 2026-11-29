@@ -115,6 +115,11 @@ pub struct AgentFormula {
     pub max_error: f64,
     /// Median absolute difference on the matched rows.
     pub median_error: f64,
+    /// How sure the formula is: `sure`, `likely` or `doubtful`, and why.
+    pub confidence: &'static str,
+    /// Why, such as `holds on all 1000 rows` or `2 fitted constants on 40
+    /// rows`.
+    pub confidence_reasons: Vec<String>,
     /// When the column is a copy of another one, that column.
     pub copy_of: Option<String>,
     /// The id of the library formula it is, such as `tax_amount`.
@@ -467,6 +472,8 @@ fn formula(table: &Table, d: &DerivedColumn, all: &[DerivedColumn]) -> AgentForm
         exact,
         max_error,
         median_error,
+        confidence: json.confidence,
+        confidence_reasons: json.confidence_reasons,
         copy_of: json.copy_of,
         known: json.known.map(|k| k.id),
         other: json.other.map(|o| AgentOther {

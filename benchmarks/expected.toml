@@ -32,7 +32,7 @@ relations = [{ columns = ["target", "q1", "epsilon", "r"], formula = "q1 / (4*pi
 
 [[file]]
 path = "data/feynman_I_13_12.csv"
-relations = [{ columns = ["target", "m1", "m2", "r1", "r2", "G"], formula = "G*m1*m2*(1/r2 - 1/r1)", found = false }]
+relations = [{ columns = ["target", "m1", "m2", "r1", "r2", "G"], formula = "G*m1*m2*(1/r2 - 1/r1)" }]
 
 [[file]]
 path = "data/feynman_I_14_3.csv"
@@ -56,7 +56,7 @@ relations = [{ columns = ["target", "mob", "kb", "T"], formula = "mob * kb * T" 
 
 [[file]]
 path = "data/feynman_II_11_27.csv"
-relations = [{ columns = ["target", "n", "alpha", "epsilon", "Ef"], formula = "n*alpha / (1 - n*alpha/3) * epsilon * Ef", found = false }]
+relations = [{ columns = ["target", "n", "alpha", "epsilon", "Ef"], formula = "n*alpha / (1 - n*alpha/3) * epsilon * Ef" }]
 
 [[file]]
 path = "data/feynman_III_12_43.csv"
@@ -148,4 +148,20 @@ relations = [
   { columns = ["track_key", "key", "line", "track"], formula = "track_key = key of the nearest track point" },
   { columns = ["x", "y", "geom"], formula = "the point is the track point, within a few cm" },
   { columns = ["profile_code", "profile_name"], formula = "one name per code" },
+]
+
+# Signals beside the track (benchmarks/scripts/signals.py), given as WKT
+# points with the PK and the offset they were placed at: matched to the
+# nearest point of their track, the PK is where the point falls along it
+# and the offset how far to its right.
+
+[[file]]
+path = "data/signals.csv"
+with = "data/track.csv"
+relations = [
+  { columns = ["pk", "pk along line", "pk (track)"], formula = "pk = where the point falls along the track" },
+  { columns = ["offset", "side of line"], formula = "offset = how far to the right of the track" },
+  { columns = ["profile_code", "profile_name"], formula = "one name per code" },
+  { columns = ["key", "line", "track"], formula = "key = line + \"|\" + track" },
+  { columns = ["asset_code", "asset_id"], formula = "asset_code = \"SIG\" + (asset_id - 1000)" },
 ]

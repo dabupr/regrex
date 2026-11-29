@@ -87,6 +87,9 @@ struct JoinedJson {
     repeated: usize,
     /// For a match on the nearest point, the median distance.
     median_distance: Option<f64>,
+    /// Columns added with where each point falls along the other file's
+    /// line and how far to its right.
+    along: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -300,6 +303,7 @@ impl ReviewItem {
             regime: None,
             steps: false,
             within: None,
+            rounding: None,
         })
     }
 }
@@ -348,6 +352,7 @@ impl Dataset {
                 rows: how.rows,
                 repeated: how.repeated,
                 median_distance: how.median_distance,
+                along: how.along,
             });
         }
         Ok(Dataset {
