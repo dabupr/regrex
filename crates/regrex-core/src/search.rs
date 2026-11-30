@@ -40,6 +40,12 @@ pub struct SearchConfig {
     pub target_dim: Option<Dim>,
     /// Extra complexity for an outer constant that must carry units.
     pub unit_constant_cost: usize,
+    /// Rank formulas by the share of rows they reproduce within 1 % instead
+    /// of by squared error, and also try a power law fitted robustly in log
+    /// space. Meant for measured, positive values that span several orders
+    /// of magnitude (see [`spans_orders_of_magnitude`]), where the squared
+    /// error is decided by the few largest values and by outliers.
+    pub relative: bool,
 }
 
 impl Default for SearchConfig {
@@ -57,6 +63,7 @@ impl Default for SearchConfig {
             input_dims: None,
             target_dim: None,
             unit_constant_cost: 2,
+            relative: false,
         }
     }
 }
@@ -81,6 +88,8 @@ pub struct Candidate {
     pub score: f64,
     /// Whether `nmse` is below the exact tolerance.
     pub exact: bool,
+    /// Share of rows (0 to 1) the formula reproduces within 1 %.
+    pub within_1pct: f64,
 }
 
 /// Searches formulas `target ≈ f(inputs)`.
@@ -173,8 +182,195 @@ pub fn search(
             .total_cmp(&b.score)
             .then(a.complexity.cmp(&b.complexity))
     });
+    if config.relative {
+        // The robust power law is added after the Pareto front: its squared
+        // error, decided by the largest values and the outliers, would drop
+        // it there.
+        if let Some(e) = robust_power_law(inputs, target).map(|e| canonicalize(&e)) {
+            if !front.iter().any(|c| c.expr == e) {
+                front.extend(ctx.candidate(e));
+            }
+        }
+        front.sort_by(|a, b| {
+            b.within_1pct
+                .total_cmp(&a.within_1pct)
+                .then(a.complexity.cmp(&b.complexity))
+                .then(a.score.total_cmp(&b.score))
+        });
+    }
     front.truncate(config.max_results);
     Ok(front)
+}
+
+/// Whether `target` holds positive values spanning at least two orders of
+/// magnitude (the largest is 100 times the smallest or more). On such
+/// columns a formula is better judged by its relative error: see
+/// [`SearchConfig::relative`].
+pub fn spans_orders_of_magnitude(target: &[f64]) -> bool {
+    let (lo, hi) = target
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &y| {
+            (lo.min(y), hi.max(y))
+        });
+    lo > 0.0 && hi.is_finite() && hi >= 100.0 * lo
+}
+
+/// Share of rows where `pred` is within 1 % of `target`.
+fn share_within_1pct(pred: &[f64], target: &[f64]) -> f64 {
+    if target.is_empty() {
+        return 0.0;
+    }
+    let hits = pred
+        .iter()
+        .zip(target)
+        .filter(|(p, y)| (*p - *y).abs() <= 0.01 * y.abs())
+        .count();
+    hits as f64 / target.len() as f64
+}
+
+/// The median of `v` (which is reordered); `NaN` when empty.
+fn median(v: &mut [f64]) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    v.sort_by(f64::total_cmp);
+    let m = v.len() / 2;
+    if v.len().is_multiple_of(2) {
+        0.5 * (v[m - 1] + v[m])
+    } else {
+        v[m]
+    }
+}
+
+/// Looks for `y = c · Π x_i^a_i` in measured data with outliers.
+///
+/// The exponents come from a least-squares fit of `ln y` on the `ln x_i`
+/// that is repeated without the rows far from the fit (more than three
+/// robust standard deviations), so a few catalogue errors do not move it;
+/// they are then rounded to halves or thirds. The constant `c` is the
+/// median of `y / Π x_i^a_i`, rounded to a simpler value when that keeps as
+/// many rows within 1 %. Returns `None` when a value is not positive, when
+/// an exponent is not close to a simple fraction, or when the law is off by
+/// more than 5 % on half of the rows.
+pub fn robust_power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
+    let n = target.len();
+    let k = inputs.len();
+    if k == 0 || n < 4 * (k + 1) {
+        return None;
+    }
+    let positive = |v: &[f64]| v.iter().all(|&x| x > 0.0 && x.is_finite());
+    if !positive(target) || !inputs.iter().all(|c| positive(c)) {
+        return None;
+    }
+    let logs: Vec<Vec<f64>> = inputs
+        .iter()
+        .map(|c| c.iter().map(|x| x.ln()).collect())
+        .collect();
+    let ly: Vec<f64> = target.iter().map(|y| y.ln()).collect();
+    let column = |j: usize, r: usize| if j == 0 { 1.0 } else { logs[j - 1][r] };
+    let fit = |rows: &[usize]| -> Option<Vec<f64>> {
+        let mut ata = vec![vec![0.0; k + 1]; k + 1];
+        let mut aty = vec![0.0; k + 1];
+        for &r in rows {
+            for (i, (row, rhs)) in ata.iter_mut().zip(aty.iter_mut()).enumerate() {
+                let ci = column(i, r);
+                *rhs += ci * ly[r];
+                for (j, cell) in row.iter_mut().enumerate() {
+                    *cell += ci * column(j, r);
+                }
+            }
+        }
+        crate::fit::solve(ata, aty)
+    };
+    let mut rows: Vec<usize> = (0..n).collect();
+    let mut coef = fit(&rows)?;
+    for _ in 0..3 {
+        let residual = |r: usize| ly[r] - (0..=k).map(|j| coef[j] * column(j, r)).sum::<f64>();
+        let all: Vec<f64> = (0..n).map(residual).collect();
+        let centre = median(&mut all.clone());
+        let mut deviations: Vec<f64> = all.iter().map(|r| (r - centre).abs()).collect();
+        let spread = 1.4826 * median(&mut deviations);
+        let limit = (3.0 * spread).max(1e-9);
+        let kept: Vec<usize> = (0..n)
+            .filter(|&r| (all[r] - centre).abs() <= limit)
+            .collect();
+        if kept.len() * 2 < n || kept.len() == rows.len() {
+            break;
+        }
+        rows = kept;
+        coef = fit(&rows)?;
+    }
+    let mut exponents = Vec::with_capacity(k);
+    for &a in &coef[1..] {
+        let snapped = [2.0, 3.0]
+            .iter()
+            .map(|d| (a * d).round() / d)
+            .min_by(|x, y| (a - x).abs().total_cmp(&(a - y).abs()))?;
+        if (a - snapped).abs() > 0.1 || snapped.abs() > 3.0 {
+            return None;
+        }
+        exponents.push(snapped);
+    }
+    let shape = product_of_powers(&exponents)?;
+    let g = shape.eval(inputs, &[], n);
+    let mut ratios: Vec<f64> = g.iter().zip(target).map(|(g, y)| (y / g).ln()).collect();
+    let c = median(&mut ratios).exp();
+    if !c.is_finite() || c == 0.0 {
+        return None;
+    }
+    let scaled = |c: f64| -> Vec<f64> { g.iter().map(|g| c * g).collect() };
+    let best = share_within_1pct(&scaled(c), target);
+    let c = nice_values(c)
+        .into_iter()
+        .filter(|v| *v > 0.0 && (v - c).abs() <= 0.01 * c)
+        .find(|&v| share_within_1pct(&scaled(v), target) >= best)
+        .unwrap_or(c);
+    let mut errors: Vec<f64> = scaled(c)
+        .iter()
+        .zip(target)
+        .map(|(p, y)| ((p - y) / y).abs())
+        .collect();
+    if median(&mut errors) > 0.05 {
+        return None;
+    }
+    Some(if c == 1.0 {
+        shape
+    } else {
+        Expr::binary(BinaryOp::Mul, Expr::Const(c), shape)
+    })
+}
+
+/// `Π x_i^e_i` written as a fraction, or `None` when every exponent is 0.
+fn product_of_powers(exponents: &[f64]) -> Option<Expr> {
+    let mut numerator = Vec::new();
+    let mut denominator = Vec::new();
+    for (i, &p) in exponents.iter().enumerate() {
+        let power = |p: f64| {
+            let x = Expr::Var(i);
+            match p {
+                1.0 => x,
+                2.0 => Expr::unary(UnaryOp::Square, x),
+                0.5 => Expr::unary(UnaryOp::Sqrt, x),
+                _ => Expr::binary(BinaryOp::Pow, x, Expr::Const(p)),
+            }
+        };
+        if p > 0.0 {
+            numerator.push(power(p));
+        } else if p < 0.0 {
+            denominator.push(power(-p));
+        }
+    }
+    let product = |factors: Vec<Expr>| {
+        factors
+            .into_iter()
+            .reduce(|a, b| Expr::binary(BinaryOp::Mul, a, b))
+    };
+    match (product(numerator), product(denominator)) {
+        (Some(num), Some(den)) => Some(Expr::binary(BinaryOp::Div, num, den)),
+        (Some(num), None) => Some(num),
+        (None, Some(den)) => Some(Expr::binary(BinaryOp::Div, Expr::Const(1.0), den)),
+        (None, None) => None,
+    }
 }
 
 /// Looks for `y = c · Π x_i^a_i` with simple exponents (±1/2, ±1, ±3/2, ±2,
@@ -227,39 +423,15 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
     if total <= 0.0 || residual > 1e-3 * total {
         return None;
     }
-    let mut numerator = Vec::new();
-    let mut denominator = Vec::new();
-    for (i, &a) in coef[1..].iter().enumerate() {
+    let mut exponents = Vec::with_capacity(k);
+    for &a in &coef[1..] {
         let snapped = (a * 2.0).round() / 2.0;
         if (a - snapped).abs() > 0.1 || snapped.abs() > 3.0 {
             return None;
         }
-        let power = |p: f64| {
-            let x = Expr::Var(i);
-            match p {
-                1.0 => x,
-                2.0 => Expr::unary(UnaryOp::Square, x),
-                0.5 => Expr::unary(UnaryOp::Sqrt, x),
-                _ => Expr::binary(BinaryOp::Pow, x, Expr::Const(p)),
-            }
-        };
-        if snapped > 0.0 {
-            numerator.push(power(snapped));
-        } else if snapped < 0.0 {
-            denominator.push(power(-snapped));
-        }
+        exponents.push(snapped);
     }
-    let product = |factors: Vec<Expr>| {
-        factors
-            .into_iter()
-            .reduce(|a, b| Expr::binary(BinaryOp::Mul, a, b))
-    };
-    match (product(numerator), product(denominator)) {
-        (Some(num), Some(den)) => Some(Expr::binary(BinaryOp::Div, num, den)),
-        (Some(num), None) => Some(num),
-        (None, Some(den)) => Some(Expr::binary(BinaryOp::Div, Expr::Const(1.0), den)),
-        (None, None) => None,
-    }
+    product_of_powers(&exponents)
 }
 
 /// Fits the inner constants of every expression, in parallel when the
@@ -493,18 +665,20 @@ impl<'a> Context<'a> {
     fn score(&self, expr: Expr, g: &[f64], a: f64, b: f64) -> Option<Candidate> {
         let mut sum_sq = 0.0;
         let mut max_abs = 0.0f64;
+        let mut within = 0usize;
         for (g, y) in g.iter().zip(self.target) {
             let r = a * g + b - y;
             sum_sq += r * r;
             max_abs = max_abs.max(r.abs());
+            within += usize::from(r.abs() <= 0.01 * y.abs());
         }
         if !sum_sq.is_finite() {
             return None;
         }
-        Some(self.make_candidate(expr, sum_sq, max_abs))
+        Some(self.make_candidate(expr, sum_sq, max_abs, within))
     }
 
-    fn make_candidate(&self, expr: Expr, sum_sq: f64, max_abs: f64) -> Candidate {
+    fn make_candidate(&self, expr: Expr, sum_sq: f64, max_abs: f64, within: usize) -> Candidate {
         let mse = sum_sq / self.n() as f64;
         let nmse = mse / self.scale;
         let complexity = expr.complexity();
@@ -518,6 +692,7 @@ impl<'a> Context<'a> {
             max_abs_error: max_abs,
             score: nmse.max(tol).ln() + self.config.parsimony * complexity as f64,
             exact: nmse <= tol,
+            within_1pct: within as f64 / self.n() as f64,
         }
     }
 
@@ -526,14 +701,16 @@ impl<'a> Context<'a> {
         let pred = expr.eval(self.inputs, &[], self.n());
         let mut sum_sq = 0.0;
         let mut max_abs = 0.0f64;
+        let mut within = 0usize;
         for (p, y) in pred.iter().zip(self.target) {
             let r = p - y;
             sum_sq += r * r;
             max_abs = max_abs.max(r.abs());
+            within += usize::from(r.abs() <= 0.01 * y.abs());
         }
         sum_sq
             .is_finite()
-            .then(|| self.make_candidate(expr, sum_sq, max_abs))
+            .then(|| self.make_candidate(expr, sum_sq, max_abs, within))
     }
 }
 
@@ -713,6 +890,74 @@ fn pareto_front(mut candidates: Vec<Candidate>, tolerance: f64) -> Vec<Candidate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kepler's third law on made-up planets: `period = 365.25 * a^1.5 /
+    /// sqrt(m)` measured within 0.5 %, with periods from days to centuries
+    /// and one row in ten a catalogue error (off by a factor of 2 to 10).
+    fn kepler() -> (Vec<Vec<f64>>, Vec<f64>) {
+        let mut state = 12345u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut a, mut m, mut p) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..300 {
+            let axis = 10f64.powf(-2.0 + 3.5 * next());
+            let mass = 0.2 + 2.0 * next();
+            let noise = 1.0 + 0.01 * (next() - 0.5);
+            let mut period = 365.25 * axis.powf(1.5) / mass.sqrt() * noise;
+            if i % 10 == 3 {
+                period *= 2.0 + 8.0 * next();
+            }
+            a.push(axis);
+            m.push(mass);
+            p.push(period);
+        }
+        (vec![a, m], p)
+    }
+
+    #[test]
+    fn robust_power_law_ignores_outliers() {
+        let (x, y) = kepler();
+        let e = robust_power_law(&x, &y).expect("a power law");
+        let names = ["a".to_string(), "m".to_string()];
+        let text = e.display_with(&names).to_string();
+        assert!(text.ends_with("* a^1.5 / sqrt(m)"), "{text}");
+        let pred = e.eval(&x, &[], y.len());
+        assert!(share_within_1pct(&pred, &y) >= 0.85, "{text}");
+    }
+
+    #[test]
+    fn robust_power_law_needs_positive_values_and_a_power_law() {
+        let x: Vec<f64> = (1..=40).map(f64::from).collect();
+        let sine: Vec<f64> = x.iter().map(|v| 2.0 + v.sin()).collect();
+        assert!(robust_power_law(std::slice::from_ref(&x), &sine).is_none());
+        let negative: Vec<f64> = x.iter().map(|v| -v).collect();
+        assert!(robust_power_law(&[x], &negative).is_none());
+    }
+
+    #[test]
+    fn values_spanning_orders_of_magnitude_are_ranked_by_relative_error() {
+        let (x, y) = kepler();
+        assert!(spans_orders_of_magnitude(&y));
+        assert!(!spans_orders_of_magnitude(&[1.0, 50.0]));
+        assert!(!spans_orders_of_magnitude(&[-1.0, 500.0]));
+        let config = SearchConfig {
+            max_size: 5,
+            relative: true,
+            ..SearchConfig::default()
+        };
+        let found = search(&x, &y, &config).unwrap();
+        let names = ["a".to_string(), "m".to_string()];
+        let best = found[0].expr.display_with(&names).to_string();
+        assert!(best.ends_with("* a^1.5 / sqrt(m)"), "{best}");
+        assert!(found[0].within_1pct >= 0.85);
+        assert!(found
+            .windows(2)
+            .all(|w| w[0].within_1pct >= w[1].within_1pct));
+    }
 
     #[test]
     fn rejects_bad_input() {

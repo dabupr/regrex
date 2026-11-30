@@ -59,18 +59,21 @@ fn search_json(
         config.input_dims = Some(dims);
         config.target_dim = Some(t.dim);
     }
+    config.relative = regrex_core::spans_orders_of_magnitude(&target);
     let found = py
         .detach(|| search(&columns, &target, &config))
         .map_err(value_error)?;
-    Ok(FitReport::new(&target_name, &names, target.len(), &found).to_json())
+    Ok(FitReport::new(&target_name, &names, target.len(), &found)
+        .ranked_within_1pct(config.relative)
+        .to_json())
 }
 
-/// scan(names, columns, units, min_match, max_size, source, decimals) -> JSON
+/// scan(names, columns, units, min_match, max_size, source, decimals, tolerance) -> JSON
 ///
 /// `decimals` gives the number of decimals each column was rounded to;
 /// where it is `None`, it is inferred from the values.
 #[pyfunction]
-#[pyo3(signature = (names, columns, units=None, min_match=0.9, max_size=5, source="<data>".to_string(), decimals=None))]
+#[pyo3(signature = (names, columns, units=None, min_match=0.9, max_size=5, source="<data>".to_string(), decimals=None, tolerance=None))]
 #[allow(clippy::too_many_arguments)]
 fn scan_json(
     py: Python<'_>,
@@ -81,6 +84,7 @@ fn scan_json(
     max_size: usize,
     source: String,
     decimals: Option<Vec<Option<u32>>>,
+    tolerance: Option<f64>,
 ) -> PyResult<String> {
     if names.len() != columns.len() {
         return Err(value_error("names and columns must have the same length"));
@@ -108,12 +112,15 @@ fn scan_json(
         sheets: Vec::new(),
         converted: Vec::new(),
     };
-    Ok(run_scan(py, &loaded, &source, min_match, max_size).to_json())
+    let config = scan_config(min_match, max_size, tolerance)?;
+    Ok(run_scan(py, &loaded, &source, &config)
+        .with_tolerance(tolerance)
+        .to_json())
 }
 
-/// scan_file(path, sheet, ignore, min_match, max_size, with_path, quick, sample) -> JSON
+/// scan_file(path, sheet, ignore, min_match, max_size, with_path, quick, sample, tolerance) -> JSON
 #[pyfunction]
-#[pyo3(signature = (path, sheet=None, ignore=Vec::new(), min_match=0.9, max_size=5, with_path=None, quick=false, sample=None))]
+#[pyo3(signature = (path, sheet=None, ignore=Vec::new(), min_match=0.9, max_size=5, with_path=None, quick=false, sample=None, tolerance=None))]
 #[allow(clippy::too_many_arguments)]
 fn scan_file_json(
     py: Python<'_>,
@@ -125,22 +132,27 @@ fn scan_file_json(
     with_path: Option<std::path::PathBuf>,
     quick: bool,
     sample: Option<usize>,
+    tolerance: Option<f64>,
 ) -> PyResult<String> {
     let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
         .map_err(value_error)?;
     let loaded = &opened.loaded;
     let source = path.display().to_string();
+    let config = scan_config(min_match, max_size, tolerance)?;
     if !quick {
-        let report = run_scan(py, loaded, &source, min_match, max_size);
-        return Ok(report.with_join(opened.joined.as_ref()).to_json());
+        let report = run_scan(py, loaded, &source, &config);
+        return Ok(report
+            .with_join(opened.joined.as_ref())
+            .with_tolerance(tolerance)
+            .to_json());
     }
     let table = &loaded.table;
-    let config = scan_config(min_match, max_size);
     let sample = sample.unwrap_or_else(|| regrex_io::open::default_sample(table.n_rows()));
     let q = py.detach(|| regrex_core::scan_quick(table, &config, sample, |_, _| {}));
     Ok(ScanReport::new(&source, loaded, &q.derived)
         .with_quick(table, &q)
         .with_join(opened.joined.as_ref())
+        .with_tolerance(tolerance)
         .to_json())
 }
 
@@ -162,24 +174,30 @@ fn describe_file_json(
     }))
 }
 
-fn scan_config(min_match: f64, max_size: usize) -> ScanConfig {
+fn scan_config(min_match: f64, max_size: usize, tolerance: Option<f64>) -> PyResult<ScanConfig> {
     let mut config = ScanConfig {
         min_match,
         ..ScanConfig::default()
     };
     config.search.max_size = max_size;
-    config
+    if let Some(t) = tolerance {
+        if !(t > 0.0 && t <= 0.5) {
+            return Err(value_error(format!(
+                "tolerance must be above 0 and at most 0.5, got {t}"
+            )));
+        }
+        config.rel_tolerance = t;
+    }
+    Ok(config)
 }
 
 fn run_scan(
     py: Python<'_>,
     loaded: &regrex_io::Loaded,
     source: &str,
-    min_match: f64,
-    max_size: usize,
+    config: &ScanConfig,
 ) -> ScanReport {
-    let config = scan_config(min_match, max_size);
-    let found = py.detach(|| scan_detailed(&loaded.table, &config, &|_| {}));
+    let found = py.detach(|| scan_detailed(&loaded.table, config, &|_| {}));
     ScanReport::new(source, loaded, &found.derived)
         .with_near_misses(&loaded.table, &found.near_misses)
 }

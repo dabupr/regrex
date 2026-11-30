@@ -1,6 +1,6 @@
 # JSON output
 
-`regrex scan --json`, `regrex fit --json`, the Python package and the MCP server all return the same JSON. Every report has a `schema_version`; it is `1` today. Within a version, fields may be added but existing fields keep their name and meaning, so programs can rely on them. Version 1 is the same in 0.1.0 and 0.2.0: 0.2.0 only adds fields (`structure`, `category_columns`, `converted_columns`, `derived[].regime`, `between_rows`, `within`, `copy_of`, `text_relations`, `near_misses`, `not_found`, `quick`, `joined`).
+`regrex scan --json`, `regrex fit --json`, the Python package and the MCP server all return the same JSON. Every report has a `schema_version`; it is `1` today. Within a version, fields may be added but existing fields keep their name and meaning, so programs can rely on them. Version 1 is the same in 0.1.0 and 0.2.0: 0.2.0 only adds fields (`structure`, `category_columns`, `converted_columns`, `derived[].regime`, `between_rows`, `within`, `copy_of`, `text_relations`, `near_misses`, `not_found`, `quick`, `joined`); later versions add `tolerance` to scan reports and `ranked_by` and `within_1pct` to fit reports.
 
 Rows are counted from 1, starting at the first row after the header, as a spreadsheet user would count data rows. Numbers that are not finite are written as `null`.
 
@@ -97,6 +97,7 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
 | `derived[].equivalent` | The same relation solved for its other columns, each with `column` and `formula`: `target = m * g * z` lists `m = target / (g * z)` and the others here, and those columns get no entry of their own in `derived` (nor in `not_found`). The form listed is the one for a column named like a result (`target`, `total`, `y`…), then the simplest, then the column furthest right. Absent when the relation has one form. |
 | `text_relations[]` | Relations between text columns, found on the cells as written: `column`, `formula` (`line + "|" + track`, `one to one with name`, or `set by code` when each value of `code` goes with one value of `column`, as each platform code with one line; pairs that follow from two others are left out), `inputs`, `matched_rows`, `checked_rows`. Absent when there are none. Numbers inside text (`SIG1234`, `1/8,5`, `POINT (x y)`, lists) are read as columns of their own named `column#num`, `column#ratio`, `column#x`/`#y`/`#z` and `column#count`, listed in `converted_columns`, and are searched like any other column. |
 | `quick` | Only for a quick scan (`--quick`): `sample_rows` (rows every column was searched on), `max_broken_share` (with 95% confidence, a formula that matched every sampled row is broken by less than this share of all rows: 3 / `sample_rows`), `not_searched` (columns without a formula on the sample, not searched on all rows, and so not in `not_found`) and `dropped` (formulas found on the sample that did not hold on all rows). Every formula in `derived` was confirmed on all rows. |
+| `tolerance` | Only when a relative tolerance was given (`--tolerance`, MCP and Python `tolerance`), for measured data: a row matches when the formula is within this share of its value (`0.01` is 1%), and not only within the column's rounding. Without it only formulas that are exact up to rounding are reported. |
 | `joined` | Only when a second file was given (`--with`, MCP `with`, Python `with_`): its `file` and `name` (a column of it whose name the first file also has is called `column (name)`), the `keys` matched on, `matched_rows` of `rows`, and `repeated_rows`, rows of the second file left out because their keys repeat an earlier row. When the files share no key but both give coordinates, each row of the smaller file is matched to the nearest point of the other one (among rows with the same shared text columns): `keys` then ends with the coordinates, as `(x, y) ~ (geom#x, geom#y)`, `rows` counts the rows of the smaller file and `median_distance` gives the median distance between matched points. When the other file is a line with a chainage (a track every metre with its PK), `along` names the columns added with where each point falls along it and how far to its right, such as `pk along line` and `side of line`. |
 | `near_misses[]` | Formulas the scan found but did not report, most rows matched first (at most 3 per column): where to look next. Each has `column`, `formula`, `inputs`, `complexity`, `matched_rows`, `checked_rows`, `match_ratio`; `reason`, why it was not reported: `coverage` (too few rows match), `usual_value` (right mostly where the column has its most common value, often 0) `no_split_rule` (it fits the rows that break the column's first formula, but no other column tells them apart) or `other_values` (the column holds one value, often 0, on most rows, and the formula is for the other rows: `checked_rows` counts only those); `reason_text`, the same in words; `holds_when`, a rule on another column that picks out the rows where it holds (`column`, `rule`, `accuracy`) or `null`; `regime`, the regime it was searched within, or `null`; `missed_count`, the checked rows where it fails, and `missed_rows`, the first 20 of them. Only formulas that hold on at least half of the rows they were checked on (and of the rows that differ from the column's most common value) are kept. |
 | `not_found[]` | Each column that was searched without finding a formula: `column`, and `inputs_tried`, the columns tried as its inputs (the ones that predict it best, at most 5 and sometimes one more). A formula over any other column cannot have been found. Constants, flags (two values) and copies are not searched, so they are not listed. |
@@ -120,7 +121,7 @@ Returned by `regrex scan --agent` and the `scan_dataset` tool with `"format": "a
 
 | Field | Meaning |
 | --- | --- |
-| `structure`, `text_relations`, `joined`, `quick` | As in the scan report. With `quick`, columns without a formula on the sample have `not_searched: "not_on_sample"` and are not in `unexplained`. |
+| `structure`, `text_relations`, `joined`, `quick`, `tolerance` | As in the scan report. With `quick`, columns without a formula on the sample have `not_searched: "not_on_sample"` and are not in `unexplained`. |
 | `columns[]` | Every column of the file, in order: `name`; `kind`, `number` or `text`; `read_as` when the cells were converted (`times as minutes`); `distinct` values (counted up to 1000); `missing` cells; `min` and `max` for numbers; `increasing` (a row number, an ID or a distance along a line); `searched`, and `not_searched` when it was not: `text`, `constant`, `flag` (two values), `copy` or `not_requested`. |
 | `found[]` | Each formula: `column`, `formula`, `inputs`, `complexity`, `matched_rows`, `checked_rows`; `exact`, whether it gives the exact values rather than values within rounding; `max_error` and `median_error`, the largest and median absolute difference on the matched rows; `copy_of`; `known`, the id of the library formula it is; `other`, a second formula with its number of `rows` and the rule (`when`) that picks them out; `wrong_count`, the rows that follow neither, and `wrong`, the first 10 with `actual`, `expected` and the `likely` mistake; `equivalent`, the same relation solved for its other columns (as `"m = target / (g * z)"`), which are not listed apart. |
 | `near_misses[]` | As in the scan report, with `holds_when` as the rule's text and at most 10 `missed_rows`. |
@@ -147,8 +148,9 @@ Returned by `regrex fit --json` and the `fit_formula` and `fit_values` tools; `r
   "target": "E",
   "inputs": ["m", "v"],
   "rows": 8,
+  "ranked_by": "r2",
   "candidates": [
-    { "formula": "0.5 * m * v^2", "complexity": 7, "mse": 0.0, "r2": 1.0, "max_abs_error": 0.0, "exact": true, "known": { "id": "kinetic_energy", "name": "Kinetic energy", "…": "…" } }
+    { "formula": "0.5 * m * v^2", "complexity": 7, "mse": 0.0, "r2": 1.0, "max_abs_error": 0.0, "exact": true, "within_1pct": 1.0, "known": { "id": "kinetic_energy", "name": "Kinetic energy", "…": "…" } }
   ]
 }
 ```
@@ -158,13 +160,15 @@ Returned by `regrex fit --json` and the `fit_formula` and `fit_values` tools; `r
 | `target` | The column explained. |
 | `inputs` | Columns that formulas may use. |
 | `rows` | Rows used; rows with missing values are left out. |
-| `candidates` | A Pareto front from simplest to most accurate: each formula is more accurate than every simpler one. |
+| `ranked_by` | `r2`: the candidates are a Pareto front, best score first, where each formula is more accurate than every simpler one. `within_1pct`: the target holds positive values spanning two orders of magnitude or more (periods of planets from hours to centuries), where the largest values and a few outliers decide the squared error; the candidates are then ranked by the share of rows they reproduce within 1%, and a power law fitted robustly in log space (`c * a^p * b^q` with `p` and `q` halves or thirds, rows far from it left out of the fit) is added to them. |
+| `candidates` | The formulas, best first (see `ranked_by`). |
 | `candidates[].formula` | The formula, with fitted constants. |
 | `candidates[].complexity` | Weighted size; smaller is simpler. |
 | `candidates[].mse` | Mean squared error. |
 | `candidates[].r2` | Coefficient of determination (1 is a perfect fit). |
 | `candidates[].max_abs_error` | Largest absolute error over the rows. |
 | `candidates[].exact` | Whether the formula reproduces the data up to floating point error. |
+| `candidates[].within_1pct` | Share of rows (0 to 1) the formula reproduces within 1%. |
 | `candidates[].known` | The known formula it matches, or `null`; same fields as in a scan report. |
 
 ## Formula syntax

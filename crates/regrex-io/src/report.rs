@@ -48,6 +48,11 @@ pub struct ScanReport {
     /// For a quick scan (`--quick`), what was searched on a sample only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quick: Option<QuickJson>,
+    /// When a relative tolerance was given (`--tolerance`, for measured
+    /// data), a row matches when the formula is within this share of its
+    /// value (0.01 = 1 %), and not only within the column's rounding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
     /// When a second file was given (`--with`), how its rows were matched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined: Option<crate::JoinedJson>,
@@ -835,6 +840,7 @@ impl ScanReport {
             not_found: not_found(&loaded.table, derived),
             text_relations: TextRelationJson::all(loaded),
             quick: None,
+            tolerance: None,
             joined: None,
             near_misses: Vec::new(),
         }
@@ -853,6 +859,13 @@ impl ScanReport {
         self.not_found
             .retain(|m| !quick.not_searched.contains(&m.column));
         self.quick = Some(quick);
+        self
+    }
+
+    /// Records the relative tolerance rows were matched with, if one was
+    /// given.
+    pub fn with_tolerance(mut self, tolerance: Option<f64>) -> Self {
+        self.tolerance = tolerance;
         self
     }
 
@@ -923,6 +936,13 @@ impl ScanReport {
                 s,
                 "Skipped (free text): {}",
                 self.skipped_columns.join(", ")
+            );
+        }
+        if let Some(t) = self.tolerance {
+            let _ = writeln!(
+                s,
+                "Rows match when within {}% of the value",
+                crate::report::percent(t)
             );
         }
         let summary = self.structure.summary();
@@ -1174,6 +1194,12 @@ pub struct FitReport {
     pub inputs: Vec<String>,
     /// Rows used (rows with missing values are left out).
     pub rows: usize,
+    /// How the formulas are ranked: `r2` (squared error, the default) or
+    /// `within_1pct` (share of rows within 1 %, for positive values that
+    /// span several orders of magnitude, such as periods of planets from
+    /// hours to centuries, where the largest values and the outliers decide
+    /// the squared error).
+    pub ranked_by: &'static str,
     /// Formulas, best first.
     pub candidates: Vec<CandidateJson>,
 }
@@ -1193,6 +1219,8 @@ pub struct CandidateJson {
     pub max_abs_error: f64,
     /// Whether the formula is exact (up to floating point error).
     pub exact: bool,
+    /// Share of rows (0 to 1) the formula reproduces within 1 %.
+    pub within_1pct: f64,
     /// The well-known formula this is, if it is one.
     pub known: Option<KnownJson>,
 }
@@ -1205,6 +1233,7 @@ impl FitReport {
             target: target.to_string(),
             inputs: inputs.to_vec(),
             rows,
+            ranked_by: "r2",
             candidates: found
                 .iter()
                 .map(|c| CandidateJson {
@@ -1214,6 +1243,7 @@ impl FitReport {
                     r2: c.r2,
                     max_abs_error: c.max_abs_error,
                     exact: c.exact,
+                    within_1pct: c.within_1pct,
                     known: KnownJson::identify(
                         &|x: &[f64]| c.expr.eval_row(x, &[]),
                         inputs,
@@ -1222,6 +1252,15 @@ impl FitReport {
                 })
                 .collect(),
         }
+    }
+
+    /// Says that the candidates are ranked by the share of rows they
+    /// reproduce within 1 % (see [`regrex_core::SearchConfig::relative`]).
+    pub fn ranked_within_1pct(mut self, relative: bool) -> Self {
+        if relative {
+            self.ranked_by = "within_1pct";
+        }
+        self
     }
 
     /// Pretty-printed JSON.
@@ -1239,7 +1278,18 @@ impl FitReport {
             self.inputs.join(", "),
             self.rows
         );
-        let _ = writeln!(s, "  {:>10}  {:>10}  formula", "complexity", "R²");
+        if self.ranked_by == "within_1pct" {
+            let _ = writeln!(
+                s,
+                "  {} spans several orders of magnitude: ranked by the rows within 1 %, not by R²\n",
+                self.target
+            );
+        }
+        let _ = writeln!(
+            s,
+            "  {:>10}  {:>10}  {:>9}  formula",
+            "complexity", "R²", "within 1%"
+        );
         for c in &self.candidates {
             let mark = if c.exact { "  (exact)" } else { "" };
             let known = c
@@ -1249,10 +1299,20 @@ impl FitReport {
                 .unwrap_or_default();
             let _ = writeln!(
                 s,
-                "  {:>10}  {:>10.6}  {} = {}{mark}{known}",
-                c.complexity, c.r2, self.target, c.formula
+                "  {:>10}  {:>10.6}  {:>8.0}%  {} = {}{mark}{known}",
+                c.complexity,
+                c.r2,
+                100.0 * c.within_1pct,
+                self.target,
+                c.formula
             );
         }
         s
     }
+}
+
+/// A share written as a percentage without useless decimals: `0.05` is
+/// `5`, `0.005` is `0.5`.
+pub(crate) fn percent(share: f64) -> String {
+    regrex_core::expr::format_number(share * 100.0)
 }

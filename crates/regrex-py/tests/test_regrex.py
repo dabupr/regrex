@@ -146,3 +146,31 @@ def test_describe_file_gives_the_structure(tmp_path):
     assert d["structure"]["order"] == "pk"
     kinds = {c["name"]: c["kind"] for c in d["columns"]}
     assert kinds["curve"] == "text" and kinds["radius"] == "number"
+
+
+def test_tolerance_finds_laws_of_measured_data():
+    # A falling time measured to about 1 %: never exact within rounding.
+    h = [0.5 * i for i in range(1, 61)]
+    t = [
+        round(math.sqrt(2 * x / 9.81) * (1 + 0.008 * (1 if i % 2 else -1) * (i % 5) / 4), 4)
+        for i, x in enumerate(h, start=1)
+    ]
+    exact = regrex.scan({"h": h, "t": t})
+    assert "tolerance" not in exact
+    assert [d["column"] for d in exact["derived"]] == []
+    report = regrex.scan({"h": h, "t": t}, tolerance=0.02)
+    assert report["tolerance"] == 0.02
+    assert [d["column"] for d in report["derived"]] == ["t"]
+    with pytest.raises(ValueError):
+        regrex.scan({"h": h, "t": t}, tolerance=0.9)
+
+
+def test_search_ranks_values_spanning_orders_of_magnitude_by_relative_error():
+    a = [10 ** (-2 + 3.5 * i / 79) for i in range(80)]
+    m = [0.2 + 2.0 * ((i * 37) % 80) / 80 for i in range(80)]
+    p = [365.25 * x**1.5 / math.sqrt(y) for x, y in zip(a, m)]
+    for i in range(3, 80, 10):
+        p[i] *= 5  # catalogue errors
+    found = regrex.search({"a": a, "m": m}, p, max_size=5)
+    assert found[0]["formula"].endswith("* a^1.5 / sqrt(m)")
+    assert found[0]["within_1pct"] >= 0.85

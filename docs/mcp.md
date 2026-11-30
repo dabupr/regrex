@@ -45,7 +45,7 @@ Use the full path to `regrex` (for example `~/.cargo/bin/regrex`) if the client 
 | Tool | What it does | Required arguments |
 | --- | --- | --- |
 | `describe_table` | Tells what a file holds without searching: every column with its values and range, how the table is laid out (groups, the order of the rows, the role of each column) and the relations between text columns. About as fast as reading the file. | `path` |
-| `scan_dataset` | Finds the columns of a file computed from other columns, with the rows that break each formula. `quick: true` searches a sample of rows first and confirms on all rows (several times faster on large files); `format: "agent"` returns the compact report for judging the results. | `path` |
+| `scan_dataset` | Finds the columns of a file computed from other columns, with the rows that break each formula. `quick: true` searches a sample of rows first and confirms on all rows (several times faster on large files); `format: "agent"` returns the compact report for judging the results; `tolerance` (such as `0.05`) lets rows of measured data match within that share of their value. | `path` |
 | `fit_formula` | Finds candidate formulas for one column of a file. | `path`, `target` |
 | `fit_values` | Finds candidate formulas for values given directly. | `inputs`, `target` |
 | `check_formula` | Checks a formula you suspect against a column and lists the rows that do not follow it. | `path`, `target`, `formula` |

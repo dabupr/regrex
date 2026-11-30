@@ -67,4 +67,4 @@ pub use scan::{
     fit_shape, infer_decimals, inputs_tried, scan, scan_detailed, DerivedColumn, ScanConfig,
     ScanResult, Table,
 };
-pub use search::{search, Candidate, SearchConfig};
+pub use search::{robust_power_law, search, spans_orders_of_magnitude, Candidate, SearchConfig};
