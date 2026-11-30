@@ -365,6 +365,17 @@ impl Dataset {
         })
     }
 
+    /// Checks the formulas of a saved report (the JSON of "Download JSON",
+    /// `regrex scan --json` or `--agent`) on this file, without searching:
+    /// see [`regrex_io::recheck`].
+    pub fn check_report(&self, report_json: &str, report_name: &str) -> Result<String, JsError> {
+        let saved: serde_json::Value = serde_json::from_str(report_json)
+            .map_err(|e| js_error(format!("{report_name} is not a JSON file: {e}")))?;
+        regrex_io::recheck::recheck("this file", &self.loaded, &saved, report_name)
+            .map(|r| r.to_json())
+            .map_err(js_error)
+    }
+
     /// Column names, preview rows, sheets and per-column details, as JSON.
     pub fn info(&self) -> String {
         let t = &self.loaded.table;

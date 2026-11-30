@@ -78,6 +78,16 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         results: usize,
     },
+    /// Check the formulas of a saved report (`regrex scan --json` or
+    /// `--agent`) on a file, such as next month's export, without searching:
+    /// whether each still holds, and the rows that break it.
+    Check {
+        #[command(flatten)]
+        file: FileArgs,
+        /// The saved report whose formulas are checked.
+        #[arg(long, value_name = "REPORT")]
+        report: PathBuf,
+    },
     /// Tell what a table holds without searching for formulas: every
     /// column with its role (group key, order, category, code, measurement),
     /// values and range, and the relations between text columns.
@@ -138,6 +148,19 @@ fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
 }
 
 pub(crate) use regrex_io::open::column_index;
+
+/// Checks the formulas of the saved report at `report` on `loaded`.
+pub(crate) fn check_report(
+    source: &str,
+    loaded: &regrex_io::Loaded,
+    report: &std::path::Path,
+) -> Result<regrex_io::recheck::RecheckReport, String> {
+    let text = std::fs::read_to_string(report)
+        .map_err(|e| format!("cannot read {}: {e}", report.display()))?;
+    let saved: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not JSON: {e}", report.display()))?;
+    regrex_io::recheck::recheck(source, loaded, &saved, &report.display().to_string())
+}
 
 /// Scan settings from the options of `regrex scan` and the MCP tool.
 pub(crate) fn scan_config(
@@ -376,6 +399,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{}", report.to_json());
             } else {
                 print!("{}", report.to_text());
+            }
+            Ok(())
+        }
+        Command::Check { file, report } => {
+            let opened = load(&file)?;
+            let r = check_report(&file.file.display().to_string(), &opened.loaded, &report)?;
+            if file.json {
+                println!("{}", r.to_json());
+            } else {
+                print!("{}", r.to_text());
             }
             Ok(())
         }

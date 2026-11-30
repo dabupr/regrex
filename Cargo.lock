@@ -1123,6 +1123,7 @@ dependencies = [
  "pyo3",
  "regrex-core",
  "regrex-io",
+ "serde_json",
 ]
 
 [[package]]

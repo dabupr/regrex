@@ -21,7 +21,7 @@ const INSTRUCTIONS: &str = "Regrex finds the formulas behind tabular data. \
 Use scan_dataset to find which columns of a CSV or spreadsheet are computed from \
 other columns, and which rows break those formulas. Use fit_formula to find \
 candidate formulas for one column, fit_values for numbers you already have, \
-check_formula to test a formula you suspect, and check_units to see whether a \
+check_formula to test a formula you suspect, check_report to check the formulas of a saved scan on a new file (next month's export), and check_units to see whether a \
 formula is dimensionally consistent. Formulas use + - * / ^, sqrt, exp, log, \
 sin, cos, and the constants pi and e.";
 
@@ -210,6 +210,20 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
         {
+            "name": "check_report",
+            "title": "Check saved formulas on a new file",
+            "description": "Checks every formula of a saved scan report (scan_dataset's result, in either format) on a file, without searching and without fitting constants again: for each one, status holds, worse (it lost more than 2% of its rows), broken (under half the rows), missing_columns or not_checkable (a formula per regime, between rows or approximate), the share of rows before and now, and the rows that break it with a diagnosis. Use it to see whether new data still follows rules found before.",
+            "inputSchema": {
+                "type": "object",
+                "properties": with_file(json!({
+                    "report": { "type": "object", "description": "The saved report: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
+                })),
+                "required": ["path"],
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        },
+        {
             "name": "check_units",
             "title": "Check units of a formula",
             "description": "Computes the unit dimension of a formula from the units of its variables, and whether it matches an expected unit.",
@@ -343,6 +357,26 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
             let check = fit_shape(table, target, &shape, &ScanConfig::default())
                 .ok_or_else(|| "could not fit the constants of this formula".to_string())?;
             to_value(&DerivedJson::new(table, &check))
+        }
+        "check_report" => {
+            let (path, opened) = load(args)?;
+            let report = match (
+                args.get("report"),
+                args.get("report_path").and_then(Value::as_str),
+            ) {
+                (Some(report), _) if report.is_object() => {
+                    regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
+                }
+                (_, Some(saved)) => {
+                    crate::check_report(&path, &opened.loaded, std::path::Path::new(saved))?
+                }
+                _ => {
+                    return Err("give the saved report as report (an object) or report_path"
+                        .to_string()
+                        .into())
+                }
+            };
+            to_value(&report)
         }
         "check_units" => check_units(args),
         _ => Err(ToolError::Unknown),
@@ -560,6 +594,7 @@ mod tests {
                 "fit_formula",
                 "fit_values",
                 "check_formula",
+                "check_report",
                 "check_units"
             ]
         );
@@ -632,6 +667,48 @@ mod tests {
         assert_eq!(r["structuredContent"]["tolerance"], 0.02);
 
         let r = call("scan_dataset", json!({ "path": path, "tolerance": 0.9 }));
+        assert_eq!(r["isError"], true);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn check_report_finds_a_changed_rate() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-recheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.csv");
+        let new = dir.join("new.csv");
+        let mut a = String::from("net,vat\n");
+        let mut b = a.clone();
+        for i in 1..=40 {
+            let net = f64::from(i) * 3.5;
+            a.push_str(&format!("{net},{:.2}\n", 0.21 * net));
+            let rate = if i <= 10 { 0.23 } else { 0.21 };
+            b.push_str(&format!("{net},{:.2}\n", rate * net));
+        }
+        std::fs::write(&old, a).unwrap();
+        std::fs::write(&new, b).unwrap();
+        let saved = call("scan_dataset", json!({ "path": old.to_str().unwrap() }));
+        let saved = saved["structuredContent"].clone();
+        assert_eq!(saved["derived"][0]["formula"], "0.21 * net", "{saved}");
+
+        let r = call(
+            "check_report",
+            json!({ "path": new.to_str().unwrap(), "report": saved }),
+        );
+        let check = &r["structuredContent"]["checks"][0];
+        assert_eq!(check["status"], "worse", "{check}");
+        assert_eq!(check["match_ratio"], 0.75);
+        assert_eq!(
+            check["result"]["exceptions"][0]["diagnosis"]["kind"],
+            "wrong_constant"
+        );
+
+        let r = call(
+            "check_report",
+            json!({ "path": old.to_str().unwrap(), "report": saved }),
+        );
+        assert_eq!(r["structuredContent"]["checks"][0]["status"], "holds");
+        let r = call("check_report", json!({ "path": old.to_str().unwrap() }));
         assert_eq!(r["isError"], true);
         std::fs::remove_dir_all(&dir).unwrap();
     }

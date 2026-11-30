@@ -1,3 +1,4 @@
+import json
 import math
 from pathlib import Path
 
@@ -174,3 +175,25 @@ def test_search_ranks_values_spanning_orders_of_magnitude_by_relative_error():
     found = regrex.search({"a": a, "m": m}, p, max_size=5)
     assert found[0]["formula"].endswith("* a^1.5 / sqrt(m)")
     assert found[0]["within_1pct"] >= 0.85
+
+
+def test_check_report_on_a_new_file(tmp_path):
+    net = [3.5 * i for i in range(1, 41)]
+    old = tmp_path / "old.csv"
+    new = tmp_path / "new.csv"
+    old.write_text("net,vat\n" + "".join(f"{n},{0.21 * n:.2f}\n" for n in net))
+    new.write_text(
+        "net,vat\n"
+        + "".join(f"{n},{(0.23 if i < 10 else 0.21) * n:.2f}\n" for i, n in enumerate(net))
+    )
+    saved = regrex.scan_file(str(old))
+    report = regrex.check_report(str(new), saved)
+    (check,) = report["checks"]
+    assert check["formula"] == "0.21 * net"
+    assert check["status"] == "worse"
+    assert check["match_ratio"] == 0.75
+    saved_path = tmp_path / "old.json"
+    saved_path.write_text(json.dumps(saved))
+    assert regrex.check_report(str(old), saved_path)["checks"][0]["status"] == "holds"
+    with pytest.raises(ValueError):
+        regrex.check_report(str(new), {"nothing": []})

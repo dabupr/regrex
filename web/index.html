@@ -111,6 +111,8 @@
           <button id="add-other" type="button">⇄ Match with a second file</button>
           <span id="joined" class="muted"></span>
           <button id="remove-other" type="button" class="link" hidden>Use this file alone</button>
+          <input id="saved-report" type="file" accept=".json,application/json" hidden />
+          <button id="check-saved" type="button" title="Open a report saved with Download JSON (or regrex scan --json) and check its formulas on this file, without searching">✓ Check the formulas of a saved report</button>
         </div>
         <p class="hint muted">Untick columns that are not data, such as IDs or invoice numbers.</p>
         <div class="table-wrap"><table id="preview"></table></div>
@@ -185,6 +187,14 @@
           <button id="stop" type="button">Stop</button>
         </div>
         <ul id="progress-live" class="progress-live" aria-live="polite"></ul>
+      </section>
+
+      <section id="rechecked" hidden>
+        <div class="bar">
+          <h2 id="rechecked-title">Formulas of a saved report</h2>
+        </div>
+        <p id="rechecked-summary" class="hint muted"></p>
+        <ul id="rechecked-list" class="rechecked"></ul>
       </section>
 
       <section id="results" hidden>

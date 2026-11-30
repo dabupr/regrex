@@ -156,6 +156,26 @@ fn scan_file_json(
         .to_json())
 }
 
+/// check_report(path, report, report_name, sheet, with_path) -> JSON
+#[pyfunction]
+#[pyo3(signature = (path, report, report_name="report".to_string(), sheet=None, with_path=None))]
+fn check_report_json(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    report: String,
+    report_name: String,
+    sheet: Option<String>,
+    with_path: Option<std::path::PathBuf>,
+) -> PyResult<String> {
+    let saved: serde_json::Value = serde_json::from_str(&report).map_err(value_error)?;
+    let opened =
+        regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &[]).map_err(value_error)?;
+    let source = path.display().to_string();
+    py.detach(|| regrex_io::recheck::recheck(&source, &opened.loaded, &saved, &report_name))
+        .map(|r| r.to_json())
+        .map_err(value_error)
+}
+
 /// describe_file(path, sheet, with_path) -> JSON
 #[pyfunction]
 #[pyo3(signature = (path, sheet=None, with_path=None))]
@@ -208,6 +228,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
+    m.add_function(wrap_pyfunction!(check_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_file_json, m)?)?;
     Ok(())
 }

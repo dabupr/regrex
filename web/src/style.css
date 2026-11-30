@@ -281,6 +281,16 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .join { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
 .join button { font-size: 14px; }
 
+/* Formulas of a saved report checked again. */
+.rechecked { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 8px; }
+.rechecked > li { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.rechecked .formula { font-family: var(--mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.rechecked .share { color: var(--muted); font-size: 14px; margin-left: 6px; }
+.rechecked ul { margin: 6px 0 0; padding-left: 20px; font-size: 14px; }
+.status-holds { background: var(--good-bg); color: var(--good); }
+.status-worse, .status-broken { background: var(--warn-bg); color: var(--warn); }
+.status-broken { font-weight: 700; }
+
 /* Formulas per type. */
 .kind-badge { background: var(--code); color: var(--accent); }
 .confidence-sure { background: var(--code); color: var(--muted, inherit); }

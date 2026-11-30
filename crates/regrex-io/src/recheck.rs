@@ -1,0 +1,310 @@
+//! Checks the formulas of a saved report again, on a new file.
+//!
+//! A scan finds the rules of a table once. When next month's export
+//! arrives, the question is whether its rows still follow them, and which
+//! rows break them: the saved report (`regrex scan --json` or `--agent`) is
+//! the memory, and each of its formulas is checked as it was written, with
+//! no search and no constant fitted again.
+
+use std::fmt::Write as _;
+
+use regrex_core::{check_formula, parse::parse_template, DerivedColumn, ScanConfig};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::report::{DerivedJson, SCHEMA_VERSION};
+use crate::Loaded;
+
+/// A formula that lost more than this share of its rows is `worse`.
+const WORSE_DROP: f64 = 0.02;
+/// A formula that holds on less than this share of the rows is `broken`.
+const BROKEN_SHARE: f64 = 0.5;
+
+/// The formulas of a saved report checked on a file.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecheckReport {
+    /// Version of this format, see [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// The file checked.
+    pub file: String,
+    /// The saved report the formulas come from.
+    pub report: String,
+    /// The file the saved report was made from.
+    pub report_file: Option<String>,
+    /// Data rows of the file checked.
+    pub rows: usize,
+    /// The relative tolerance of the saved report, used again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
+    /// One entry per formula of the saved report, in its order.
+    pub checks: Vec<RecheckJson>,
+}
+
+/// One formula of a saved report, checked again.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecheckJson {
+    /// The column the formula computes.
+    pub column: String,
+    /// The formula, as saved.
+    pub formula: String,
+    /// `holds` (on at least as many rows as before, give or take 2 % of
+    /// them), `worse` (on fewer), `broken` (on less than half the rows),
+    /// `missing_columns` (the file lacks a column it uses) or
+    /// `not_checkable` (a kind of formula that cannot be checked from its
+    /// text: one per regime, between consecutive rows, or approximate).
+    pub status: &'static str,
+    /// Why it could not be checked, for `missing_columns` and
+    /// `not_checkable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Share of rows it matched in the saved report.
+    pub match_ratio_before: Option<f64>,
+    /// Share of rows it matches now.
+    pub match_ratio: Option<f64>,
+    /// The check on the new file, with its exceptions and their diagnosis,
+    /// as a derived column of a scan report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<DerivedJson>,
+}
+
+/// A formula read from a saved report.
+struct Saved {
+    column: String,
+    formula: String,
+    rounding: Option<String>,
+    match_ratio: Option<f64>,
+    unsupported: Option<&'static str>,
+}
+
+fn saved_formulas(report: &Value) -> Result<Vec<Saved>, String> {
+    let items = report
+        .get("derived")
+        .or_else(|| report.get("found"))
+        .and_then(Value::as_array)
+        .ok_or("not a Regrex report: it has no \"derived\" (regrex scan --json) or \"found\" (regrex scan --agent) list")?;
+    let mut out = Vec::new();
+    for item in items {
+        let text = |k: &str| item.get(k).and_then(Value::as_str).map(str::to_owned);
+        let (Some(column), Some(formula)) = (text("column"), text("formula")) else {
+            return Err("a formula of the report has no \"column\" or \"formula\"".into());
+        };
+        let count = |k: &str| item.get(k).and_then(Value::as_f64);
+        let match_ratio = item.get("match_ratio").and_then(Value::as_f64).or_else(|| {
+            match (count("matched_rows"), count("checked_rows")) {
+                (Some(m), Some(c)) if c > 0.0 => Some(m / c),
+                _ => None,
+            }
+        });
+        let unsupported = if item.get("regime").is_some_and(|v| !v.is_null()) {
+            Some("a formula per regime is not checked again from its text")
+        } else if item.get("between_rows").and_then(Value::as_bool) == Some(true) {
+            Some("a formula between consecutive rows is not checked again from its text")
+        } else if item.get("within").is_some_and(|v| !v.is_null())
+            && item.get("rounding").is_none_or(Value::is_null)
+        {
+            Some("an approximate relation (within a margin) is not checked again from its text")
+        } else {
+            None
+        };
+        out.push(Saved {
+            column,
+            formula,
+            rounding: text("rounding"),
+            match_ratio,
+            unsupported,
+        });
+    }
+    Ok(out)
+}
+
+/// Checks every formula of the saved `report` (named `report_name`) on the
+/// `loaded` file (named `source`).
+///
+/// # Errors
+///
+/// Returns a message when `report` is not a Regrex scan or agent report.
+pub fn recheck(
+    source: &str,
+    loaded: &Loaded,
+    report: &Value,
+    report_name: &str,
+) -> Result<RecheckReport, String> {
+    let saved = saved_formulas(report)?;
+    let tolerance = report.get("tolerance").and_then(Value::as_f64);
+    let mut config = ScanConfig::default();
+    if let Some(t) = tolerance {
+        config.rel_tolerance = t;
+    }
+    let table = &loaded.table;
+    let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    let mut checks = Vec::new();
+    for s in saved {
+        let mut check = RecheckJson {
+            column: s.column.clone(),
+            formula: s.formula.clone(),
+            status: "not_checkable",
+            reason: None,
+            match_ratio_before: s.match_ratio,
+            match_ratio: None,
+            result: None,
+        };
+        if let Some(why) = s.unsupported {
+            check.reason = Some(why.into());
+            checks.push(check);
+            continue;
+        }
+        let Some(target) = table.names.iter().position(|n| *n == s.column) else {
+            check.status = "missing_columns";
+            check.reason = Some(format!("no numeric column {:?}", s.column));
+            checks.push(check);
+            continue;
+        };
+        // A rounding rule is written after the formula: `0.21 * net,
+        // truncated to 2 decimals`.
+        let plain = match &s.rounding {
+            Some(r) => s
+                .formula
+                .strip_suffix(r.as_str())
+                .and_then(|f| f.trim_end().strip_suffix(','))
+                .unwrap_or(&s.formula)
+                .trim(),
+            None => s.formula.trim(),
+        };
+        let expr = match parse_template(plain, &names) {
+            Ok((expr, unknown)) if unknown.is_empty() => expr,
+            Ok((_, unknown)) => {
+                check.status = "missing_columns";
+                check.reason = Some(format!("no numeric column {}", quoted(&unknown)));
+                checks.push(check);
+                continue;
+            }
+            Err(e) => {
+                check.reason = Some(format!("cannot read the formula: {e}"));
+                checks.push(check);
+                continue;
+            }
+        };
+        let mut found = check_formula(table, target, &expr, &config);
+        found.formula_text = plain.to_string();
+        apply_rounding(table, &mut found);
+        let ratio = if found.checked == 0 {
+            0.0
+        } else {
+            found.matched as f64 / found.checked as f64
+        };
+        check.status = if ratio < BROKEN_SHARE {
+            "broken"
+        } else if s
+            .match_ratio
+            .is_some_and(|before| ratio < before - WORSE_DROP)
+        {
+            "worse"
+        } else {
+            "holds"
+        };
+        check.match_ratio = Some(ratio);
+        check.result = Some(DerivedJson::new(table, &found));
+        checks.push(check);
+    }
+    Ok(RecheckReport {
+        schema_version: SCHEMA_VERSION,
+        file: source.to_string(),
+        report: report_name.to_string(),
+        report_file: report
+            .get("file")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        rows: table.n_rows(),
+        tolerance,
+        checks,
+    })
+}
+
+/// Like the scan: a column written by a rule of its own (truncated, in
+/// steps) keeps as exceptions only the rows that break the rule.
+fn apply_rounding(table: &regrex_core::Table, found: &mut DerivedColumn) {
+    let rows = checked_rows(table, found);
+    if let Some((rule, rule_rows)) = regrex_core::rounding::find(table, found, &rows) {
+        if rule_rows.len() > found.matched {
+            let set: std::collections::HashSet<usize> = rule_rows.iter().copied().collect();
+            found.exceptions = rows.iter().copied().filter(|r| !set.contains(r)).collect();
+            found.matched = rule_rows.len();
+            found.formula_text = format!("{}, {}", found.formula_text, rule.text);
+            found.rounding = Some(rule);
+        }
+    }
+}
+
+/// The rows `found` was checked on: no missing value in its column or in
+/// the columns its formula uses.
+fn checked_rows(table: &regrex_core::Table, found: &DerivedColumn) -> Vec<usize> {
+    let mut used = found.inputs.clone();
+    used.push(found.target);
+    (0..table.n_rows())
+        .filter(|&r| used.iter().all(|&c| table.columns[c][r].is_finite()))
+        .collect()
+}
+
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("{n:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl RecheckReport {
+    /// Pretty-printed JSON.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("report is serializable")
+    }
+
+    /// Plain text for terminals.
+    pub fn to_text(&self) -> String {
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "{}: {} rows, formulas of {}\n",
+            self.file, self.rows, self.report
+        );
+        let percent = |r: Option<f64>| r.map_or("-".to_string(), |r| format!("{:.0}%", 100.0 * r));
+        for c in &self.checks {
+            let _ = write!(s, "  {:<15} {} = {}", c.status, c.column, c.formula);
+            match (&c.reason, c.match_ratio) {
+                (Some(reason), _) => {
+                    let _ = writeln!(s, "   ({reason})");
+                }
+                (None, Some(_)) => {
+                    let _ = writeln!(
+                        s,
+                        "   {} of rows (was {})",
+                        percent(c.match_ratio),
+                        percent(c.match_ratio_before)
+                    );
+                }
+                _ => s.push('\n'),
+            }
+            if let Some(r) = &c.result {
+                for e in r.exceptions.iter().take(3) {
+                    let why = e
+                        .diagnosis
+                        .as_ref()
+                        .map(|d| format!(" ({})", d.description))
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        s,
+                        "      row {}: {} instead of {}{why}",
+                        e.row,
+                        regrex_core::expr::format_number(e.actual),
+                        regrex_core::expr::format_number(e.expected),
+                    );
+                }
+                let more = r.exception_rows.len().saturating_sub(3);
+                if more > 0 {
+                    let _ = writeln!(s, "      and {more} more rows");
+                }
+            }
+        }
+        s
+    }
+}
