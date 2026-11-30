@@ -1037,6 +1037,7 @@ fn derived(
         checked: rows.len(),
         exceptions,
         other: None,
+        more: Vec::new(),
         copy: false,
         within: formula
             .pieces

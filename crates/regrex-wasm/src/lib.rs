@@ -150,6 +150,8 @@ struct ExplainOptions {
     rel_tolerance: Option<f64>,
     /// How many of the most correlated columns are tried as inputs.
     max_inputs: Option<usize>,
+    /// Formulas per column, the main one included (1 to 5, default 2).
+    max_formulas: Option<usize>,
     /// Search again with formulas up to this size, but only for columns
     /// that `max_size` does not explain well. Much faster than starting
     /// with the larger size, which most columns do not need.
@@ -196,6 +198,9 @@ impl ExplainOptions {
         }
         if let Some(n) = self.max_inputs {
             config.max_inputs = n.clamp(1, 12);
+        }
+        if let Some(n) = self.max_formulas {
+            config.max_formulas = n.clamp(1, 5);
         }
         if let Some(n) = self.small_samples {
             config.small_samples = n.min(16);
@@ -257,6 +262,8 @@ struct ReviewItem {
     #[serde(default)]
     other: Option<ReviewOther>,
     #[serde(default)]
+    more_formulas: Vec<ReviewOther>,
+    #[serde(default)]
     copy_of: Option<String>,
 }
 
@@ -277,15 +284,23 @@ impl ReviewItem {
                 .filter_map(|r| r.checked_sub(1))
                 .collect::<Vec<_>>()
         };
-        let other = match &self.other {
-            Some(o) => Some(regrex_core::scan::OtherFormula {
+        let other_formula = |o: &ReviewOther| {
+            Some(regrex_core::scan::OtherFormula {
                 formula_text: o.formula.clone(),
                 formula: parse_expr(&o.formula, &names).ok()?,
                 rows: rows(&o.rows),
                 split: None,
-            }),
+            })
+        };
+        let other = match &self.other {
+            Some(o) => Some(other_formula(o)?),
             None => None,
         };
+        let more = self
+            .more_formulas
+            .iter()
+            .map(other_formula)
+            .collect::<Option<Vec<_>>>()?;
         let mut inputs = formula.vars();
         inputs.sort_unstable();
         inputs.dedup();
@@ -299,6 +314,7 @@ impl ReviewItem {
             checked: self.checked_rows,
             exceptions: rows(&self.exception_rows),
             other,
+            more,
             copy: self.copy_of.is_some(),
             regime: None,
             steps: false,
@@ -816,7 +832,7 @@ impl Dataset {
             let back = |r: &mut usize| *r = rows[*r - 1] + 1;
             json.exception_rows.iter_mut().for_each(back);
             json.exceptions.iter_mut().for_each(|x| back(&mut x.row));
-            if let Some(o) = &mut json.other {
+            for o in json.other.iter_mut().chain(&mut json.more_formulas) {
                 o.rows.iter_mut().for_each(back);
             }
             json

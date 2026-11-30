@@ -426,6 +426,29 @@ test("a large file gets a quick look on a sample first, then every formula is ch
   await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
 });
 
+test("a column with three VAT rates and no column that tells them apart needs three formulas", async ({ page }) => {
+  const rates = [0.21, 0.1, 0.04];
+  const lines = ["net,vat"];
+  for (let i = 0; i < 90; i++) {
+    const net = 20 + ((i * 37) % 101) + ((i * 13) % 7) / 5;
+    lines.push(`${net.toFixed(2)},${(Math.round(net * rates[(i * 7) % 3] * 100) / 100).toFixed(2)}`);
+  }
+  await page.goto("./?workers=1");
+  await page.locator("#file").setInputFiles({ name: "rates.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n")) });
+  await page.locator("#settings > summary").click();
+  await page.locator("#advanced > summary").click();
+  const formulas = page.getByLabel("Formulas per column");
+  await expect(formulas).toHaveValue("2");
+  await formulas.selectOption("3");
+  await page.locator("#only").selectOption("vat");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const vat = page.locator('article[data-column="vat"]');
+  await expect(vat).toContainText("30 of 90 rows, the rest with other formulas", { timeout: 45_000 });
+  await expect(vat.locator(".other")).toHaveCount(2);
+  await expect(vat.locator(".other").nth(1)).toContainText("Third formula");
+  await expect(vat).toContainText("No column tells these rows apart");
+});
+
 test("switches given as points are matched to the nearest point of the track", async ({ page }) => {
   await page.goto("./");
   const data = new URL("../../benchmarks/data/", import.meta.url);

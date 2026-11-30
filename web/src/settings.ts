@@ -25,6 +25,8 @@ export interface Advanced {
   rel_tolerance: number;
   /** How many of the most related columns are tried as inputs. */
   max_inputs: number;
+  /** Formulas per column, the main one included. */
+  max_formulas: number;
   /** Seconds before the search stops on its own, 0 for no limit. */
   time_limit: number;
   /** Rows searched first before checking on all rows: 0 never, -1 on large files. */
@@ -77,6 +79,16 @@ export const ADVANCED: {
     choices: [2, 3, 4, 5, 6, 8, 10].map((v) => ({ value: v, label: String(v) })),
   },
   {
+    key: "max_formulas",
+    label: "Formulas per column",
+    help:
+      "A column can mix kinds of rows that follow different formulas, such as two VAT rates. Rows that break the main " +
+      "formula are searched again for a second one, a third, and so on, up to this many in all. With 1, only the main " +
+      "formula is looked for. Without a column that tells the rows apart, each formula must be as simple as the main one " +
+      "and hold on at least a tenth of the rows.",
+    choices: [1, 2, 3, 4, 5].map((v) => ({ value: v, label: v === 1 ? "1, the main one only" : String(v) })),
+  },
+  {
     key: "time_limit",
     label: "Time limit",
     help: "Stops the search after this long and shows what was found so far. You can also stop it at any moment.",
@@ -106,7 +118,7 @@ export const ADVANCED: {
   },
 ];
 
-export const ADVANCED_DEFAULTS: Advanced = { min_match: 90, rel_tolerance: 1e-6, max_inputs: 5, time_limit: 0, sample: -1 };
+export const ADVANCED_DEFAULTS: Advanced = { min_match: 90, rel_tolerance: 1e-6, max_inputs: 5, max_formulas: 2, time_limit: 0, sample: -1 };
 
 /** Every operation, with how it is shown on the page. */
 export const OPERATORS: { id: string; label: string }[] = [
@@ -186,7 +198,7 @@ export function saveSettings(settings: Settings) {
 /** Search options for the engine (the time limit is applied by the page). */
 export function searchOptions(settings: Settings, rows = 0) {
   const all = settings.operators.length === OPERATORS.length;
-  const { min_match, rel_tolerance, max_inputs } = settings.advanced;
+  const { min_match, rel_tolerance, max_inputs, max_formulas } = settings.advanced;
   const sample = sampleSize(settings, rows);
   if (settings.source === "library") {
     return { library_only: true, domain: settings.domain || undefined, min_match: min_match / 100, rel_tolerance };
@@ -197,6 +209,7 @@ export function searchOptions(settings: Settings, rows = 0) {
     min_match: min_match / 100,
     rel_tolerance,
     max_inputs,
+    max_formulas,
     ...(sample ? { sample } : {}),
   };
 }

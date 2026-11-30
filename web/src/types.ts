@@ -153,6 +153,8 @@ export interface Derived {
   exceptions: ExceptionDetail[];
   known: Known | null;
   other: OtherFormula | null;
+  /** Further formulas, after `other`, for rows that follow neither (a third tax rate). */
+  more_formulas?: OtherFormula[];
   /** The column this one is a copy of (same values, maybe shifted or scaled). */
   copy_of?: string | null;
   /** A formula per value of a text column. */
@@ -266,6 +268,8 @@ export interface ExplainOptions {
   min_match?: number;
   rel_tolerance?: number;
   max_inputs?: number;
+  /** Formulas per column, the main one included (1 to 5, default 2). */
+  max_formulas?: number;
   deepen_to?: number;
   library_only?: boolean;
   domain?: string;

@@ -369,6 +369,11 @@ pub struct DerivedJson {
     /// A second formula that many of the exceptions follow, when the column
     /// mixes two kinds of rows.
     pub other: Option<OtherJson>,
+    /// Further formulas, after `other`, for rows that follow neither (a
+    /// third tax rate), when the scan looked for more than two formulas
+    /// per column (`--max-formulas`). Same shape as `other`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_formulas: Vec<OtherJson>,
     /// When the column is a copy of another one (the same values, maybe
     /// shifted or scaled, such as `serial + 1` or `1000 * km`), that column.
     pub copy_of: Option<String>,
@@ -658,6 +663,15 @@ pub struct DiagnosisJson {
 pub const MAX_EXCEPTION_DETAILS: usize = 100;
 
 impl DerivedJson {
+    /// Whether data row `r` (1 = first row after the header) follows one of
+    /// the other formulas, so it is no mistake.
+    pub fn in_other_formula(&self, r: usize) -> bool {
+        self.other
+            .iter()
+            .chain(&self.more_formulas)
+            .any(|o| o.rows.binary_search(&r).is_ok())
+    }
+
     /// `   [likely: 40 rows]` after a formula that is not sure, or nothing.
     pub fn caveat_text(&self) -> String {
         if self.confidence_caveats.is_empty() {
@@ -679,7 +693,7 @@ impl DerivedJson {
     /// so a wrong cell that breaks several formulas is blamed only once.
     pub fn with_context(table: &Table, d: &DerivedColumn, all: &[DerivedColumn]) -> Self {
         let names = &table.names;
-        let other = d.other.as_ref().map(|o| OtherJson {
+        let other_json = |o: &regrex_core::scan::OtherFormula| OtherJson {
             formula: o.formula_text.clone(),
             rows: o.rows.iter().map(|r| r + 1).collect(),
             split: o.split.as_ref().map(|split| SplitJson {
@@ -687,7 +701,9 @@ impl DerivedJson {
                 rule: split.text(names),
                 accuracy: split.accuracy,
             }),
-        });
+        };
+        let other = d.other.as_ref().map(other_json);
+        let more_formulas = d.more.iter().map(other_json).collect();
         // A piecewise formula has no single expected value to compare with.
         let details = if d.regime.is_some() || d.steps {
             0
@@ -746,6 +762,7 @@ impl DerivedJson {
                 known_column(table, d)
             },
             other,
+            more_formulas,
             copy_of: d
                 .copy
                 .then(|| d.inputs.first().map(|&i| names[i].clone()))
@@ -1040,7 +1057,7 @@ impl ScanReport {
                 .as_ref()
                 .map(|k| format!("\n  {:width$}   {}", "", k.summary()))
                 .unwrap_or_default();
-            if let Some(o) = &d.other {
+            for o in d.other.iter().chain(&d.more_formulas) {
                 let _ = write!(known, "\n  {:width$}   other rows: {}", "", o.summary());
             }
             if !d.equivalent.is_empty() {
@@ -1072,12 +1089,11 @@ impl ScanReport {
                 continue;
             }
             // Rows that follow the other formula are not exceptions to report.
-            let other_rows = d.other.as_ref().map_or(&[][..], |o| o.rows.as_slice());
             let wrong: Vec<usize> = d
                 .exception_rows
                 .iter()
                 .copied()
-                .filter(|r| other_rows.binary_search(r).is_err())
+                .filter(|&r| !d.in_other_formula(r))
                 .collect();
             if !wrong.is_empty() {
                 let shown: Vec<String> = wrong.iter().take(10).map(|r| r.to_string()).collect();
