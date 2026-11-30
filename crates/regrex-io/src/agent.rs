@@ -52,6 +52,9 @@ pub struct AgentReport {
     /// For a quick scan, what was searched on a sample only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quick: Option<QuickJson>,
+    /// The relative tolerance rows were matched with, as in the scan report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
     /// Columns computed from others.
     pub found: Vec<AgentFormula>,
     /// Formulas found but not reported, most rows matched first.
@@ -263,6 +266,7 @@ impl AgentReport {
             text_relations: TextRelationJson::all(loaded),
             joined: None,
             quick: None,
+            tolerance: None,
             found,
             near_misses: misses,
             unexplained,
@@ -273,6 +277,16 @@ impl AgentReport {
     /// Adds how the rows of a second file were matched.
     pub fn with_join(mut self, joined: Option<&crate::JoinedJson>) -> Self {
         self.joined = joined.cloned();
+        self
+    }
+
+    /// Records the relative tolerance rows were matched with, if one was
+    /// given, and says so in the notes.
+    pub fn with_tolerance(mut self, tolerance: Option<f64>) -> Self {
+        if tolerance.is_some() {
+            self.notes.push(TOLERANCE_NOTE);
+        }
+        self.tolerance = tolerance;
         self
     }
 
@@ -383,6 +397,9 @@ pub(crate) fn agent_columns(
     }
     out_columns
 }
+
+/// Added to [`AgentReport::notes`] when a tolerance was given.
+const TOLERANCE_NOTE: &str = "tolerance is set: a row matches when the formula is within that share of its value, not only within the column's rounding. Formulas found this way are approximate laws of measured data; exceptions may be measurement or catalogue errors.";
 
 /// [`AgentReport::notes`].
 const NOTES: [&str; 4] = [

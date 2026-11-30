@@ -773,11 +773,14 @@ impl Dataset {
         let config = SearchConfig {
             max_size: options.max_size.unwrap_or(6),
             max_results: options.results.unwrap_or(10),
+            relative: regrex_core::spans_orders_of_magnitude(&y),
             ..SearchConfig::default()
         };
         let found = search(&x, &y, &config).map_err(js_error)?;
         let names: Vec<String> = inputs.iter().map(|&c| table.names[c].clone()).collect();
-        Ok(FitReport::new(&table.names[t], &names, rows.len(), &found).to_json())
+        Ok(FitReport::new(&table.names[t], &names, rows.len(), &found)
+            .ranked_within_1pct(config.relative)
+            .to_json())
     }
 }
 

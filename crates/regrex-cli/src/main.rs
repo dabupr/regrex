@@ -33,6 +33,11 @@ enum Command {
         /// Maximum formula size; larger finds more but is slower.
         #[arg(long, default_value_t = 5)]
         max_size: usize,
+        /// For measured data: a row matches when the formula is within this
+        /// share of its value (0.01 = 1%), not only within the column's
+        /// rounding. Up to 0.5.
+        #[arg(long)]
+        tolerance: Option<f64>,
         /// Print the column dependencies as a Mermaid diagram (renders on GitHub).
         #[arg(long, conflicts_with = "json")]
         mermaid: bool,
@@ -134,29 +139,45 @@ fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
 
 pub(crate) use regrex_io::open::column_index;
 
-/// Runs a scan of every column, or of the given ones, telling `on_event`
-/// what the search is doing.
-pub(crate) fn scan_columns(
-    loaded: &regrex_io::Loaded,
-    columns: &[String],
+/// Scan settings from the options of `regrex scan` and the MCP tool.
+pub(crate) fn scan_config(
     min_match: f64,
     max_size: usize,
-    on_event: &(dyn Fn(ScanEvent) + Sync),
-) -> Result<ScanResult, String> {
+    tolerance: Option<f64>,
+) -> Result<ScanConfig, String> {
     let mut config = ScanConfig {
         min_match,
         ..ScanConfig::default()
     };
     config.search.max_size = max_size;
+    if let Some(t) = tolerance {
+        if !(t > 0.0 && t <= 0.5) {
+            return Err(format!(
+                "tolerance must be above 0 and at most 0.5, got {t}"
+            ));
+        }
+        config.rel_tolerance = t;
+    }
+    Ok(config)
+}
+
+/// Runs a scan of every column, or of the given ones, telling `on_event`
+/// what the search is doing.
+pub(crate) fn scan_columns(
+    loaded: &regrex_io::Loaded,
+    columns: &[String],
+    config: &ScanConfig,
+    on_event: &(dyn Fn(ScanEvent) + Sync),
+) -> Result<ScanResult, String> {
     if columns.is_empty() {
-        return Ok(scan_detailed(&loaded.table, &config, on_event));
+        return Ok(scan_detailed(&loaded.table, config, on_event));
     }
     // As in a full scan: copies are not used as inputs.
-    let copies = find_copies(&loaded.table, &config);
+    let copies = find_copies(&loaded.table, config);
     let mut out = ScanResult::default();
     for name in columns {
         let index = column_index(&loaded.table, name)?;
-        let e = explain_column_detailed(&loaded.table, index, &config, &copies, on_event);
+        let e = explain_column_detailed(&loaded.table, index, config, &copies, on_event);
         out.derived.extend(e.found);
         out.near_misses.extend(e.near_misses);
     }
@@ -255,14 +276,13 @@ pub(crate) fn fit_column(
         config.input_dims = Some(dims);
         config.target_dim = Some(unit.dim);
     }
+    config.relative = regrex_core::spans_orders_of_magnitude(&y);
     let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
     let names: Vec<String> = input_cols.iter().map(|&c| table.names[c].clone()).collect();
-    Ok(output::FitReport::new(
-        &table.names[t],
-        &names,
-        rows.len(),
-        &found,
-    ))
+    Ok(
+        output::FitReport::new(&table.names[t], &names, rows.len(), &found)
+            .ranked_within_1pct(config.relative),
+    )
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -272,6 +292,7 @@ fn run(cli: Cli) -> Result<(), String> {
             columns,
             min_match,
             max_size,
+            tolerance,
             mermaid,
             quick,
             sample,
@@ -282,12 +303,8 @@ fn run(cli: Cli) -> Result<(), String> {
             let loaded = &opened.loaded;
             let table = &loaded.table;
             let name = file.file.display().to_string();
+            let config = scan_config(min_match, max_size, tolerance)?;
             let mut report = if quick {
-                let mut config = ScanConfig {
-                    min_match,
-                    ..ScanConfig::default()
-                };
-                config.search.max_size = max_size;
                 let size = sample.unwrap_or(regrex_io::open::default_sample(table.n_rows()));
                 let q = regrex_core::scan_quick(table, &config, size, |d, confirmed| {
                     let stage = if confirmed {
@@ -301,18 +318,21 @@ fn run(cli: Cli) -> Result<(), String> {
                     let report =
                         regrex_io::agent::AgentReport::new(&name, loaded, &q.derived, &[], &[])
                             .with_join(opened.joined.as_ref())
-                            .with_quick(table, &q);
+                            .with_quick(table, &q)
+                            .with_tolerance(tolerance);
                     println!("{}", report.to_json());
                     return Ok(());
                 }
-                output::ScanReport::new(&name, loaded, &q.derived).with_quick(table, &q)
+                output::ScanReport::new(&name, loaded, &q.derived)
+                    .with_quick(table, &q)
+                    .with_tolerance(tolerance)
             } else {
                 let on_event = |e: ScanEvent| {
                     if verbose {
                         print_event(table, &e);
                     }
                 };
-                let found = scan_columns(loaded, &columns, min_match, max_size, &on_event)?;
+                let found = scan_columns(loaded, &columns, &config, &on_event)?;
                 if agent {
                     let report = regrex_io::agent::AgentReport::new(
                         &name,
@@ -321,12 +341,14 @@ fn run(cli: Cli) -> Result<(), String> {
                         &found.near_misses,
                         &columns,
                     )
-                    .with_join(opened.joined.as_ref());
+                    .with_join(opened.joined.as_ref())
+                    .with_tolerance(tolerance);
                     println!("{}", report.to_json());
                     return Ok(());
                 }
                 output::ScanReport::new(&name, loaded, &found.derived)
                     .with_near_misses(table, &found.near_misses)
+                    .with_tolerance(tolerance)
             };
             report = report.with_join(opened.joined.as_ref());
             if !columns.is_empty() {

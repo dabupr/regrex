@@ -110,12 +110,14 @@ class _ScanReport(TypedDict):
 
 class ScanReport(_ScanReport, total=False):
     """The result of :func:`scan` and :func:`scan_file`; see
-    ``docs/json-output.md`` for every field. ``text_relations``, ``quick``
-    and ``joined`` are there only when they apply."""
+    ``docs/json-output.md`` for every field. ``text_relations``, ``quick``,
+    ``joined`` and ``tolerance`` are there only when they apply."""
 
     text_relations: List[TextRelation]
     quick: Quick
     joined: Joined
+    #: The relative tolerance rows were matched with, when one was given.
+    tolerance: float
 
 
 class _Description(TypedDict):
@@ -180,7 +182,9 @@ def search(
 
     ``inputs`` is a DataFrame or a mapping of column name to values. Each
     result has ``formula``, ``complexity``, ``mse``, ``r2``,
-    ``max_abs_error`` and ``exact``. Give ``units`` (for example
+    ``max_abs_error``, ``exact`` and ``within_1pct`` (share of rows within
+    1 %). When the target is positive and spans two orders of magnitude or
+    more, results are ranked by ``within_1pct`` instead of by squared error. Give ``units`` (for example
     ``{"t": "s", "v": "m/s"}``) and ``target_unit`` to rule out formulas that
     mix incompatible units.
     """
@@ -212,6 +216,7 @@ def scan(
     min_match: float = 0.9,
     max_size: int = 5,
     decimals: Optional[Mapping[str, int]] = None,
+    tolerance: Optional[float] = None,
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
@@ -224,6 +229,11 @@ def scan(
     within half a unit of the last decimal. The decimals of each column are
     inferred from its values; ``decimals`` (for example ``{"vat": 2}``) sets
     them by hand.
+
+    For measured data (physics, astronomy, sensors), ``tolerance`` lets a
+    row match when the formula is within that share of its value
+    (``0.01`` = 1 %), not only within rounding: ``tolerance=0.05`` finds
+    Kepler's third law in a catalogue of exoplanets.
     """
     cols = _columns(data)
     names = [n for n in cols if n not in set(ignore)]
@@ -237,6 +247,7 @@ def scan(
         max_size,
         "<data>",
         decimal_list,
+        tolerance,
     )
     return json.loads(report)
 
@@ -251,6 +262,7 @@ def scan_file(
     with_: Optional[str] = None,
     quick: bool = False,
     sample: Optional[int] = None,
+    tolerance: Optional[float] = None,
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
@@ -271,6 +283,8 @@ def scan_file(
     (default: 5% of the rows, at least 2000) and confirms on all rows only
     the formulas found there: several times faster on large files. The
     report's ``quick`` lists what was searched on the sample only.
+
+    ``tolerance`` is as in :func:`scan`.
     """
     report = _native.scan_file_json(
         str(path),
@@ -281,6 +295,7 @@ def scan_file(
         None if with_ is None else str(with_),
         quick,
         sample,
+        tolerance,
     )
     return json.loads(report)
 
