@@ -35,6 +35,8 @@ function handle(req: Request, id: number): unknown {
       return JSON.parse(need().rows(JSON.stringify(req.rows)));
     case "values":
       return JSON.parse(need().values(req.column, req.formula));
+    case "check_report":
+      return JSON.parse(need().check_report(req.report, req.name));
     case "domains":
       return (JSON.parse(library()) as { domains: unknown[] }).domains;
   }

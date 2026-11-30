@@ -124,13 +124,13 @@ test("tests a formula written by the user, fitting its constants", async ({ page
   await page.getByText("Test your own formula").click();
   await page.getByLabel("Column to test").selectOption("vat");
   await page.getByLabel("Formula", { exact: true }).fill("vat = rate * net");
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   const card = page.locator("#own-result article");
   await expect(card).toContainText("vat = 0.21 * net");
   await expect(card).toContainText("59 of 60 rows");
 
   await page.getByLabel("Formula", { exact: true }).fill("price * (");
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await expect(page.locator("#own-error")).toBeVisible();
 });
 
@@ -451,4 +451,39 @@ test("the start page lists examples that open in one click", async ({ page }) =>
   await page.getByRole("button", { name: /Women in STEM/ }).click();
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator('article[data-column="ShareWomen"]')).toContainText("ShareWomen = Women / Total", { timeout: 45_000 });
+});
+
+test("checks the formulas of a saved report on another file", async ({ page }) => {
+  const { readFile } = await import("node:fs/promises");
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="vat"]')).toContainText("vat = 0.21 * net", { timeout: 45_000 });
+  await expect(page.locator("#summary")).toContainText(/suspicious rows?/, { timeout: 45_000 });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const saved = await readFile(await (await download).path());
+
+  // Next file: the VAT rate changes from 2023 on.
+  const csv = await readFile(new URL("../../examples/data/tax_change.csv", import.meta.url));
+  await page.locator("#file").setInputFiles({ name: "tax_change.csv", mimeType: "text/csv", buffer: csv });
+  await page.locator("#saved-report").setInputFiles({ name: "invoices.regrex.json", mimeType: "application/json", buffer: saved });
+  const section = page.locator("#rechecked");
+  await expect(section.locator("h2")).toHaveText("Formulas of invoices.regrex.json");
+  const vat = section.locator(".rechecked > li", { hasText: "vat = 0.21 * net" });
+  await expect(vat).toContainText("Holds on fewer rows");
+  await expect(vat).toContainText("60 % of rows, was 98 %");
+  await expect(vat).toContainText("Row 4: 3.09 instead of 6.489 (used 0.1 instead of 0.21)");
+  await expect(section.locator(".rechecked > li", { hasText: "subtotal = price * quantity" })).toContainText("Columns missing");
+
+  await page.locator("#saved-report").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+  await expect(page.locator("#error")).toContainText("Could not check notes.json");
+});
+
+test("finds Kepler's third law in the exoplanet example with a tolerance", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /2,519 exoplanets/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const period = page.locator('#cards article[data-column="period"]');
+  await expect(period).toContainText("semimajoraxis^1.5 / sqrt(hoststar_mass)", { timeout: 60_000 });
 });

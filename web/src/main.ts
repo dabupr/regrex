@@ -4,9 +4,20 @@ import { groups, loadChoice, saveChoice, suggestions } from "./columns";
 import { colorize, columnColor, columnName, setColumns } from "./colors";
 import { EXAMPLES, type Example } from "./examples";
 import { columnarFormat, readColumnar } from "./formats";
-import type { DatasetInfo, Derived, ExplainOptions, Known, NearMiss, SearchEvent, TextRelation } from "./types";
+import type {
+  DatasetInfo,
+  Derived,
+  ExplainOptions,
+  Known,
+  NearMiss,
+  Recheck,
+  RecheckReport,
+  SearchEvent,
+  TextRelation,
+} from "./types";
 import {
   ADVANCED,
+  ADVANCED_DEFAULTS,
   DEFAULTS,
   OPERATORS,
   defaultLabel,
@@ -84,6 +95,12 @@ const ui = {
   structure: $("structure"),
   otherFile: $<HTMLInputElement>("other-file"),
   addOther: $<HTMLButtonElement>("add-other"),
+  savedReport: $<HTMLInputElement>("saved-report"),
+  checkSaved: $<HTMLButtonElement>("check-saved"),
+  rechecked: $("rechecked"),
+  recheckedTitle: $("rechecked-title"),
+  recheckedSummary: $("rechecked-summary"),
+  recheckedList: $("rechecked-list"),
   joined: $("joined"),
   removeOther: $<HTMLButtonElement>("remove-other"),
   textRelations: $<HTMLDetailsElement>("text-relations"),
@@ -206,6 +223,7 @@ function renderData() {
   ui.how.hidden = true;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
+  ui.rechecked.hidden = true;
   ui.data.hidden = false;
   ui.fileName.textContent = name;
   const texts = info.skipped.length + info.categories.length;
@@ -1305,6 +1323,67 @@ function fmt(x: number | null): string {
   return Number.isInteger(x) ? String(x) : String(Number(x.toPrecision(8)));
 }
 
+const STATUS_TEXT: Record<Recheck["status"], string> = {
+  holds: "Still holds",
+  worse: "Holds on fewer rows",
+  broken: "Broken",
+  missing_columns: "Columns missing",
+  not_checkable: "Not checked",
+};
+
+/** The formulas of a saved report, checked on the open file. */
+function renderRechecked(r: RecheckReport) {
+  const pct = (x: number | null) => (x === null ? "–" : `${Math.round(100 * x)} %`);
+  const count = (s: Recheck["status"]) => r.checks.filter((c) => c.status === s).length;
+  ui.recheckedTitle.textContent = `Formulas of ${r.report}`;
+  const from = r.report_file ? `, found in ${r.report_file},` : "";
+  ui.recheckedSummary.textContent =
+    `The ${r.checks.length} formulas of the saved report${from} checked on this file as they were written, without searching: ` +
+    `${count("holds")} still hold, ${count("worse")} hold on fewer rows, ${count("broken")} are broken` +
+    (count("missing_columns") ? `, ${count("missing_columns")} use columns this file does not have` : "") +
+    (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from their text` : "") +
+    "." +
+    (r.tolerance ? ` Rows match within ${100 * r.tolerance} % of their value, as in the report.` : "");
+  ui.recheckedList.replaceChildren(
+    ...r.checks.map((c) => {
+      const item = el(
+        "li",
+        {},
+        el("span", { class: `badge status-${c.status}` }, STATUS_TEXT[c.status]),
+        " ",
+        el("span", { class: "formula" }, `${c.column} = ${c.formula}`),
+      );
+      if (c.reason) {
+        item.append(el("span", { class: "share" }, c.reason));
+      } else if (c.match_ratio !== null) {
+        item.append(el("span", { class: "share" }, `${pct(c.match_ratio)} of rows, was ${pct(c.match_ratio_before)}`));
+      }
+      const wrong = c.result?.exceptions ?? [];
+      if (wrong.length) {
+        const more = (c.result?.exception_rows.length ?? 0) - Math.min(wrong.length, 5);
+        item.append(
+          el(
+            "ul",
+            {},
+            ...wrong.slice(0, 5).map((x) =>
+              el(
+                "li",
+                {},
+                `Row ${x.row}: ${fmt(x.actual)} instead of ${fmt(x.expected)}` +
+                  (x.diagnosis ? ` (${x.diagnosis.description})` : ""),
+              ),
+            ),
+            ...(more > 0 ? [el("li", { class: "muted" }, `and ${more.toLocaleString()} more rows`)] : []),
+          ),
+        );
+      }
+      return item;
+    }),
+  );
+  ui.rechecked.hidden = false;
+  ui.rechecked.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 function download() {
   if (!state) return;
   const report = {
@@ -1315,6 +1394,8 @@ function download() {
     skipped_columns: state.info.skipped,
     derived: state.derived,
     near_misses: state.nearMisses,
+    // Checking the report later uses the same tolerance.
+    ...(settings.advanced.rel_tolerance > ADVANCED_DEFAULTS.rel_tolerance ? { tolerance: settings.advanced.rel_tolerance } : {}),
   };
   const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
   const a = el("a", { href: URL.createObjectURL(blob), download: `${state.name.replace(/\.[^.]+$/, "")}.regrex.json` });
@@ -1367,6 +1448,9 @@ async function fetchExample(file: string): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 async function openExample(ex: Example) {
+  // Measured data needs a tolerance: the example sets it, visibly, in the
+  // advanced settings ("Reset to the defaults" undoes it).
+  if (ex.advanced) updateSettings({ advanced: { ...settings.advanced, ...ex.advanced } });
   try {
     const [bytes, other] = await Promise.all([fetchExample(ex.file), ex.with ? fetchExample(ex.with) : undefined]);
     await openFile(ex.file, bytes, undefined, ex.with && other ? { name: ex.with, bytes: other } : undefined);
@@ -1470,6 +1554,18 @@ ui.otherFile.addEventListener("change", async () => {
   ui.otherFile.value = "";
   if (!file || !state) return;
   await openFile(state.name, state.bytes, state.sheet, { name: file.name, bytes: await file.arrayBuffer() });
+});
+ui.checkSaved.addEventListener("click", () => ui.savedReport.click());
+ui.savedReport.addEventListener("change", async () => {
+  const file = ui.savedReport.files?.[0];
+  ui.savedReport.value = "";
+  if (!file || !state) return;
+  showError(null);
+  try {
+    renderRechecked(await engine.checkReport(await file.text(), file.name));
+  } catch (e) {
+    showError(`Could not check ${file.name}: ${(e as Error).message}`);
+  }
 });
 ui.removeOther.addEventListener("click", () => {
   if (state) void openFile(state.name, state.bytes, state.sheet);

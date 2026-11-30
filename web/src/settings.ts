@@ -55,7 +55,7 @@ export const ADVANCED: {
     help:
       "Values always match within the precision written in the file: with 2 decimals, 12.10 matches 12.104. " +
       "On top of that, a value matches when it is within this percentage of what the formula gives. " +
-      "Raise it for measured or noisy data.",
+      "Raise it for measured or noisy data: at 5 %, the exoplanet example finds Kepler's third law despite catalogue errors.",
     choices: [
       { value: 1e-9, label: "exact" },
       { value: 1e-6, label: "0.0001 %" },

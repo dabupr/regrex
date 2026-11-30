@@ -16,6 +16,8 @@ export interface Example {
   source: string;
   /** Takes about 20 seconds instead of a few. */
   slow?: boolean;
+  /** Advanced settings the example needs, such as a tolerance for measured data. */
+  advanced?: { min_match?: number; rel_tolerance?: number };
 }
 
 export interface ExampleGroup {
@@ -58,6 +60,13 @@ export const EXAMPLES: ExampleGroup[] = [
         title: "COVID-19 by country",
         finds: "deaths per million = cases per million × deaths / cases, 3 rows off in the last digit",
         source: "Our World in Data, CC BY 4.0",
+      },
+      {
+        file: "exoplanets.csv",
+        title: "2,519 exoplanets",
+        finds: "Kepler's third law, period = 366.5 × a^1.5 / √M, on 90 % of planets despite catalogue errors (5 % tolerance)",
+        source: "Open Exoplanet Catalogue (MIT)",
+        advanced: { min_match: 80, rel_tolerance: 5e-2 },
       },
       {
         file: "titanic.csv",

@@ -218,6 +218,8 @@ export interface Candidate {
   r2: number;
   max_abs_error: number;
   exact: boolean;
+  /** Share of rows (0 to 1) within 1 %. */
+  within_1pct: number;
   known: Known | null;
 }
 
@@ -226,7 +228,29 @@ export interface FitReport {
   target: string;
   inputs: string[];
   rows: number;
+  /** `within_1pct` for positive values spanning orders of magnitude. */
+  ranked_by: "r2" | "within_1pct";
   candidates: Candidate[];
+}
+
+/** One formula of a saved report, checked again on the open file. */
+export interface Recheck {
+  column: string;
+  formula: string;
+  status: "holds" | "worse" | "broken" | "missing_columns" | "not_checkable";
+  reason?: string;
+  match_ratio_before: number | null;
+  match_ratio: number | null;
+  result?: Derived;
+}
+
+/** The formulas of a saved report checked on the open file. */
+export interface RecheckReport {
+  report: string;
+  report_file: string | null;
+  rows: number;
+  tolerance?: number;
+  checks: Recheck[];
 }
 
 export interface ExplainOptions {
@@ -270,6 +294,7 @@ export type Request =
   | { kind: "rows"; rows: number[] }
   | { kind: "values"; column: string; formula: string }
   | { kind: "domains" }
+  | { kind: "check_report"; report: string; name: string }
   | { kind: "review"; options: { ignore: string[]; derived?: Derived[] } };
 
 export type Response =

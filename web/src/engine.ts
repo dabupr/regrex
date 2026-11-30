@@ -11,6 +11,7 @@ import type {
   Explained,
   ExplainOptions,
   FitReport,
+  RecheckReport,
   Request,
   Response,
   SearchEvent,
@@ -203,5 +204,10 @@ export class Engine {
 
   fit(target: string, inputs: string[]): Promise<FitReport> {
     return this.main.call({ kind: "fit", target, options: { inputs } });
+  }
+
+  /** Checks the formulas of a saved report (its JSON text) on the open file. */
+  checkReport(report: string, name: string): Promise<RecheckReport> {
+    return this.main.call({ kind: "check_report", report, name });
   }
 }
