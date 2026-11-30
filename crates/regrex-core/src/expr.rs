@@ -19,6 +19,9 @@ pub enum UnaryOp {
     Sin,
     /// `cos(x)`
     Cos,
+    /// `abs(x)`. Not in [`UnaryOp::ALL`]: the scan only tries it around a
+    /// difference of two inputs, as in `gap = abs(a - b)`.
+    Abs,
 }
 
 impl UnaryOp {
@@ -44,6 +47,7 @@ impl UnaryOp {
             UnaryOp::Log => x.ln(),
             UnaryOp::Sin => x.sin(),
             UnaryOp::Cos => x.cos(),
+            UnaryOp::Abs => x.abs(),
         }
     }
 
@@ -57,6 +61,7 @@ impl UnaryOp {
             UnaryOp::Log => "log",
             UnaryOp::Sin => "sin",
             UnaryOp::Cos => "cos",
+            UnaryOp::Abs => "abs",
         }
     }
 }

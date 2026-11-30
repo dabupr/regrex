@@ -288,7 +288,7 @@ pub fn dimension_of(e: &Expr, vars: &[Dim]) -> Dimension {
             let a = dimension_of(a, vars);
             match (op, a) {
                 (_, Invalid) => Invalid,
-                (UnaryOp::Neg, d) => d,
+                (UnaryOp::Neg | UnaryOp::Abs, d) => d,
                 (UnaryOp::Square, Known(d)) => Known(d.powi(2)),
                 (UnaryOp::Sqrt, Known(d)) => d.sqrt().map_or(Invalid, Known),
                 (UnaryOp::Square | UnaryOp::Sqrt, Any) => Any,
