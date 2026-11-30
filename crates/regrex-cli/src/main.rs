@@ -38,6 +38,11 @@ enum Command {
         /// rounding. Up to 0.5.
         #[arg(long)]
         tolerance: Option<f64>,
+        /// At most this many formulas per column (1 to 5), the main one
+        /// included: rows that break it may follow a second formula (another
+        /// tax rate), a third, and so on.
+        #[arg(long, default_value_t = 2)]
+        max_formulas: usize,
         /// Print the column dependencies as a Mermaid diagram (renders on GitHub).
         #[arg(long, conflicts_with = "json")]
         mermaid: bool,
@@ -162,14 +167,24 @@ pub(crate) fn check_report(
     regrex_io::recheck::recheck(source, loaded, &saved, &report.display().to_string())
 }
 
+/// The most formulas per column a scan may look for.
+pub(crate) const MAX_FORMULAS: usize = 5;
+
 /// Scan settings from the options of `regrex scan` and the MCP tool.
 pub(crate) fn scan_config(
     min_match: f64,
     max_size: usize,
     tolerance: Option<f64>,
+    max_formulas: usize,
 ) -> Result<ScanConfig, String> {
+    if !(1..=MAX_FORMULAS).contains(&max_formulas) {
+        return Err(format!(
+            "max formulas must be from 1 to {MAX_FORMULAS}, got {max_formulas}"
+        ));
+    }
     let mut config = ScanConfig {
         min_match,
+        max_formulas,
         ..ScanConfig::default()
     };
     config.search.max_size = max_size;
@@ -316,6 +331,7 @@ fn run(cli: Cli) -> Result<(), String> {
             min_match,
             max_size,
             tolerance,
+            max_formulas,
             mermaid,
             quick,
             sample,
@@ -326,7 +342,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let loaded = &opened.loaded;
             let table = &loaded.table;
             let name = file.file.display().to_string();
-            let config = scan_config(min_match, max_size, tolerance)?;
+            let config = scan_config(min_match, max_size, tolerance, max_formulas)?;
             let mut report = if quick {
                 let size = sample.unwrap_or(regrex_io::open::default_sample(table.n_rows()));
                 let q = regrex_core::scan_quick(table, &config, size, |d, confirmed| {

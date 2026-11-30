@@ -667,6 +667,7 @@ fn derived(
         checked: matched.len() + failed.len(),
         exceptions: failed,
         other: None,
+        more: Vec::new(),
         copy: false,
         regime: None,
         steps: true,

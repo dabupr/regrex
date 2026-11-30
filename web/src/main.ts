@@ -10,6 +10,7 @@ import type {
   ExplainOptions,
   Known,
   NearMiss,
+  OtherFormula,
   Recheck,
   RecheckReport,
   SearchEvent,
@@ -862,9 +863,14 @@ function fewExceptions(d: Derived): boolean {
   return wrong > 0 && wrong <= MISTAKE_SHARE * d.checked_rows;
 }
 
-/** Rows that follow neither the formula nor the column's other formula. */
+/** The column's formulas after the main one. */
+function otherFormulas(d: Derived): OtherFormula[] {
+  return [...(d.other ? [d.other] : []), ...(d.more_formulas ?? [])];
+}
+
+/** Rows that follow neither the formula nor the column's other formulas. */
 function wrongRows(d: Derived): number[] {
-  const other = new Set(d.other?.rows ?? []);
+  const other = new Set(otherFormulas(d).flatMap((o) => o.rows));
   return d.exception_rows.filter((r) => !other.has(r));
 }
 
@@ -1095,7 +1101,13 @@ function derivedCard(d: Derived): HTMLElement {
     exceptions === 0
       ? el("span", { class: "ok" }, `✓ all ${d.checked_rows} rows`)
       : d.other
-        ? el("span", { class: wrong ? "warn" : "ok" }, `${d.matched_rows} of ${d.checked_rows} rows${wrong ? `, ${wrong} with neither formula` : ", the rest with a second formula"}`)
+        ? el(
+            "span",
+            { class: wrong ? "warn" : "ok" },
+            `${d.matched_rows} of ${d.checked_rows} rows${
+              wrong ? `, ${wrong} with no formula` : d.more_formulas?.length ? ", the rest with other formulas" : ", the rest with a second formula"
+            }`,
+          )
         : el("span", { class: "warn", title: "Partial: the formula holds on most rows, not all" }, `Partial · ${d.matched_rows} of ${d.checked_rows} rows`);
   const state = d.provisional ? "provisional" : exceptions === 0 ? "exact" : d.other && !wrong ? "exact" : "partial";
   if (d.provisional) {
@@ -1140,22 +1152,22 @@ function derivedCard(d: Derived): HTMLElement {
       ),
     );
   }
-  if (d.other) {
-    const o = d.other;
+  const others = otherFormulas(d);
+  others.forEach((o, i) => {
     const n = o.rows.length === 1 ? "1 row" : `${o.rows.length} rows`;
     card.append(
       el(
         "div",
         { class: "other" },
-        el("span", { class: "badge other-badge" }, "Second formula"),
+        el("span", { class: "badge other-badge" }, `${ORDINALS[i] ?? "Another"} formula`),
         " ",
         el("span", { class: "formula-inline" }, columnName(d.column), " = ", ...painted(o.formula)),
         el("span", { class: "muted" }, o.split ? ` for ${n}, where ${o.split.rule}` : ` for ${n}`),
       ),
     );
-    if (!o.split) {
-      card.append(el("p", { class: "note" }, "No column tells these rows apart; a text column such as a product or region may."));
-    }
+  });
+  if (others.some((o) => !o.split)) {
+    card.append(el("p", { class: "note" }, "No column tells these rows apart; a text column such as a product or region may."));
   }
   if (exceptions > 0) {
     const rows = d.exceptions.map((x) =>
@@ -1206,6 +1218,8 @@ function derivedCard(d: Derived): HTMLElement {
   card.append(chartToggle(d));
   return card;
 }
+
+const ORDINALS = ["Second", "Third", "Fourth", "Fifth"];
 
 /** A "Chart" section that plots the file against the formula when opened. */
 function chartToggle(d: Derived): HTMLElement {

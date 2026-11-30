@@ -258,6 +258,7 @@ mod tests {
             checked: rows,
             exceptions: Vec::new(),
             other: None,
+            more: Vec::new(),
             copy: false,
             regime: None,
             steps: false,

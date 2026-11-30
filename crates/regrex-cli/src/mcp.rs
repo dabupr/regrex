@@ -142,6 +142,7 @@ fn tools() -> Value {
                     "min_match": { "type": "number", "minimum": 0, "maximum": 1, "description": "Report a column when its formula matches at least this fraction of rows (default 0.9)." },
                     "max_size": { "type": "integer", "minimum": 1, "maximum": 9, "description": "Maximum formula size (default 5); larger is slower." },
                     "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data (physics, astronomy, sensors): a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding. Without it, only formulas exact up to rounding are found." },
+                    "max_formulas": { "type": "integer", "minimum": 1, "maximum": 5, "description": "At most this many formulas per column, the main one included (default 2): rows that break it may follow a second formula (another tax rate), a third, and so on. Raise it when a column mixes more kinds of rows." },
                     "format": { "type": "string", "enum": ["report", "agent"], "description": "report (default): the scan report, as regrex scan --json. agent: a compact report for judging the results: every column (text or number, distinct values, range, whether searched and why not), the table structure and text relations, each formula with its largest and median error, near misses with their reason, and the inputs tried for unexplained columns." },
                     "quick": { "type": "boolean", "description": "Search every column on a sample of rows first and confirm on all rows only the formulas found there. Several times faster on large files (a third of the time on 250,000 rows) with the same formulas in practice; columns without a formula on the sample are not searched again (listed in quick.not_searched), and near misses are not looked for. Cannot be combined with columns." },
                     "sample": { "type": "integer", "minimum": 1, "description": "Rows in the sample of a quick scan (default: 5% of the rows, at least 2000)." },
@@ -262,7 +263,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
             let min_match = number(args, "min_match")?.unwrap_or(0.9);
             let max_size = size(args, "max_size", 5, 9)?;
             let tolerance = number(args, "tolerance")?;
-            let config = crate::scan_config(min_match, max_size, tolerance)?;
+            let max_formulas = size(args, "max_formulas", 2, crate::MAX_FORMULAS)?;
+            let config = crate::scan_config(min_match, max_size, tolerance, max_formulas)?;
             let agent = match args.get("format").and_then(Value::as_str) {
                 None | Some("report") => false,
                 Some("agent") => true,
@@ -667,6 +669,49 @@ mod tests {
         assert_eq!(r["structuredContent"]["tolerance"], 0.02);
 
         let r = call("scan_dataset", json!({ "path": path, "tolerance": 0.9 }));
+        assert_eq!(r["isError"], true);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn max_formulas_finds_a_third_rate() {
+        let rates = [0.21, 0.1, 0.04];
+        let mut csv = String::from("net,vat\n");
+        for i in 0..90 {
+            let net = 20.0 + ((i * 37) % 101) as f64 + ((i * 13) % 7) as f64 / 5.0;
+            let vat = (net * rates[(i * 7) % 3] * 100.0).round() / 100.0;
+            csv.push_str(&format!("{net:.2},{vat:.2}\n"));
+        }
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-rates-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rates.csv");
+        std::fs::write(&path, csv).unwrap();
+        let path = path.to_str().unwrap();
+
+        let two = call("scan_dataset", json!({ "path": path, "columns": ["vat"] }));
+        assert_eq!(two["structuredContent"]["derived"], json!([]));
+
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path, "columns": ["vat"], "max_formulas": 3 }),
+        );
+        let vat = &r["structuredContent"]["derived"][0];
+        assert_eq!(vat["column"], "vat", "{r}");
+        assert_eq!(
+            vat["more_formulas"].as_array().map(Vec::len),
+            Some(1),
+            "{vat}"
+        );
+
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path, "max_formulas": 3, "format": "agent" }),
+        );
+        let found = &r["structuredContent"]["found"][0];
+        assert_eq!(found["more"][0]["rows"], 30, "{found}");
+        assert_eq!(found["wrong_count"], 0, "{found}");
+
+        let r = call("scan_dataset", json!({ "path": path, "max_formulas": 6 }));
         assert_eq!(r["isError"], true);
         std::fs::remove_dir_all(&dir).unwrap();
     }

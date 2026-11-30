@@ -130,6 +130,10 @@ pub struct AgentFormula {
     /// A second formula for some of the other rows, and the rule that tells
     /// them apart, if any.
     pub other: Option<AgentOther>,
+    /// Further formulas for the rows that follow neither (a third tax
+    /// rate), with `--max-formulas` above 2.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<AgentOther>,
     /// Rows that follow neither formula.
     pub wrong_count: usize,
     /// The first of them (1 = first row after the header), with what is
@@ -150,6 +154,14 @@ pub struct AgentOther {
     pub rows: usize,
     /// The rule on another column that picks them out, if any.
     pub when: Option<String>,
+}
+
+fn agent_other(o: crate::report::OtherJson) -> AgentOther {
+    AgentOther {
+        formula: o.formula,
+        rows: o.rows.len(),
+        when: o.split.map(|s| s.rule),
+    }
 }
 
 /// A row that breaks a formula.
@@ -456,12 +468,11 @@ fn formula(table: &Table, d: &DerivedColumn, all: &[DerivedColumn]) -> AgentForm
         .unwrap_or(0.0)
         .max(d.within.unwrap_or(0.0));
     let median_error = errors.get(errors.len() / 2).copied().unwrap_or(0.0);
-    let other_rows = json.other.as_ref().map_or(&[][..], |o| o.rows.as_slice());
     let wrong_rows: Vec<usize> = json
         .exception_rows
         .iter()
         .copied()
-        .filter(|r| other_rows.binary_search(r).is_err())
+        .filter(|&r| !json.in_other_formula(r))
         .collect();
     let finite = |v: f64| v.is_finite().then_some(v);
     let wrong = wrong_rows
@@ -493,11 +504,8 @@ fn formula(table: &Table, d: &DerivedColumn, all: &[DerivedColumn]) -> AgentForm
         confidence_reasons: json.confidence_reasons,
         copy_of: json.copy_of,
         known: json.known.map(|k| k.id),
-        other: json.other.map(|o| AgentOther {
-            formula: o.formula,
-            rows: o.rows.len(),
-            when: o.split.map(|s| s.rule),
-        }),
+        other: json.other.map(agent_other),
+        more: json.more_formulas.into_iter().map(agent_other).collect(),
         wrong_count: wrong_rows.len(),
         wrong,
         equivalent: Vec::new(),

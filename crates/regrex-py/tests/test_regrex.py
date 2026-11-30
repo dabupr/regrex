@@ -166,6 +166,20 @@ def test_tolerance_finds_laws_of_measured_data():
         regrex.scan({"h": h, "t": t}, tolerance=0.9)
 
 
+def test_max_formulas_finds_three_rates_mixed():
+    rates = [0.21, 0.1, 0.04]
+    net = [round(20 + (i * 37) % 101 + ((i * 13) % 7) / 5, 2) for i in range(90)]
+    vat = [round(x * rates[(i * 7) % 3], 2) for i, x in enumerate(net)]
+    data = {"net": net, "vat": vat}
+    assert regrex.scan(data)["derived"] == []
+    (d,) = regrex.scan(data, max_formulas=3)["derived"]
+    assert d["column"] == "vat"
+    formulas = [d["formula"], d["other"]["formula"]] + [o["formula"] for o in d["more_formulas"]]
+    assert sorted(formulas) == ["0.04 * net", "0.1 * net", "0.21 * net"]
+    with pytest.raises(ValueError):
+        regrex.scan(data, max_formulas=6)
+
+
 def test_search_ranks_values_spanning_orders_of_magnitude_by_relative_error():
     a = [10 ** (-2 + 3.5 * i / 79) for i in range(80)]
     m = [0.2 + 2.0 * ((i * 37) % 80) / 80 for i in range(80)]

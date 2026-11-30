@@ -145,6 +145,10 @@ pub struct ScanConfig {
     /// Integer operators tried for columns of whole numbers, as in
     /// `a + b * ((x + c) div d)`. Empty turns them off.
     pub integer_ops: Vec<BinaryOp>,
+    /// At most this many formulas per column, the main one included: rows
+    /// that break it may follow a second formula (another tax rate), a
+    /// third, and so on. 1 keeps only the main formula.
+    pub max_formulas: usize,
 }
 
 impl Default for ScanConfig {
@@ -161,6 +165,7 @@ impl Default for ScanConfig {
             subset_rows: 40,
             small_samples: 4,
             integer_ops: BinaryOp::INTEGER.to_vec(),
+            max_formulas: 2,
         }
     }
 }
@@ -187,6 +192,9 @@ pub struct DerivedColumn {
     /// A second formula followed by many of the exceptions, when the column
     /// mixes two kinds of rows (two tax rates, two price lists).
     pub other: Option<OtherFormula>,
+    /// Further formulas, after `other`, for the rows that follow neither
+    /// (a third tax rate), up to [`ScanConfig::max_formulas`] in all.
+    pub more: Vec<OtherFormula>,
     /// Whether the column is a copy of another one (see [`find_copies`]):
     /// the formula is that column, maybe shifted or scaled, as in `id`,
     /// `serial + 1` or `1000 * km`.
@@ -209,6 +217,20 @@ pub struct DerivedColumn {
     /// `formula_text` then ends with it, and only rows that break it are
     /// exceptions.
     pub rounding: Option<crate::rounding::Rounding>,
+}
+
+impl DerivedColumn {
+    /// `other`, then each of `more`.
+    pub fn other_formulas(&self) -> impl Iterator<Item = &OtherFormula> {
+        self.other.iter().chain(&self.more)
+    }
+
+    /// Whether row `r` follows one of the other formulas, so it is no
+    /// mistake.
+    pub fn in_other_formula(&self, r: usize) -> bool {
+        self.other_formulas()
+            .any(|o| o.rows.binary_search(&r).is_ok())
+    }
 }
 
 /// A second formula for some rows of a derived column.
@@ -801,7 +823,7 @@ fn explain_column_inner(
     let mut found = derived(table, target, formula, &rows, &matched);
     // Rows that break the formula may follow another one: a second tax rate,
     // another product. Look for it when there are enough of them.
-    if found.exceptions.len() >= MIN_OTHER_ROWS {
+    if found.exceptions.len() >= MIN_OTHER_ROWS && config.max_formulas >= 2 {
         on_event(ScanEvent::SecondFormula {
             target,
             rows: found.exceptions.len(),
@@ -813,8 +835,12 @@ fn explain_column_inner(
             // Without a rule that tells the rows apart, only a formula as
             // simple as the main one is believable.
             let plausible = split.is_some() || other.complexity() <= found.complexity;
+            // With room for more formulas, this one only needs its share
+            // of the rows left: half of them with two formulas in all, a
+            // third with three.
+            let slots = config.max_formulas - 1;
             if enough(&other, &other_rows)
-                && other_rows.len() * 2 >= found.exceptions.len()
+                && other_rows.len() * (slots + 1) >= found.exceptions.len()
                 && plausible
             {
                 found.other = Some(OtherFormula {
@@ -837,6 +863,16 @@ fn explain_column_inner(
                 ));
             }
         }
+        if found.other.is_some() {
+            more_formulas(
+                table,
+                &candidates_cols,
+                target,
+                config,
+                &mut found,
+                on_event,
+            );
+        }
     }
     // A sensor missing on some trains reads 0 there and the real value
     // elsewhere: the main formula then only "explains" the zeros, so say
@@ -848,23 +884,37 @@ fn explain_column_inner(
             let main_rows: Vec<usize> = rows
                 .iter()
                 .copied()
-                .filter(|r| !found.other.as_ref().is_some_and(|o| o.rows.contains(r)))
+                .filter(|&r| !found.in_other_formula(r))
                 .collect();
             let same = matching_rows(&constant, table, &main_rows, y_all, &tolerance);
             let other = found.other.take();
+            let more = std::mem::take(&mut found.more);
             found = derived(table, target, constant, &rows, &same);
             found.other = other;
+            found.more = more;
         }
     }
-    let covered = found.matched + found.other.as_ref().map_or(0, |o| o.rows.len());
+    let covered = found.matched + found.other_formulas().map(|o| o.rows.len()).sum::<usize>();
+    let enough_rows =
+        |n: usize| n >= MIN_OTHER_ROWS && n as f64 >= MIN_PIECE_SHARE * rows.len() as f64;
     // With few rows, a complicated formula can fit anything: require more
     // matching rows than the formula has parts. Two formulas together must
     // cover as many rows as one would, the main one a fair share of them,
     // and a rule on another column must tell their rows apart.
     let segmented =
         found.other.as_ref().is_some_and(|o| o.split.is_some()) && ratio >= MIN_SEGMENT_SHARE;
+    // Without such a rule, every formula must be as simple as the main
+    // one (checked when it was found), hold on a fair share of the rows,
+    // and not by chance.
+    let mixed = found.other.is_some()
+        && enough_rows(found.matched)
+        && found.other_formulas().all(|o| {
+            enough_rows(o.rows.len())
+                && !matches_by_chance(table, target, config, &o.formula, &rows, o.rows.len())
+        })
+        && !matches_by_chance(table, target, config, &found.formula, &rows, found.matched);
     let accepted = ratio >= config.min_match
-        || segmented && covered as f64 >= config.min_match * rows.len() as f64;
+        || (segmented || mixed) && covered as f64 >= config.min_match * rows.len() as f64;
     if !accepted {
         near_misses.extend(near_miss(
             table,
@@ -1015,7 +1065,7 @@ fn explains_more_than_the_usual_value(
         .exceptions
         .iter()
         .copied()
-        .filter(|r| !found.other.as_ref().is_some_and(|o| o.rows.contains(r)))
+        .filter(|&r| !found.in_other_formula(r))
         .collect();
     let Some((explained, unusual)) =
         unusual_rows_explained(table, target, config, rows, &exceptions)
@@ -1172,6 +1222,9 @@ fn plausible_constants(e: &Expr) -> bool {
 /// Rows needed to look for a second formula among the rows that break the
 /// first one.
 const MIN_OTHER_ROWS: usize = 4;
+/// Without a rule on another column that tells them apart, each formula of
+/// a column that follows several must hold on at least this share of rows.
+const MIN_PIECE_SHARE: f64 = 0.1;
 
 /// Share of rows the main formula must match when two formulas share a
 /// column.
@@ -1662,6 +1715,7 @@ fn derived(
         checked: rows.len(),
         exceptions,
         other: None,
+        more: Vec::new(),
         copy: false,
         regime: None,
         steps: false,
@@ -1682,6 +1736,52 @@ const MIN_SPLIT_ACCURACY: f64 = 0.95;
 
 /// The simplest rule on a column other than `target` that tells the rows of
 /// `other` apart from the rows of `main`.
+/// After the main formula and `other`, a third formula for the rows that
+/// follow neither, a fourth, up to [`ScanConfig::max_formulas`]: each as
+/// simple as the main one, and on its share of the rows left.
+fn more_formulas(
+    table: &Table,
+    candidates_cols: &[usize],
+    target: usize,
+    config: &ScanConfig,
+    found: &mut DerivedColumn,
+    on_event: &dyn Fn(ScanEvent),
+) {
+    while 2 + found.more.len() < config.max_formulas {
+        let left: Vec<usize> = found
+            .exceptions
+            .iter()
+            .copied()
+            .filter(|&r| !found.in_other_formula(r))
+            .collect();
+        if left.len() < MIN_OTHER_ROWS {
+            return;
+        }
+        on_event(ScanEvent::SecondFormula {
+            target,
+            rows: left.len(),
+        });
+        let Some((formula, rows)) = best_formula(table, candidates_cols, target, &left, config)
+        else {
+            return;
+        };
+        let slots = config.max_formulas - 2 - found.more.len();
+        if !formula.has_vars()
+            || rows.len() <= formula.complexity()
+            || formula.complexity() > found.complexity
+            || rows.len() * (slots + 1) < left.len()
+        {
+            return;
+        }
+        found.more.push(OtherFormula {
+            formula_text: formula.display_with(&table.names).to_string(),
+            formula,
+            rows,
+            split: None,
+        });
+    }
+}
+
 fn split_rule(table: &Table, target: usize, main: &[usize], other: &[usize]) -> Option<Split> {
     let total = (main.len() + other.len()) as f64;
     // With hundreds of columns, some column tells a dozen rows apart from
@@ -2817,6 +2917,61 @@ mod tests {
             timestamps: Vec::new(),
             labels: Vec::new(),
         }
+    }
+
+    /// `vat` at one of `rates`, in turn, with no column that tells which.
+    /// `net` in steps of 0.2, so no product ends in half a cent.
+    fn mixed_rates(rates: &[f64]) -> Table {
+        let n = 90;
+        let net: Vec<f64> = (0..n)
+            .map(|i| 20.0 + ((i * 37) % 101) as f64 + ((i * 13) % 7) as f64 / 5.0)
+            .collect();
+        let vat: Vec<f64> = (0..n)
+            .map(|i| (net[i] * rates[(i * 7) % rates.len()] * 100.0).round() / 100.0)
+            .collect();
+        Table {
+            names: vec!["net".into(), "vat".into()],
+            columns: vec![net, vat],
+            decimals: vec![Some(2), Some(2)],
+            units: vec![None; 2],
+            timestamps: Vec::new(),
+            labels: Vec::new(),
+        }
+    }
+
+    fn formulas_of(d: &DerivedColumn) -> Vec<String> {
+        let mut all: Vec<String> = std::iter::once(d.formula_text.clone())
+            .chain(d.other_formulas().map(|o| o.formula_text.clone()))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn two_rates_mixed_without_a_column_that_tells_them_apart() {
+        let table = mixed_rates(&[0.21, 0.1]);
+        let d = explain_column(&table, 1, &ScanConfig::default()).expect("vat is derived");
+        assert_eq!(formulas_of(&d), ["0.1 * net", "0.21 * net"]);
+        assert!(d.other.as_ref().is_some_and(|o| o.split.is_none()));
+        let one = ScanConfig {
+            max_formulas: 1,
+            ..ScanConfig::default()
+        };
+        assert!(explain_column(&table, 1, &one).is_none());
+    }
+
+    #[test]
+    fn three_rates_need_three_formulas() {
+        let table = mixed_rates(&[0.21, 0.1, 0.04]);
+        assert!(explain_column(&table, 1, &ScanConfig::default()).is_none());
+        let three = ScanConfig {
+            max_formulas: 3,
+            ..ScanConfig::default()
+        };
+        let d = explain_column(&table, 1, &three).expect("vat is derived");
+        assert_eq!(formulas_of(&d), ["0.04 * net", "0.1 * net", "0.21 * net"]);
+        assert_eq!(d.more.len(), 1);
+        assert!(d.exceptions.iter().all(|&r| d.in_other_formula(r)));
     }
 
     #[test]

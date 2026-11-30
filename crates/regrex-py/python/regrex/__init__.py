@@ -219,6 +219,7 @@ def scan(
     max_size: int = 5,
     decimals: Optional[Mapping[str, int]] = None,
     tolerance: Optional[float] = None,
+    max_formulas: int = 2,
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
@@ -236,6 +237,11 @@ def scan(
     row match when the formula is within that share of its value
     (``0.01`` = 1 %), not only within rounding: ``tolerance=0.05`` finds
     Kepler's third law in a catalogue of exoplanets.
+
+    A column may follow several formulas, one for each kind of row (two
+    VAT rates): ``max_formulas`` (1 to 5, default 2) is how many are looked
+    for, the main one included. The others are in ``other`` and
+    ``more_formulas``.
     """
     cols = _columns(data)
     names = [n for n in cols if n not in set(ignore)]
@@ -250,6 +256,7 @@ def scan(
         "<data>",
         decimal_list,
         tolerance,
+        max_formulas,
     )
     return json.loads(report)
 
@@ -265,6 +272,7 @@ def scan_file(
     quick: bool = False,
     sample: Optional[int] = None,
     tolerance: Optional[float] = None,
+    max_formulas: int = 2,
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
@@ -286,7 +294,7 @@ def scan_file(
     the formulas found there: several times faster on large files. The
     report's ``quick`` lists what was searched on the sample only.
 
-    ``tolerance`` is as in :func:`scan`.
+    ``tolerance`` and ``max_formulas`` are as in :func:`scan`.
     """
     report = _native.scan_file_json(
         str(path),
@@ -298,6 +306,7 @@ def scan_file(
         quick,
         sample,
         tolerance,
+        max_formulas,
     )
     return json.loads(report)
 

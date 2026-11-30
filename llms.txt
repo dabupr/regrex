@@ -18,6 +18,7 @@ Regrex runs in the browser (WebAssembly, data never leaves the device), as a com
 - `regrex scan FILE --ignore id --json`: computed columns and exception rows
 - `regrex scan FILE --agent`: compact report for an agent to judge the results (column summaries, structure, errors of each formula, near misses, inputs tried)
 - `regrex scan FILE --quick`: search a sample of rows first and confirm on all rows; several times faster on large files
+- `regrex scan FILE --max-formulas 3`: a column may follow up to 3 formulas for different kinds of rows (three VAT rates); default 2, range 1-5 (MCP and Python: `max_formulas`)
 - `regrex scan FILE --tolerance 0.05`: measured data; a row matches within 5% of its value, not only within rounding (MCP and Python: `tolerance`)
 - `regrex scan A --with B`: match the rows of two files on the columns both have (line, track, chainage) and find relations between them
 - `regrex check NEW_FILE --report SAVED.json --json`: check the formulas of a saved scan on new data without searching (status holds, worse, broken; rows that break each one)

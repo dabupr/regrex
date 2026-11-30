@@ -78,11 +78,14 @@ pub fn fitted_constants(e: &Expr) -> usize {
 /// How sure the formula of `d` is.
 pub fn assess(d: &DerivedColumn) -> Assessment {
     let rows = d.checked;
+    // Rows of the other formulas follow the column's rules too.
+    let covered = d.matched + d.other_formulas().map(|o| o.rows.len()).sum::<usize>();
     let ratio = if rows == 0 {
         0.0
     } else {
-        d.matched as f64 / rows as f64
+        covered as f64 / rows as f64
     };
+    let formulas = 1 + d.other_formulas().count();
     let mut reasons = Vec::new();
     // Each caveat caps the level.
     let mut level = Confidence::Sure;
@@ -92,10 +95,15 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
         caveats.push((c, why.clone()));
         reasons.push(why);
     };
-    if d.matched == rows {
-        reasons.push(format!("holds on all {rows} rows"));
+    let holds = if formulas > 1 {
+        format!("its {formulas} formulas hold")
     } else {
-        let share = format!("holds on {:.0}% of {rows} rows", 100.0 * ratio);
+        "holds".to_string()
+    };
+    if covered == rows {
+        reasons.push(format!("{holds} on all {rows} rows"));
+    } else {
+        let share = format!("{holds} on {:.0}% of {rows} rows", 100.0 * ratio);
         if ratio < 0.95 {
             cap(Confidence::Doubtful, share, &mut reasons);
         } else if ratio < 0.99 {
@@ -140,7 +148,13 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
             (fitted, rows)
         }
         None if d.copy || d.steps => (0, rows),
-        None => (fitted_constants(&d.formula), rows),
+        None => (
+            fitted_constants(&d.formula)
+                + d.other_formulas()
+                    .map(|o| fitted_constants(&o.formula))
+                    .sum::<usize>(),
+            rows,
+        ),
     };
     if let Some(per) = spent_rows.checked_div(fitted) {
         let why = format!(
@@ -164,12 +178,13 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
             &mut reasons,
         );
     }
-    if d.other.is_some() {
-        cap(
-            Confidence::Likely,
-            "a second formula for other rows".to_string(),
-            &mut reasons,
-        );
+    if formulas > 1 {
+        let why = if formulas == 2 {
+            "a second formula for other rows".to_string()
+        } else {
+            format!("{formulas} formulas for different rows")
+        };
+        cap(Confidence::Likely, why, &mut reasons);
     }
     caveats.sort_by_key(|c| c.0);
     Assessment {
@@ -195,6 +210,7 @@ mod tests {
             checked,
             exceptions: Vec::new(),
             other: None,
+            more: Vec::new(),
             copy: false,
             regime: None,
             steps: false,

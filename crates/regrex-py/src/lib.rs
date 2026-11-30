@@ -68,12 +68,12 @@ fn search_json(
         .to_json())
 }
 
-/// scan(names, columns, units, min_match, max_size, source, decimals, tolerance) -> JSON
+/// scan(names, columns, units, min_match, max_size, source, decimals, tolerance, max_formulas) -> JSON
 ///
 /// `decimals` gives the number of decimals each column was rounded to;
 /// where it is `None`, it is inferred from the values.
 #[pyfunction]
-#[pyo3(signature = (names, columns, units=None, min_match=0.9, max_size=5, source="<data>".to_string(), decimals=None, tolerance=None))]
+#[pyo3(signature = (names, columns, units=None, min_match=0.9, max_size=5, source="<data>".to_string(), decimals=None, tolerance=None, max_formulas=2))]
 #[allow(clippy::too_many_arguments)]
 fn scan_json(
     py: Python<'_>,
@@ -85,6 +85,7 @@ fn scan_json(
     source: String,
     decimals: Option<Vec<Option<u32>>>,
     tolerance: Option<f64>,
+    max_formulas: usize,
 ) -> PyResult<String> {
     if names.len() != columns.len() {
         return Err(value_error("names and columns must have the same length"));
@@ -112,15 +113,15 @@ fn scan_json(
         sheets: Vec::new(),
         converted: Vec::new(),
     };
-    let config = scan_config(min_match, max_size, tolerance)?;
+    let config = scan_config(min_match, max_size, tolerance, max_formulas)?;
     Ok(run_scan(py, &loaded, &source, &config)
         .with_tolerance(tolerance)
         .to_json())
 }
 
-/// scan_file(path, sheet, ignore, min_match, max_size, with_path, quick, sample, tolerance) -> JSON
+/// scan_file(path, sheet, ignore, min_match, max_size, with_path, quick, sample, tolerance, max_formulas) -> JSON
 #[pyfunction]
-#[pyo3(signature = (path, sheet=None, ignore=Vec::new(), min_match=0.9, max_size=5, with_path=None, quick=false, sample=None, tolerance=None))]
+#[pyo3(signature = (path, sheet=None, ignore=Vec::new(), min_match=0.9, max_size=5, with_path=None, quick=false, sample=None, tolerance=None, max_formulas=2))]
 #[allow(clippy::too_many_arguments)]
 fn scan_file_json(
     py: Python<'_>,
@@ -133,12 +134,13 @@ fn scan_file_json(
     quick: bool,
     sample: Option<usize>,
     tolerance: Option<f64>,
+    max_formulas: usize,
 ) -> PyResult<String> {
     let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
         .map_err(value_error)?;
     let loaded = &opened.loaded;
     let source = path.display().to_string();
-    let config = scan_config(min_match, max_size, tolerance)?;
+    let config = scan_config(min_match, max_size, tolerance, max_formulas)?;
     if !quick {
         let report = run_scan(py, loaded, &source, &config);
         return Ok(report
@@ -194,9 +196,20 @@ fn describe_file_json(
     }))
 }
 
-fn scan_config(min_match: f64, max_size: usize, tolerance: Option<f64>) -> PyResult<ScanConfig> {
+fn scan_config(
+    min_match: f64,
+    max_size: usize,
+    tolerance: Option<f64>,
+    max_formulas: usize,
+) -> PyResult<ScanConfig> {
+    if !(1..=5).contains(&max_formulas) {
+        return Err(value_error(format!(
+            "max_formulas must be from 1 to 5, got {max_formulas}"
+        )));
+    }
     let mut config = ScanConfig {
         min_match,
+        max_formulas,
         ..ScanConfig::default()
     };
     config.search.max_size = max_size;
