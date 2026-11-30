@@ -488,3 +488,48 @@ fn with_a_second_file_matched_on_shared_columns() {
         "{formulas:?}"
     );
 }
+
+#[test]
+fn check_a_saved_report_on_a_new_file() {
+    let (ok, saved, stderr) = regrex(&["scan", "tests/invoices.csv", "--json"]);
+    assert!(ok, "{stderr}");
+    let path = std::env::temp_dir().join(format!("regrex-saved-{}.json", std::process::id()));
+    std::fs::write(&path, saved).unwrap();
+    let report = path.to_str().unwrap();
+
+    let (ok, stdout, stderr) =
+        regrex(&["check", "tests/invoices.csv", "--report", report, "--json"]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let checks = r["checks"].as_array().unwrap();
+    assert!(!checks.is_empty());
+    assert!(checks.iter().all(|c| c["status"] == "holds"), "{stdout}");
+
+    // The same rules on a file where VAT changed: vat no longer holds.
+    let (ok, stdout, stderr) = regrex(&["check", "tests/tax_change.csv", "--report", report]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("vat = 0.21 * net"), "{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.contains("vat = 0.21 * net") && !l.trim_start().starts_with("holds")),
+        "{stdout}"
+    );
+
+    let (ok, _, stderr) = regrex(&[
+        "check",
+        "tests/invoices.csv",
+        "--report",
+        "tests/invoices.csv",
+    ]);
+    assert!(!ok);
+    assert!(stderr.contains("not JSON"), "{stderr}");
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn scan_tolerance_is_checked() {
+    let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--tolerance", "2"]);
+    assert!(!ok);
+    assert!(stderr.contains("tolerance"), "{stderr}");
+}

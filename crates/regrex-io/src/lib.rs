@@ -30,6 +30,7 @@ pub mod join;
 pub use join::{join, Joined};
 pub mod describe;
 pub mod open;
+pub mod recheck;
 pub use open::{open, JoinedJson, Opened};
 pub mod text_relations;
 pub use text_relations::{text_relations, TextRelation};

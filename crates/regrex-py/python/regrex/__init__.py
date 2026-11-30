@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any, List, Mapping, Optional, Sequence, TypedDict
+import os
+from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict
 
 from . import _native
 
@@ -27,6 +28,7 @@ __all__ = [
     "search",
     "scan",
     "scan_file",
+    "check_report",
     "describe_file",
     "ScanReport",
     "Description",
@@ -298,6 +300,38 @@ def scan_file(
         tolerance,
     )
     return json.loads(report)
+
+
+def check_report(
+    path: str,
+    report: Any,
+    *,
+    sheet: Optional[str] = None,
+    with_: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Checks the formulas of a saved scan report on the file at ``path``,
+    such as next month's export, without searching and without fitting
+    constants again.
+
+    ``report`` is what :func:`scan` or :func:`scan_file` returned (or the
+    JSON of ``regrex scan --json`` / ``--agent``), or the path of such a
+    file. Each entry of the result's ``checks`` has the ``column``, the
+    ``formula``, a ``status`` (``holds``, ``worse`` when it lost more than 2 %
+    of its rows, ``broken`` under half the rows, ``missing_columns`` or
+    ``not_checkable``), ``match_ratio_before`` and ``match_ratio``, and the
+    ``result`` with the rows that break it and their diagnosis.
+    """
+    if isinstance(report, (str, os.PathLike)):
+        name = str(report)
+        with open(report, encoding="utf-8") as f:
+            text = f.read()
+    else:
+        name = "report"
+        text = json.dumps(report)
+    out = _native.check_report_json(
+        str(path), text, name, sheet, None if with_ is None else str(with_)
+    )
+    return json.loads(out)
 
 
 def describe_file(

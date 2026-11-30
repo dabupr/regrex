@@ -49,6 +49,7 @@ Use the full path to `regrex` (for example `~/.cargo/bin/regrex`) if the client 
 | `fit_formula` | Finds candidate formulas for one column of a file. | `path`, `target` |
 | `fit_values` | Finds candidate formulas for values given directly. | `inputs`, `target` |
 | `check_formula` | Checks a formula you suspect against a column and lists the rows that do not follow it. | `path`, `target`, `formula` |
+| `check_report` | Checks every formula of a saved scan (the result of `scan_dataset`, as `report`, or a saved file, as `report_path`) on a new file, without searching: whether each still holds, and the rows that break it. | `path`, and `report` or `report_path` |
 | `check_units` | Computes the units of a formula and checks them against an expected unit. | `formula`, `units` |
 
 The tools that read a file also take `sheet` (a sheet or a database table), `ignore` (columns to leave out) and `with`, a second file whose rows are matched with those of the first on the columns both have, such as a line, a track and a chainage, so relations between the two files are found.

@@ -171,6 +171,31 @@ Returned by `regrex fit --json` and the `fit_formula` and `fit_values` tools; `r
 | `candidates[].within_1pct` | Share of rows (0 to 1) the formula reproduces within 1%. |
 | `candidates[].known` | The known formula it matches, or `null`; same fields as in a scan report. |
 
+## Check report
+
+Returned by `regrex check FILE --report SAVED.json --json`, the `check_report` tool and `regrex.check_report()`. Every formula of a saved scan report (`regrex scan --json` or `--agent`) is checked on a new file as it was written: nothing is searched and no constant is fitted again. Use it on next month's export to see whether the rules found before still hold. The saved report's `tolerance`, if any, is used again.
+
+```json
+{
+  "schema_version": 1,
+  "file": "invoices_december.csv",
+  "report": "invoices.json",
+  "report_file": "invoices.csv",
+  "rows": 60,
+  "checks": [
+    { "column": "vat", "formula": "0.21 * net", "status": "worse", "match_ratio_before": 0.98, "match_ratio": 0.65, "result": { "column": "vat", "…": "…" } }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `report`, `report_file` | The saved report, and the file it was made from. |
+| `checks[].status` | `holds` (on at least as many rows as before, give or take 2% of them), `worse` (on fewer), `broken` (on less than half the rows), `missing_columns` (the file lacks a column the formula uses) or `not_checkable` (a formula per regime, between consecutive rows, or approximate, which cannot be checked from its text). |
+| `checks[].reason` | Why, for `missing_columns` and `not_checkable`. |
+| `checks[].match_ratio_before`, `checks[].match_ratio` | Share of rows the formula matched in the saved report, and now. |
+| `checks[].result` | The check on the new file, with the same fields as a derived column of a scan report: the rows that break the formula and their diagnosis (`used 0.23 instead of 0.21`). |
+
 ## Formula syntax
 
 Formulas use `+ - * / ^`, parentheses, `sqrt`, `exp`, `log` (natural logarithm, also `ln`), `sin`, `cos`, the integer division `div` (also `//`, and `floor(a / b)`) and the remainder `mod` (also `%`), and the constants `pi` (`π`) and `e`. `x^2` is also written `x²`. `-x^2` means `-(x^2)`. The same syntax is accepted by `check_formula` and `check_units`.
