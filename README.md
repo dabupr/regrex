@@ -5,41 +5,30 @@
 [![crates.io](https://img.shields.io/crates/v/regrex-cli.svg)](https://crates.io/crates/regrex-cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Find the formula behind your data.** Regrex is an open-source symbolic regression engine written in Rust that runs in your browser (WebAssembly, no server), in Python and as a tool for AI agents.
+**Find the formulas hidden in a table, and the rows that break them.**
 
-**[Try it in your browser →](https://dabupr.github.io/regrex/)** Nothing to install, and your data never leaves your computer.
+Give Regrex a spreadsheet, an export or a database table. It tells you which columns are computed from other columns and with which formula (`vat = 0.21 * net`), which rows do not follow it, and what most likely went wrong in each of them (`used 0.1 instead of 0.21`). No AI inside: the engine searches and checks formulas exactly, so the same file always gives the same answer.
+
+**[Try it in your browser →](https://dabupr.github.io/regrex/)** Nothing to install, and your file never leaves your computer.
 
 ![Regrex finding the formulas of an invoices spreadsheet](docs/images/web-results.png)
 
-## Install
+## What it is for
 
-```sh
-pip install pyregrex          # Python package (import regrex)
-cargo install regrex-cli      # the regrex command line tool
-```
+- **Audit a spreadsheet or an export.** Find the rules a table follows (totals, taxes, discounts, unit conversions) and the rows that break them, each with its likely mistake: a wrong rate, a mistyped digit, a unit off by 100, a wrong cell elsewhere in the row.
+- **Understand a dataset you did not build.** Learn which columns are inputs and which are derived, which are IDs, codes, groups or the order of the rows, and how codes are built (`line = service div 100`, `key = line + "|" + track`).
+- **Keep checking new data.** Save the formulas found once, then check next month's export against them: each rule still `holds`, got `worse` or is `broken`, with the rows to look at.
+- **Find laws in measured data.** With a tolerance for measurement error, Regrex finds Kepler's third law in 2,519 exoplanets from the Open Exoplanet Catalogue.
+- **Give AI agents a calculator for tables.** An MCP server and a stable JSON report let Claude, Cursor and other assistants check formulas on real data instead of guessing. The AI proposes, the engine verifies.
 
-Prebuilt `regrex` binaries for Linux, macOS and Windows are attached to each [GitHub release](https://github.com/dabupr/regrex/releases). The web app needs no install.
+## Quick start
 
-> Regrex is before 1.0: new versions may still change the API. See the [roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md).
-
-## What it does
-
-- **Scan a dataset**: upload a CSV or Excel file and Regrex tells you which columns are computed from others, and with which formula (for example `Total = Price × Quantity × 1.21`), plus the rows that do not follow it.
-- **Ranked candidate formulas**: ordered by error and complexity, with a prior that depends on the domain (physics, maths, signals, computing, finance).
-- **Any table, not just formulas between columns**: it works out what each column is for (groups, order, categories, codes), finds formulas that change with a text column (one per curve type, a VAT rate per country), formulas between consecutive rows (a running total, a chainage), numbers hidden in text, relations between text columns and relations between two files.
-- **Units and dimensional analysis** to prune impossible formulas.
-- **"Known formula" badge** when a candidate matches an established formula (kinetic energy, Ohm's law, VAT, compound interest…). Browse the [library of known formulas](https://dabupr.github.io/regrex/library.html).
-- **Error diagnosis per row**: given the correct formula, explain what each wrong result did (forgot a square, used g = 10, swapped two parameters, cm vs m).
-- **Built for AI**: MCP server, stable JSON output and a compact report for agents to judge the results. No AI inside: the same file always gives the same answer. The AI proposes, the engine verifies.
-- **Private by design**: in the browser, your data never leaves your computer.
-
-## Web app
-
-Open [dabupr.github.io/regrex](https://dabupr.github.io/regrex/), drop a CSV, Excel or JSON file, or paste cells copied from a spreadsheet (or try the example), untick ID columns and press **Find derived columns**. Each formula appears as soon as it is found, and every column shows whether it is found, being searched or still to do; on large files a quick look at a sample comes first, then each formula is checked on all rows. Each column keeps its own colour in the formulas, the tables and the dependency graph. Rows that break a formula are listed with the cell to fix highlighted, and can be exported as CSV. A second file can be added to find relations between the two, and every search setting is explained where it is set. The engine is the same Rust code as the command line, compiled to WebAssembly and run in a background thread, so files are never uploaded anywhere.
-
-## Command line
-
-Find the columns of a spreadsheet that are computed from other columns, and the rows that break the rule:
+| Where | How |
+|---|---|
+| Browser | Open [dabupr.github.io/regrex](https://dabupr.github.io/regrex/), drop a file or open one of the examples, press **Find derived columns**. |
+| Command line | `cargo install regrex-cli`, or a binary from the [releases](https://github.com/dabupr/regrex/releases), then `regrex scan data.csv` |
+| Python | `pip install pyregrex`, then `regrex.scan_file("data.csv")` |
+| AI assistants | `claude mcp add regrex -- regrex mcp` (see [docs/mcp.md](docs/mcp.md) for other clients) |
 
 ```console
 $ regrex scan examples/data/invoices.csv --ignore invoice
@@ -47,39 +36,85 @@ examples/data/invoices.csv: 60 rows, 7 numeric columns
 Text read as categories: product
 Regimes: product, quantity, discount_pct.
 
-  price        = subtotal / quantity          60/60 rows
-                 known formula: Unit price
-  quantity     = subtotal / price             60/60 rows
   discount_pct = 100 - 100 * net / subtotal   60/60 rows
-                 known formula: Speed improvement in percent
+                 known formula: Discount in percent
   subtotal     = price * quantity             60/60 rows
                  known formula: Line total (price × quantity)
-  net          = total - vat                  59/60 rows   exception: row 17 is 73.8, formula gives 78.8 (the total in this row looks wrong, it breaks its own formula too)
-  vat          = 0.21 * net                   59/60 rows   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+                 also: price = subtotal / quantity, quantity = subtotal / price
+  vat          = 0.21 * net                   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
                  known formula: Tax amount with t = 0.21
-  total        = net + vat                    59/60 rows   exception: row 17 is 94.3, formula gives 89.3
+  total        = net + vat                    59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
+                 also: net = total - vat
 ```
 
-- Explains each exception when a simple mistake reproduces it exactly: a wrong constant (VAT at 10%, `g = 10`), a mistyped digit, a unit or percentage factor, a forgotten square, swapped or wrong columns, a missing term, or another wrong cell in the same row.
-- Reads CSV (comma, semicolon or tab; decimal point or comma), spreadsheets (`.xlsx`, `.xls`, `.ods`, choose one with `--sheet`) JSON (`.json` with an array of objects or an object of columns, `.ndjson`/`.jsonl` with one object per line), Parquet (`.parquet`), Arrow IPC (`.arrow`, `.feather`) and SQLite databases (`.sqlite`, `.db`, choose the table with `--sheet`). The last three are a default cargo feature of the CLI (`--no-default-features` leaves them out); the web app reads them too, loading each reader only when such a file is opened.
-- Cells that are not plain numbers are read too: `true`/`false`, times (`08:15`, as minutes), dates (`2026-10-15`, `15/10/2026`, Kibana's `Oct 15, 2026 @ 14:24:47.000`) and numbers with a unit (`24.1 km`); `-`, `NA` and `null` count as empty. So a delay is found as `actual_arrival - arrival`.
-- Codes built from other numbers are found too, with integer division and remainder: `line = service div 100`, `car = 1 + train mod 4`.
-- Put units in the headers (`time (s)`, `distance [m]`) and Regrex skips formulas that mix incompatible units, which is faster and avoids nonsense like adding seconds to metres.
-- Works out what each column is for (group keys, the order of the rows, categories, codes, measurements) and uses it: formulas that change with a text column (`cant` is 0 on straights, constant on each curve and a ramp along the chainage on transitions), formulas between consecutive rows (a running total, a chainage that grows by the distance between points, a gradient as the slope of a height), rates per category (VAT per country), numbers hidden in text (`SIG1234`, `1/8,5`, `POINT (x y)`) and relations between text columns (`key = line + "|" + track`, a code per name).
-- `--with other.csv` reads a second file and matches its rows with those of the first on the columns both have, such as a line, a track and a chainage, so the scan finds the relations between the two files (a measured radius that equals the designed one on circular curves). When the files share no such columns but both give coordinates (`x`/`y` columns or a WKT `POINT`), each row of the smaller file is matched to the nearest point of the other: switches given as points get the track and chainage they sit on.
-- `--quick` searches every column on a sample of rows (blocks spread over the file), prints each formula as soon as it is found there, and confirms it on all rows: several times faster on large files.
-- `--max-formulas 3` (1 to 5, default 2) is for a column that mixes kinds of rows following different formulas, such as three VAT rates: rows that break the main formula are searched again for a second formula, then a third. Without a column that tells the rows apart, each formula must be as simple as the main one and hold on at least 10% of the rows.
-- `--tolerance 0.05` is for measured data (physics, astronomy, sensors): a row matches when the formula is within 5% of its value, not only within rounding. On 2,519 exoplanets, `--tolerance 0.05 --min-match 0.8` finds Kepler's third law, `period = 366.5 * semimajoraxis^1.5 / sqrt(hoststar_mass)`, on 90% of the rows despite catalogue errors (with the default `--min-match 0.9` it is listed as a near miss). `regrex fit` ranks formulas by the rows they get within 1% when a column spans orders of magnitude, so a few huge values do not decide the ranking.
-- `regrex check new.csv --report old.json` checks the formulas of a saved scan (`regrex scan --json` or `--agent`) on new data, such as next month's export, without searching: each one `holds`, got `worse` or is `broken`, with the rows that break it and why (`used 0.23 instead of 0.21`). The MCP server has it as `check_report`, Python as `regrex.check_report()`.
-- `regrex describe data.csv` tells what a table holds without searching: each column's role, values and range, the groups and order of the rows and the relations between text columns, in about the time it takes to read the file.
-- `--json` prints a stable, versioned JSON report for scripts and AI agents ([format](docs/json-output.md)).
-- `--mermaid` prints the dependencies between columns as a diagram.
-- `--agent` prints a compact JSON report for AI agents to judge the results: every column (text or number, distinct values, range), each formula with its errors, the near misses and the inputs tried for the columns left unexplained ([format](docs/json-output.md#agent-report)). The MCP server gives it with `"format": "agent"`.
-- `--verbose` tells on stderr what the search does for each column: the inputs it tries, the best formula so far and how it ended.
-- Formulas that hold on many rows but not enough to be reported, or only where another column has some values, are listed apart under "Almost" (`near_misses` in the JSON): they often show that a column follows different rules in different groups of rows.
-- `regrex fit data.csv --target y` lists candidate formulas for a single column.
+> Regrex is before 1.0: new versions may still change the API. See the [roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md).
 
-Install with `cargo install regrex-cli`, download a binary from the [releases](https://github.com/dabupr/regrex/releases), or build from source with `cargo install --path crates/regrex-cli`.
+## What it finds
+
+| Kind of rule | Example |
+|---|---|
+| A formula between columns | `subtotal = price * quantity`, `energy = 0.5 * m * v^2` |
+| Constants written as people write them | `1 / (4 * π)`, `0.21`, not `0.0795775` |
+| Sums of a few terms, too long to enumerate | `G * m1 * m2 / r2 - G * m1 * m2 / r1` |
+| How a column is rounded | `vat = 0.21 * net, truncated to 2 decimals`, `in steps of 0.05`, `within 0.01` |
+| Several formulas in one column | two or more VAT rates, with the column that tells them apart (`year >= 2023`) when there is one |
+| A formula per category | one VAT rate per country; `cant` is 0 on straights, constant on each curve, a ramp on transitions |
+| A formula between consecutive rows | a running total, a chainage that grows by the distance between points |
+| Codes built from numbers | `line = service div 100`, `car = 1 + train mod 4` |
+| Copies of other columns | `id = serial + 1`, `m = 1000 * km` |
+| Relations between text columns | `key = line + "|" + track`, one name per code |
+| Numbers hidden in text | `SIG1234`, `24.1 km`, `POINT (x y)`, dates and times |
+| Relations between two files | rows matched on shared columns, or on the nearest point: a switch gets the track and chainage it sits on |
+| Known formulas | a badge when a formula is one of [1,000+ well-known formulas](https://dabupr.github.io/regrex/library.html) (Ohm's law, compound interest, VAT) |
+
+Each formula comes with how sure it is (`sure`, `likely` or `doubtful`, and why), the rows that break it, and for each of those rows the simple mistake that reproduces it exactly, when one does. Formulas that hold on many rows but not enough to report are listed apart as near misses: they often show that a column follows different rules in different groups of rows.
+
+Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix incompatible units.
+
+## Files it reads
+
+CSV (comma, semicolon or tab; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
+
+## Web app
+
+[dabupr.github.io/regrex](https://dabupr.github.io/regrex/) runs the same Rust engine as the command line, compiled to WebAssembly, in background threads of your browser. Files are never uploaded.
+
+- Each formula appears as soon as it is found, and every column shows whether it is found, being searched or still to do. Large files get a quick look at a sample first.
+- Rows that break a formula are listed with the cell to fix highlighted, and can be exported as CSV. A chart plots the file against each formula.
+- A second file can be added to find relations between the two.
+- **Check the formulas of a saved report** checks a report saved with **Download JSON** on the file that is open, such as next month's export.
+- Search settings (speed, operations, rows that must follow the formula, tolerance, formulas per column, columns tried as inputs, time limit) are explained where they are set.
+- 17 examples, from invoices and train timetables to physics laws and exoplanets, open in one click.
+
+## Command line
+
+| Command | What it does |
+|---|---|
+| `regrex scan FILE` | Finds the derived columns, their formulas and the rows that break them. |
+| `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations. Takes about as long as reading the file. |
+| `regrex fit FILE --target y` | Lists candidate formulas for one column, ranked by error and complexity. |
+| `regrex check NEW_FILE --report SAVED.json` | Checks the formulas of a saved scan on new data, without searching again. |
+| `regrex mcp` | Runs the MCP server for AI assistants. |
+
+Options of `regrex scan`:
+
+| Option | Use |
+|---|---|
+| `--ignore id,invoice` | Leave out columns such as IDs. |
+| `--columns vat,total` | Only explain these columns. |
+| `--with other.csv` | Match the rows of a second file and find relations between the two. |
+| `--quick` | Search a sample of rows first, then confirm on all rows: several times faster on large files. |
+| `--min-match 0.8` | Report a formula that holds on at least this share of rows (default 0.9). |
+| `--tolerance 0.05` | For measured data: a row matches when the formula is within 5% of its value, not only within rounding. |
+| `--max-formulas 3` | Let a column follow up to this many formulas for different kinds of rows, such as three VAT rates (1 to 5, default 2). |
+| `--max-size 7` | Look for longer formulas (default 5); slower. |
+| `--sheet NAME` | The sheet of a spreadsheet or the table of a database. |
+| `--json` | A stable, versioned JSON report ([format](docs/json-output.md)). |
+| `--agent` | A compact JSON report for AI agents to judge the results ([format](docs/json-output.md#agent-report)). |
+| `--mermaid` | The dependencies between columns as a diagram. |
+| `--verbose` | Tell on stderr what the search does for each column. |
+
+For example, on the exoplanets, `regrex scan exoplanets.csv --tolerance 0.05 --min-match 0.8` finds `period = 366.5 * semimajoraxis^1.5 / sqrt(hoststar_mass)` on 90% of the rows despite catalogue errors.
 
 ## Python
 
@@ -90,28 +125,29 @@ report = regrex.scan_file("examples/data/invoices.csv", ignore=["invoice"])
 for d in report["derived"]:
     print(d["column"], "=", d["formula"], d["exception_rows"])
 
-regrex.describe_file("track.parquet")                         # roles, groups, order; no search
+regrex.describe_file("track.parquet")                               # no search
 regrex.scan_file("track.parquet", with_="design.csv", quick=True)
+regrex.check_report("next_month.csv", report)                       # saved formulas on new data
 
 best = regrex.search({"m": m, "v": v}, energy)[0]   # also takes pandas DataFrames
 print(best["formula"])                                # 0.5 * m * v^2
 ```
 
-Install with `pip install pyregrex` (wheels for Linux, macOS and Windows, Python 3.9 and later), or from source with `pip install ./crates/regrex-py` (needs a Rust toolchain). See the [Python README](crates/regrex-py/README.md).
+`scan` and `scan_file` take the same options as the command line (`min_match`, `tolerance`, `max_formulas`, `max_size`). Wheels for Linux, macOS and Windows, Python 3.9 and later. See the [Python README](crates/regrex-py/README.md).
 
 ## AI assistants (MCP)
 
-`regrex mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude, Cursor, VS Code and other assistants can scan your files, fit formulas and check units with a real engine instead of guessing. With Claude Code:
+`regrex mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with these tools: `scan_dataset`, `describe_table`, `fit_formula`, `fit_values`, `check_formula`, `check_report` and `check_units`. With Claude Code:
 
 ```sh
 claude mcp add regrex -- regrex mcp
 ```
 
-See [docs/mcp.md](docs/mcp.md) for other clients and the list of tools, and [docs/json-output.md](docs/json-output.md) for the output format.
+See [docs/mcp.md](docs/mcp.md) for other clients and [docs/json-output.md](docs/json-output.md) for the output format. [llms.txt](llms.txt) sums up Regrex for language models.
 
 ## Rust library
 
-The engine is a Rust library (`regrex-core` on crates.io; `regrex-io` reads files and writes reports):
+The engine is a Rust library: `regrex-core` searches and checks formulas, `regrex-io` reads files and writes reports.
 
 ```rust
 use regrex_core::{search, SearchConfig};
@@ -125,7 +161,17 @@ let names = ["m".to_string(), "v".to_string()];
 println!("{}", results[0].expr.display_with(&names)); // 0.5 * m * v^2
 ```
 
-Or run the example: `cargo run --release --example basic`. On 24 equations from the Feynman Lectures it recovers 21 without noise and 20 with 1% noise; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+## How it works, and its limits
+
+Regrex enumerates small formulas over the columns most related to each one, fits their constants, and keeps a formula only when it reproduces the values within the precision written in the file (or within the tolerance you give). The search is robust to wrong rows: it fits on subsets and samples, so a few mistakes do not hide the rule. A formula must hold on enough rows, beat chance (the same formula on the rows shifted against each other) and not be a constant in disguise.
+
+- It is built for exact or nearly exact rules, the kind people and programs write into tables. It is not a statistical model: on noisy data with no exact rule (house prices, iris flowers) it rightly finds nothing.
+- Long formulas with many variables (more than about 7 parts) are out of reach of the enumeration unless they are a sum of a few small terms.
+- Each column is searched on its own, so a very wide table takes longer; `--quick` and `--columns` help.
+
+## Benchmarks
+
+`cargo run --release -p regrex-cli --example bench` runs a set of files with known relations and reports how many are found and how many false ones; CI fails if it gets worse. On 24 equations from the Feynman Lectures, Regrex recovers 21 without noise and 20 with 1% noise. On the 119 Feynman equations of SRBench it recovers 47 exactly (39%; gplearn 13 with the same rows); long formulas with many variables are where it falls short. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Development
 
