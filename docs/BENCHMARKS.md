@@ -64,6 +64,26 @@ Results on 4 cores of an Intel Xeon at 2.1 GHz, Rust 1.97, default settings with
 
 Products of powers with any number of inputs, such as `n * kb * T / V`, are found directly by a weighted least-squares fit in log space before the enumeration starts, which also makes the rest of the search faster when the result is exact.
 
+## SRBench Feynman (119 equations)
+
+[`benchmarks/srbench/run.py`](../benchmarks/srbench/run.py) runs Regrex on all 119 Feynman equations of [SRBench](https://github.com/cavalab/srbench), taken from [PMLB](https://github.com/EpistasisLab/pmlb), next to [gplearn](https://github.com/trevorstephens/gplearn) with the same rows: 1000 rows to search on and 1000 others to check, picked with a fixed seed. Regrex runs `regrex scan --columns target --max-size 7` and falls back to `regrex fit`; gplearn runs with a population of 1000 for 20 generations. An equation is **recovered** when sympy shows the formula found is the true one up to a constant factor or offset (SRBench's "symbolic solution"), and **accurate** when R² against the noiseless target on the check rows is at least 0.999. Results per equation are in [`benchmarks/srbench/results`](../benchmarks/srbench/results).
+
+| Method | Noise | Recovered | Accurate (R² ≥ 0.999) | Median time per equation |
+|---|---|---|---|---|
+| Regrex | 0 | **47 / 119 (39%)** | 52 / 119 | 46 s |
+| Regrex | 1% | 35 / 119 (29%) | 42 / 119 | 49 s |
+| gplearn | 0 | 13 / 119 (11%) | 19 / 119 | 6 s |
+
+Measured on 2026-11-30 on a 4-core cloud machine. PySR, the usual reference, needs Julia and was not run here; results of other methods on the same equations are in the [SRBench paper](https://arxiv.org/abs/2107.14351), with a different time budget, so compare with care.
+
+Recovery falls with the number of variables:
+
+| Variables | 1–2 | 3 | 4 | 5 | 6 or more |
+|---|---|---|---|---|---|
+| Recovered (no noise) | 14 / 16 | 17 / 37 | 11 / 32 | 4 / 20 | 1 / 14 |
+
+In 23 of the 72 misses the search ends with a constant: no formula of size 7 over the columns it tried comes close. Those are the long formulas with many variables (sums of squares, nested square roots, `sqrt(1 - v^2 / c^2)` factors) that the 1.0 target of 75% needs: separability, splitting a formula into smaller searches as AI Feynman does, is the next step ([#40](https://github.com/dabupr/regrex/issues/40)).
+
 ## How to compare with other tools
 
 The example writes a Markdown table, so it is easy to rerun after a change. To compare with tools such as [PySR](https://github.com/MilesCranmer/PySR) or [gplearn](https://github.com/trevorstephens/gplearn), use the same rows (the generator is a SplitMix64 seeded per equation) and the same recovery test. Contributions of such comparisons are welcome; please include the versions and settings used.
