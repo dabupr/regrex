@@ -36,6 +36,7 @@
 
 pub mod confidence;
 pub mod constants;
+pub mod decompose;
 pub mod diagnose;
 pub mod enumerate;
 pub mod error;
@@ -55,6 +56,7 @@ pub mod search;
 pub mod simplify;
 pub mod steps;
 pub mod sums;
+pub mod surrogate;
 pub mod units;
 
 pub use error::Error;

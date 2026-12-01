@@ -46,6 +46,11 @@ pub struct SearchConfig {
     /// of magnitude (see [`spans_orders_of_magnitude`]), where the squared
     /// error is decided by the few largest values and by outliers.
     pub relative: bool,
+    /// When no exact formula is found, try to split the problem into
+    /// smaller searches: symmetries between pairs of inputs and additive or
+    /// multiplicative separability (see [`crate::decompose`]). Needs at
+    /// least 100 rows and two inputs.
+    pub decompose: bool,
 }
 
 impl Default for SearchConfig {
@@ -64,6 +69,7 @@ impl Default for SearchConfig {
             target_dim: None,
             unit_constant_cost: 2,
             relative: false,
+            decompose: true,
         }
     }
 }
@@ -176,6 +182,20 @@ pub fn search(
         candidates.extend(ctx.affine_variants(&g_expr, &mut front));
     }
 
+    // Formulas too long for the enumeration may be put together from
+    // smaller searches.
+    if config.decompose
+        && inputs.len() >= 2
+        && target.len() >= crate::decompose::MIN_ROWS
+        && !candidates.iter().any(|c| c.exact)
+    {
+        for e in crate::decompose::decompose(inputs, target, config) {
+            if let Some(e) = ctx.refit(&e) {
+                candidates.extend(ctx.affine_variants(&e, &mut front));
+            }
+        }
+    }
+
     let mut front = pareto_front(candidates, config.exact_tolerance);
     front.sort_by(|a, b| {
         a.score
@@ -200,6 +220,36 @@ pub fn search(
     }
     front.truncate(config.max_results);
     Ok(front)
+}
+
+/// Only the split into smaller searches of [`search`] (see
+/// [`crate::decompose`]), without the plain search over every formula: for
+/// callers that already ran one. Returns the Pareto front, best first; empty
+/// when the problem does not split.
+pub fn decompose_search(
+    inputs: &[Vec<f64>],
+    target: &[f64],
+    config: &SearchConfig,
+) -> Vec<Candidate> {
+    if validate(inputs, target).is_err() {
+        return Vec::new();
+    }
+    let ctx = Context::new(inputs, target, config);
+    let mut front = Front::new(config.exact_tolerance);
+    let mut candidates = Vec::new();
+    for e in crate::decompose::decompose(inputs, target, config) {
+        if let Some(e) = ctx.refit(&e) {
+            candidates.extend(ctx.affine_variants(&e, &mut front));
+        }
+    }
+    let mut out = pareto_front(candidates, config.exact_tolerance);
+    out.sort_by(|a, b| {
+        a.score
+            .total_cmp(&b.score)
+            .then(a.complexity.cmp(&b.complexity))
+    });
+    out.truncate(config.max_results);
+    out
 }
 
 /// Whether `target` holds positive values spanning at least two orders of
@@ -306,7 +356,7 @@ pub fn robust_power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
             .iter()
             .map(|d| (a * d).round() / d)
             .min_by(|x, y| (a - x).abs().total_cmp(&(a - y).abs()))?;
-        if (a - snapped).abs() > 0.1 || snapped.abs() > 3.0 {
+        if (a - snapped).abs() > 0.1 || snapped.abs() > 5.0 {
             return None;
         }
         exponents.push(snapped);
@@ -373,8 +423,8 @@ fn product_of_powers(exponents: &[f64]) -> Option<Expr> {
     }
 }
 
-/// Looks for `y = c · Π x_i^a_i` with simple exponents (±1/2, ±1, ±3/2, ±2,
-/// ±3), by least squares on `ln |y| = ln c + Σ a_i ln x_i`. Returns the
+/// Looks for `y = c · Π x_i^a_i` with simple exponents (halves and whole
+/// numbers up to ±5), by least squares on `ln |y| = ln c + Σ a_i ln x_i`. Returns the
 /// product without the constant, for the affine fit to scale; `None` if the
 /// data has zeros or mixed signs, or does not follow a power law closely.
 fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
@@ -426,12 +476,192 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
     let mut exponents = Vec::with_capacity(k);
     for &a in &coef[1..] {
         let snapped = (a * 2.0).round() / 2.0;
-        if (a - snapped).abs() > 0.1 || snapped.abs() > 3.0 {
+        if (a - snapped).abs() > 0.1 || snapped.abs() > 5.0 {
             return None;
         }
         exponents.push(snapped);
     }
     product_of_powers(&exponents)
+}
+
+/// `e` with its constants refitted on these rows (see `Context::refit`).
+pub(crate) fn refit(
+    inputs: &[Vec<f64>],
+    target: &[f64],
+    config: &SearchConfig,
+    e: &Expr,
+) -> Option<Expr> {
+    Context::new(inputs, target, config).refit(e)
+}
+
+/// Quotients written the way a person would: `a * (1 / b)` as `a / b`,
+/// `1 / (a / b)` as `b / a` and `x^-2` as `1 / x^2`. Formulas put together
+/// from pieces have many of them.
+fn tidy(e: &Expr) -> Expr {
+    let one = |x: &Expr| matches!(x, Expr::Const(c) if *c == 1.0);
+    match e {
+        Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => e.clone(),
+        Expr::Unary(op, a) => Expr::unary(*op, tidy(a)),
+        Expr::Binary(op, a, b) => {
+            let (a, b) = (tidy(a), tidy(b));
+            match (op, &a, &b) {
+                (BinaryOp::Pow, x, Expr::Const(k)) if *k < 0.0 => {
+                    let den = if *k == -1.0 {
+                        x.clone()
+                    } else {
+                        Expr::binary(BinaryOp::Pow, x.clone(), Expr::Const(-k))
+                    };
+                    Expr::binary(BinaryOp::Div, Expr::Const(1.0), den)
+                }
+                (BinaryOp::Div, c, Expr::Binary(BinaryOp::Div, p, q)) if one(c) => {
+                    Expr::binary(BinaryOp::Div, (**q).clone(), (**p).clone())
+                }
+                (BinaryOp::Mul, x, Expr::Binary(BinaryOp::Div, c, q))
+                | (BinaryOp::Mul, Expr::Binary(BinaryOp::Div, c, q), x)
+                    if one(c) =>
+                {
+                    tidy(&Expr::binary(BinaryOp::Div, x.clone(), (**q).clone()))
+                }
+                (BinaryOp::Div, Expr::Binary(BinaryOp::Div, p, q), r) => tidy(&Expr::binary(
+                    BinaryOp::Div,
+                    (**p).clone(),
+                    Expr::binary(BinaryOp::Mul, (**q).clone(), r.clone()),
+                )),
+                _ => Expr::binary(*op, a, b),
+            }
+        }
+    }
+}
+
+/// `e` without the numbers added at its top level (`g + 3` is `g`).
+fn strip_offset(e: &Expr) -> Expr {
+    match e {
+        Expr::Binary(BinaryOp::Add, a, b) => match (&**a, &**b) {
+            (Expr::Const(_), x) | (x, Expr::Const(_)) => strip_offset(x),
+            _ => Expr::binary(BinaryOp::Add, strip_offset(a), strip_offset(b)),
+        },
+        Expr::Binary(BinaryOp::Sub, a, b) => match (&**a, &**b) {
+            (x, Expr::Const(_)) => strip_offset(x),
+            (Expr::Const(_), x) => Expr::unary(UnaryOp::Neg, strip_offset(x)),
+            _ => Expr::binary(BinaryOp::Sub, strip_offset(a), strip_offset(b)),
+        },
+        _ => e.clone(),
+    }
+}
+
+/// `e` as `s * core`, with the constant factors of products, quotients and
+/// sums whose terms share a factor (`0.07 * u^2 + 0.07 * v^2`) gathered into
+/// `s`. Formulas put together from pieces carry one scale per piece; merged,
+/// they can be fitted and snapped (`0.5 * m * (u^2 + v^2)`).
+pub(crate) fn factor_scale(e: &Expr) -> (f64, Expr) {
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a.abs().max(b.abs());
+    let scaled = |s: f64, x: Expr| {
+        if s == 1.0 {
+            x
+        } else {
+            Expr::binary(BinaryOp::Mul, Expr::Const(s), x)
+        }
+    };
+    match e {
+        Expr::Unary(UnaryOp::Neg, a) => {
+            let (s, x) = factor_scale(a);
+            (-s, x)
+        }
+        Expr::Binary(BinaryOp::Mul, a, b) => match (&**a, &**b) {
+            (Expr::Const(c), x) | (x, Expr::Const(c)) => {
+                let (s, x) = factor_scale(x);
+                (c * s, x)
+            }
+            _ => {
+                let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+                (sa * sb, Expr::binary(BinaryOp::Mul, a, b))
+            }
+        },
+        Expr::Binary(BinaryOp::Div, a, b) => match (&**a, &**b) {
+            (x, Expr::Const(c)) if *c != 0.0 => {
+                let (s, x) = factor_scale(x);
+                (s / c, x)
+            }
+            (Expr::Const(c), x) => {
+                let (s, x) = factor_scale(x);
+                (c / s, Expr::binary(BinaryOp::Div, Expr::Const(1.0), x))
+            }
+            _ => {
+                let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+                (sa / sb, Expr::binary(BinaryOp::Div, a, b))
+            }
+        },
+        Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) => {
+            let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+            if a.has_vars() && b.has_vars() && same(sa, sb) {
+                (sa, Expr::binary(*op, a, b))
+            } else if a.has_vars() && b.has_vars() && same(sa, -sb) {
+                let flipped = if *op == BinaryOp::Add {
+                    BinaryOp::Sub
+                } else {
+                    BinaryOp::Add
+                };
+                (sa, Expr::binary(flipped, a, b))
+            } else {
+                (1.0, Expr::binary(*op, scaled(sa, a), scaled(sb, b)))
+            }
+        }
+        Expr::Unary(UnaryOp::Sqrt, a) => {
+            let (s, x) = factor_scale(a);
+            if s > 0.0 {
+                (s.sqrt(), Expr::unary(UnaryOp::Sqrt, x))
+            } else {
+                (1.0, Expr::unary(UnaryOp::Sqrt, scaled(s, x)))
+            }
+        }
+        Expr::Unary(UnaryOp::Square, a) => {
+            let (s, x) = factor_scale(a);
+            (s * s, Expr::unary(UnaryOp::Square, x))
+        }
+        Expr::Unary(op, a) => {
+            let (s, x) = factor_scale(a);
+            (1.0, Expr::unary(*op, scaled(s, x)))
+        }
+        Expr::Binary(op, a, b) => {
+            let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+            (1.0, Expr::binary(*op, scaled(sa, a), scaled(sb, b)))
+        }
+        Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => (1.0, e.clone()),
+    }
+}
+
+/// `e` with each constant that looks fitted turned into a parameter, and the
+/// constants' values in parameter order. Whole and half exponents and whole
+/// numbers up to 10 define the shape and stay.
+fn constants_as_params(e: &Expr) -> (Expr, Vec<f64>) {
+    fn go(e: &Expr, values: &mut Vec<f64>) -> Expr {
+        match e {
+            Expr::Const(c) if c.fract() != 0.0 || c.abs() > 10.0 => {
+                values.push(*c);
+                Expr::Param(values.len() - 1)
+            }
+            Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => e.clone(),
+            Expr::Unary(op, a) => Expr::unary(*op, go(a, values)),
+            Expr::Binary(BinaryOp::Pow, a, b) => {
+                let exponent = match **b {
+                    Expr::Const(c) if (2.0 * c).fract() != 0.0 => {
+                        values.push(c);
+                        Expr::Param(values.len() - 1)
+                    }
+                    _ => (**b).clone(),
+                };
+                Expr::binary(BinaryOp::Pow, go(a, values), exponent)
+            }
+            Expr::Binary(op, a, b) => {
+                let a = go(a, values);
+                let b = go(b, values);
+                Expr::binary(*op, a, b)
+            }
+        }
+    }
+    let mut values = Vec::new();
+    let shape = go(e, &mut values);
+    (shape, values)
 }
 
 /// Fits the inner constants of every expression, in parallel when the
@@ -599,6 +829,36 @@ impl<'a> Context<'a> {
             }
         }
         Some(canonicalize(&e.substitute_params(&params)))
+    }
+
+    /// Refits every fitted-looking constant of `e` (not exponents or small
+    /// whole numbers) on all rows, starting from its current value, and
+    /// snaps the results to nice values when that costs nothing.
+    fn refit(&self, e: &Expr) -> Option<Expr> {
+        // The outer scale and offset are fitted by `affine_variants`; inner
+        // scales that multiply each other are merged into one.
+        let (_, e) = factor_scale(&strip_offset(e));
+        let (shape, start) = constants_as_params(&e);
+        if start.is_empty() {
+            return Some(canonicalize(&tidy(&e)));
+        }
+        let residuals = residuals_for(&shape, self.inputs, self.target);
+        let (mut params, mut sse) = levenberg_marquardt(&residuals, start, 50)?;
+        let sse_at =
+            |p: &[f64]| residuals(p).map_or(f64::INFINITY, |r| r.iter().map(|x| x * x).sum());
+        for i in 0..params.len() {
+            for v in nice_values(params[i]) {
+                let mut trial = params.clone();
+                trial[i] = v;
+                let s = sse_at(&trial);
+                if self.snap_ok(s, sse) {
+                    params = trial;
+                    sse = s;
+                    break;
+                }
+            }
+        }
+        Some(canonicalize(&tidy(&shape.substitute_params(&params))))
     }
 
     /// Candidates `g`, `a·g`, `g + b` and `a·g + b`, with `a` and `b` snapped.

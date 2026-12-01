@@ -1397,6 +1397,30 @@ fn best_formula(
             }
         }
     }
+    // A formula too long for one search may be put together from smaller
+    // ones (symmetries, separable pieces), searched on a spread of the rows.
+    if config.search.decompose
+        && candidates_cols.len() >= 2
+        && rows.len() >= crate::decompose::MIN_ROWS
+        && best
+            .as_ref()
+            .is_none_or(|(_, m)| (m.len() as f64) < config.min_match * rows.len() as f64)
+    {
+        let spread_rows = spread(&rows, DECOMPOSE_ROWS);
+        let x: Vec<Vec<f64>> = candidates_cols
+            .iter()
+            .map(|&c| spread_rows.iter().map(|&r| table.columns[c][r]).collect())
+            .collect();
+        let y: Vec<f64> = spread_rows.iter().map(|&r| y_all[r]).collect();
+        if x.iter()
+            .chain([&y])
+            .all(|c| c.iter().all(|v| v.is_finite()))
+        {
+            for c in crate::search::decompose_search(&x, &y, &config.search) {
+                consider(remap_vars(&c.expr, candidates_cols), &mut best);
+            }
+        }
+    }
     let (_, inliers) = best.clone()?;
     if inliers.len() >= 3 && inliers.len() < rows.len() {
         let refined = spread(&inliers, config.subset_rows);
@@ -1407,6 +1431,9 @@ fn best_formula(
 
     best
 }
+
+/// Rows used to split a formula into smaller searches.
+const DECOMPOSE_ROWS: usize = 500;
 
 /// Shapes (formulas with their constants as parameters) refitted on tiny
 /// samples when no formula matches enough rows.
@@ -1971,6 +1998,9 @@ fn search_rows(
         .map(|&c| table.unit(c).map(|u| u.dim))
         .collect();
     let mut search_config = config.search.clone();
+    // Splitting into smaller searches is tried once per column, on more
+    // rows, by `best_formula`.
+    search_config.decompose = false;
     if let (Some(dims), Some(target_unit)) = (input_units, table.unit(target)) {
         search_config.input_dims = Some(dims);
         search_config.target_dim = Some(target_unit.dim);
