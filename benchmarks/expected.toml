@@ -20,7 +20,7 @@ relations = [{ columns = ["target", "theta"], formula = "exp(-theta^2/2) / sqrt(
 
 [[file]]
 path = "data/feynman_I_10_7.csv"
-relations = [{ columns = ["target", "m_0", "v", "c"], formula = "m_0 / sqrt(1 - v^2/c^2)", found = false }]
+relations = [{ columns = ["target", "m_0", "v", "c"], formula = "m_0 / sqrt(1 - v^2/c^2)" }]
 
 [[file]]
 path = "data/feynman_I_12_1.csv"
