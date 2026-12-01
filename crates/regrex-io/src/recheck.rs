@@ -65,6 +65,11 @@ pub struct RecheckJson {
     /// as a derived column of a scan report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<DerivedJson>,
+    /// Data rows (1 = first row after the header) with an input outside
+    /// the range the formula was found on (`checked_range` of the saved
+    /// report): there it is an extrapolation, whether it holds or not.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_range: Vec<usize>,
 }
 
 /// A formula read from a saved report.
@@ -74,6 +79,8 @@ struct Saved {
     rounding: Option<String>,
     match_ratio: Option<f64>,
     unsupported: Option<&'static str>,
+    /// The `checked_range` of each input: column, smallest and largest value.
+    range: Vec<(String, f64, f64)>,
 }
 
 fn saved_formulas(report: &Value) -> Result<Vec<Saved>, String> {
@@ -106,12 +113,25 @@ fn saved_formulas(report: &Value) -> Result<Vec<Saved>, String> {
         } else {
             None
         };
+        let range = item
+            .get("checked_range")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let name = r.get("column")?.as_str()?;
+                let bound = |k: &str| r.get(k).and_then(Value::as_f64);
+                Some((name.to_owned(), bound("min")?, bound("max")?))
+            })
+            .filter(|(name, _, _)| *name != column)
+            .collect();
         out.push(Saved {
             column,
             formula,
             rounding: text("rounding"),
             match_ratio,
             unsupported,
+            range,
         });
     }
     Ok(out)
@@ -147,6 +167,7 @@ pub fn recheck(
             match_ratio_before: s.match_ratio,
             match_ratio: None,
             result: None,
+            outside_range: Vec::new(),
         };
         if let Some(why) = s.unsupported {
             check.reason = Some(why.into());
@@ -203,6 +224,7 @@ pub fn recheck(
             "holds"
         };
         check.match_ratio = Some(ratio);
+        check.outside_range = outside_range(table, &s.range);
         check.result = Some(DerivedJson::new(table, &found));
         checks.push(check);
     }
@@ -233,6 +255,23 @@ fn apply_rounding(table: &regrex_core::Table, found: &mut DerivedColumn) {
             found.rounding = Some(rule);
         }
     }
+}
+
+/// Rows (from 1) where a column of `range` falls outside its bounds.
+fn outside_range(table: &regrex_core::Table, range: &[(String, f64, f64)]) -> Vec<usize> {
+    let bounds: Vec<(usize, f64, f64)> = range
+        .iter()
+        .filter_map(|(name, lo, hi)| Some((table.names.iter().position(|n| n == name)?, *lo, *hi)))
+        .collect();
+    (0..table.n_rows())
+        .filter(|&r| {
+            bounds.iter().any(|&(c, lo, hi)| {
+                let v = table.columns[c][r];
+                v.is_finite() && (v < lo || v > hi)
+            })
+        })
+        .map(|r| r + 1)
+        .collect()
 }
 
 /// The rows `found` was checked on: no missing value in its column or in
@@ -303,6 +342,15 @@ impl RecheckReport {
                 if more > 0 {
                     let _ = writeln!(s, "      and {more} more rows");
                 }
+            }
+            if !c.outside_range.is_empty() {
+                let n = c.outside_range.len();
+                let _ = writeln!(
+                    s,
+                    "      {n} row{} outside the range it was found on, such as row {}",
+                    if n == 1 { "" } else { "s" },
+                    c.outside_range[0]
+                );
             }
         }
         s

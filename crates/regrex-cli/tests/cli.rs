@@ -504,6 +504,7 @@ fn check_a_saved_report_on_a_new_file() {
     let checks = r["checks"].as_array().unwrap();
     assert!(!checks.is_empty());
     assert!(checks.iter().all(|c| c["status"] == "holds"), "{stdout}");
+    assert!(checks.iter().all(|c| c.get("outside_range").is_none()));
 
     // The same rules on a file where VAT changed: vat no longer holds.
     let (ok, stdout, stderr) = regrex(&["check", "tests/tax_change.csv", "--report", report]);
@@ -532,4 +533,52 @@ fn scan_tolerance_is_checked() {
     let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--tolerance", "2"]);
     assert!(!ok);
     assert!(stderr.contains("tolerance"), "{stderr}");
+}
+
+#[test]
+fn formulas_report_the_range_they_were_checked_on() {
+    let report = scan_json("tests/invoices.csv");
+    // Row 42 breaks `vat = 0.21 * net`, so its values do not count.
+    assert_eq!(
+        derived(&report, "vat")["checked_range"],
+        serde_json::json!([
+            { "column": "net", "min": 2.38, "max": 799.2 },
+            { "column": "vat", "min": 0.5, "max": 167.83 },
+        ])
+    );
+
+    // A new invoice far above the others is flagged when the saved formulas
+    // are checked on it, even though it follows them.
+    let saved = serde_json::to_string(&report).unwrap();
+    let dir = std::env::temp_dir();
+    let id = std::process::id();
+    let report_path = dir.join(format!("regrex-range-{id}.json"));
+    std::fs::write(&report_path, saved).unwrap();
+    let mut csv = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/invoices.csv"),
+    )
+    .unwrap();
+    csv.push_str("9999,Big,500,4,0,2000,2000,420,2420\n");
+    let csv_path = dir.join(format!("regrex-range-{id}.csv"));
+    std::fs::write(&csv_path, csv).unwrap();
+
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        csv_path.to_str().unwrap(),
+        "--report",
+        report_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let vat = r["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["column"] == "vat")
+        .unwrap();
+    assert_eq!(vat["status"], "holds");
+    assert_eq!(vat["outside_range"], serde_json::json!([61]));
+    std::fs::remove_file(&report_path).unwrap();
+    std::fs::remove_file(&csv_path).unwrap();
 }
