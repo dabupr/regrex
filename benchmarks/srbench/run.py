@@ -8,7 +8,8 @@
 Needs `pmlb`-free internet access to raw.githubusercontent.com and
 media.githubusercontent.com (the datasets are cached in
 benchmarks/srbench/.cache), the `regrex` command (cargo build --release -p
-regrex-cli) and, for the comparison, `pip install gplearn sympy`.
+regrex-cli) and, for the comparison, `pip install gplearn sympy` and
+`pip install pysr` (`--methods pysr`, which installs Julia on first use).
 
 For each equation the same rows are used by every method: 1000 rows to
 search on and 1000 other rows to check the result, picked with a fixed seed.
@@ -234,6 +235,30 @@ def run_gplearn(names: list[str], train: list[list[float]], generations: int) ->
     return gplearn_to_infix(str(model._program), names[:-1])
 
 
+def run_pysr(names: list[str], train: list[list[float]], seconds: int) -> str | None:
+    from pysr import PySRRegressor
+
+    model = PySRRegressor(
+        binary_operators=["+", "-", "*", "/"],
+        unary_operators=["sqrt", "log", "exp", "sin", "cos"],
+        maxsize=30,
+        niterations=100000,
+        timeout_in_seconds=seconds,
+        random_state=SEED,
+        progress=False,
+        verbosity=0,
+    )
+    x = [r[:-1] for r in train]
+    y = [r[-1] for r in train]
+    with tempfile.TemporaryDirectory() as tmp:
+        model.set_params(output_directory=tmp)
+        model.fit(x, y)
+    # Columns are x0, x1, ... to PySR: some Feynman names (gamma, lambda)
+    # are sympy functions.
+    text = str(model.sympy())
+    return re.sub(r"\bx(\d+)\b", lambda m: names[int(m.group(1))], text)
+
+
 def gplearn_to_infix(program: str, names: list[str]) -> str:
     tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|-?\d+\.?\d*(?:e-?\d+)?|[(),]", program)
     pos = 0
@@ -282,6 +307,7 @@ def main() -> None:
     ap.add_argument("--methods", nargs="*", default=["regrex", "gplearn"])
     ap.add_argument("--max-size", type=int, default=7, help="Regrex formula size")
     ap.add_argument("--generations", type=int, default=20, help="gplearn generations")
+    ap.add_argument("--pysr-seconds", type=int, default=60, help="PySR time limit per equation")
     args = ap.parse_args()
 
     import sympy as sp  # noqa: F401  (fail early)
@@ -309,6 +335,8 @@ def main() -> None:
                 try:
                     if method == "regrex":
                         text = run_regrex(header, train, args.max_size)
+                    elif method == "pysr":
+                        text = run_pysr(header, train, args.pysr_seconds)
                     else:
                         text = run_gplearn(header, train, args.generations)
                     error = ""

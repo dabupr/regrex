@@ -171,7 +171,7 @@ Regrex enumerates small formulas over the columns most related to each one, fits
 
 ## Benchmarks
 
-`cargo run --release -p regrex-cli --example bench` runs a set of files with known relations and reports how many are found and how many false ones; CI fails if it gets worse. On 24 equations from the Feynman Lectures, Regrex recovers 22 without noise and 20 with 1% noise. On the 119 Feynman equations of SRBench it recovers 74 exactly (62%; gplearn 13 with the same rows), splitting long formulas into smaller searches; nested formulas such as Planck's law are where it falls short. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+`cargo run --release -p regrex-cli --example bench` runs a set of files with known relations and reports how many are found and how many false ones; CI fails if it gets worse. On 24 equations from the Feynman Lectures, Regrex recovers 22 without noise and 20 with 1% noise. On the 119 Feynman equations of SRBench it recovers 74 exactly (62%; PySR 66 with 60 s per equation, gplearn 13, with the same rows), splitting long formulas into smaller searches; nested formulas such as Planck's law are where it falls short. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Development
 

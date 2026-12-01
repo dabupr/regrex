@@ -66,16 +66,18 @@ Products of powers with any number of inputs, such as `n * kb * T / V`, are foun
 
 ## SRBench Feynman (119 equations)
 
-[`benchmarks/srbench/run.py`](../benchmarks/srbench/run.py) runs Regrex on all 119 Feynman equations of [SRBench](https://github.com/cavalab/srbench), taken from [PMLB](https://github.com/EpistasisLab/pmlb), next to [gplearn](https://github.com/trevorstephens/gplearn) with the same rows: 1000 rows to search on and 1000 others to check, picked with a fixed seed. Regrex runs `regrex scan --columns target --max-size 7` and falls back to `regrex fit`; gplearn runs with a population of 1000 for 20 generations. An equation is **recovered** when sympy shows the formula found is the true one up to a constant factor or offset (SRBench's "symbolic solution"), and **accurate** when R² against the noiseless target on the check rows is at least 0.999. Results per equation are in [`benchmarks/srbench/results`](../benchmarks/srbench/results).
+[`benchmarks/srbench/run.py`](../benchmarks/srbench/run.py) runs Regrex on all 119 Feynman equations of [SRBench](https://github.com/cavalab/srbench), taken from [PMLB](https://github.com/EpistasisLab/pmlb), next to [PySR](https://github.com/MilesCranmer/PySR) and [gplearn](https://github.com/trevorstephens/gplearn) with the same rows: 1000 rows to search on and 1000 others to check, picked with a fixed seed. Regrex runs `regrex scan --columns target --max-size 7` and falls back to `regrex fit`; PySR 2.7.3 runs with `+ - * /`, `sqrt log exp sin cos`, formulas up to size 30 and a limit of 60 s per equation, and the formula it picks as best is the one checked; gplearn runs with a population of 1000 for 20 generations. An equation is **recovered** when sympy shows the formula found is the true one up to a constant factor or offset (SRBench's "symbolic solution"), and **accurate** when R² against the noiseless target on the check rows is at least 0.999. Results per equation are in [`benchmarks/srbench/results`](../benchmarks/srbench/results).
 
 | Method | Noise | Recovered | Accurate (R² ≥ 0.999) | Median time per equation |
 |---|---|---|---|---|
 | Regrex | 0 | **74 / 119 (62%)** | 86 / 119 | 34 s |
 | Regrex (before splitting, 2026-11-30) | 0 | 47 / 119 (39%) | 52 / 119 | 46 s |
 | Regrex (before splitting, 2026-11-30) | 1% | 35 / 119 (29%) | 42 / 119 | 49 s |
+| PySR | 0 | 66 / 119 (55%) | **98 / 119** | 60 s |
+| PySR | 1% | 49 / 119 (41%) | 94 / 119 | 60 s |
 | gplearn | 0 | 13 / 119 (11%) | 19 / 119 | 6 s |
 
-Measured on 2026-12-01 (Regrex) and 2026-11-30 (gplearn) on a 4-core cloud machine. PySR, the usual reference, needs Julia and was not run here; results of other methods on the same equations are in the [SRBench paper](https://arxiv.org/abs/2107.14351), with a different time budget, so compare with care.
+Measured on 2026-12-01 (Regrex) and 2026-11-30 (gplearn) on a 4-core cloud machine, and on 2026-12-01 (PySR, 8 threads) on a laptop with an AMD Ryzen 5 3500U. Without noise, 60 equations are recovered by both Regrex and PySR, 14 by Regrex only and 6 by PySR only. PySR finds more formulas that fit well but are not the true one; with more time than 60 s it would likely recover more, and the [SRBench paper](https://arxiv.org/abs/2107.14351) gives it and other methods a much larger budget, so compare with care. Regrex was also improved while looking at these equations, so a set it has not seen, such as SRBench's Strogatz equations, would be a fairer test.
 
 Recovery falls with the number of variables:
 
