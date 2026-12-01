@@ -24,4 +24,4 @@ A reported formula counts for a relation when every column it uses belongs to th
 
 ## Results on 2026-11-29
 
-34 of 36 relations found, no false positive, 96 s in total on 4 cores (10 s of it on `track.csv`, 5 s on `track.csv` with `switches.csv`, 9 s on `signals.csv` with `track.csv`). Missing: two relativistic Feynman equations with `sqrt(1 - v^2/c^2)` ([#48](https://github.com/dabupr/regrex/issues/48)). The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).
+35 of 36 relations found, no false positive, 168 s in total on 4 cores (34 s of it on `diamonds_2000.csv`, 19 s on `track.csv`, 5 s on `track.csv` with `switches.csv`, 9 s on `signals.csv` with `track.csv`). Splitting long formulas into smaller searches ([#141](https://github.com/dabupr/regrex/issues/141)) found `m_0 / sqrt(1 - v^2/c^2)` and costs the extra time (97 s before), mostly on columns that are smooth functions of others without an exact formula. Missing: Feynman I.15.3x, `(x - u*t) / sqrt(1 - u^2/c^2)` ([#48](https://github.com/dabupr/regrex/issues/48)). The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).

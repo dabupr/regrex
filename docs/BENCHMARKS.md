@@ -25,42 +25,42 @@ Results on 4 cores of an Intel Xeon at 2.1 GHz, Rust 1.97, default settings with
 
 | | Recovered | Total time |
 | --- | ---: | ---: |
-| No noise | 21 of 24 (88%) | 79.4 s |
-| 1% noise | 20 of 24 (83%) | 115.7 s |
+| No noise | 22 of 24 (92%) | 204.1 s |
+| 1% noise | 20 of 24 (83%) | 497.5 s |
 
 ### Without noise
 
 | Equation | True formula | Best formula found | Recovered | Time |
 | --- | --- | --- | :---: | ---: |
-| I.6.2a | `exp(-theta^2 / 2) / sqrt(2 * pi)` | `0.398942 * exp(-0.5 * theta^2)` | ✓ | 2.51 s |
+| I.6.2a | `exp(-theta^2 / 2) / sqrt(2 * pi)` | `1 / sqrt(2 * π) * exp(-0.5 * theta^2)` | ✓ | 2.31 s |
 | I.12.1 | `mu * N` | `mu * N` | ✓ | 0.00 s |
 | I.12.5 | `q2 * Ef` | `q2 * Ef` | ✓ | 0.00 s |
 | I.14.3 | `m * g * z` | `m * g * z` | ✓ | 0.08 s |
-| I.14.4 | `k * x^2 / 2` | `0.5 * k * x^2` | ✓ | 0.69 s |
+| I.14.4 | `k * x^2 / 2` | `0.5 * k * x^2` | ✓ | 0.57 s |
 | I.25.13 | `q / C` | `q / C` | ✓ | 0.00 s |
 | I.29.4 | `omega / c` | `omega / c` | ✓ | 0.00 s |
-| I.39.1 | `3 / 2 * p * V` | `1.5 * p * V` | ✓ | 0.05 s |
-| I.39.22 | `n * kb * T / V` | `n * kb * T / V` | ✓ | 7.33 s |
-| I.47.23 | `sqrt(gamma * p / rho)` | `sqrt(gamma * p / rho)` | ✓ | 8.24 s |
-| I.12.4 | `q1 / (4 * pi * epsilon * r^2)` | `0.0795775 * q1 / (epsilon * r^2)` | ✓ | 8.20 s |
-| I.34.27 | `h / (2 * pi) * omega` | `0.159155 * h * omega` | ✓ | 0.05 s |
+| I.39.1 | `3 / 2 * p * V` | `1.5 * p * V` | ✓ | 0.06 s |
+| I.39.22 | `n * kb * T / V` | `n * kb * T / V` | ✓ | 6.71 s |
+| I.47.23 | `sqrt(gamma * p / rho)` | `sqrt(gamma * p / rho)` | ✓ | 7.36 s |
+| I.12.4 | `q1 / (4 * pi * epsilon * r^2)` | `1 / (4 * π) * q1 / (epsilon * r^2)` | ✓ | 8.10 s |
+| I.34.27 | `h / (2 * pi) * omega` | `1 / (2 * π) * h * omega` | ✓ | 0.05 s |
 | I.43.31 | `mob * kb * T` | `mob * kb * T` | ✓ | 0.08 s |
-| II.3.24 | `Pwr / (4 * pi * r^2)` | `0.0795775 * Pwr / r^2` | ✓ | 0.56 s |
-| II.8.31 | `epsilon * Ef^2 / 2` | `0.5 * epsilon * Ef^2` | ✓ | 0.60 s |
+| II.3.24 | `Pwr / (4 * pi * r^2)` | `1 / (4 * π) * Pwr / r^2` | ✓ | 0.53 s |
+| II.8.31 | `epsilon * Ef^2 / 2` | `0.5 * epsilon * Ef^2` | ✓ | 0.52 s |
 | II.27.18 | `epsilon * Ef^2` | `epsilon * Ef^2` | ✓ | 0.01 s |
-| II.38.14 | `Y / (2 * (1 + sigma))` | `0.5 * Y / (sigma + 1)` | ✓ | 6.27 s |
-| III.12.43 | `n * h / (2 * pi)` | `0.159155 * n * h` | ✓ | 0.06 s |
-| I.18.12 | `r * F * sin(theta)` | `r * F * sin(theta)` | ✓ | 8.25 s |
-| I.26.2 | `sqrt(L / g) * 2 * pi` | `6.28319 * sqrt(L / g)` | ✓ | 6.48 s |
-| II.11.28 | `1 + n * alpha / (1 - n * alpha / 3)` | `1 - 3 * n / (n - 3 / alpha)` | ✓ | 8.93 s |
-| I.13.4 | `m / 2 * (v^2 + u^2 + w^2)` | `0.6 * (log(m) * (v + w))^2 + 19` | ✗ | 7.22 s |
-| I.50.26 | `x1 * (cos(omega * t) + alpha * cos(omega * t)^2)` | `4 * (cos(omega * t) + 0.25)^2 - 0.25` | ✗ | 7.22 s |
-| I.41.16 | `h / (2 * pi) * omega^3 / (pi^2 * c^2 * (exp(h / (2 * pi) * omega / (kb * T)) - 1))` | `2.25 * omega * kb / exp(c)` | ✗ | 6.60 s |
+| II.38.14 | `Y / (2 * (1 + sigma))` | `0.5 * Y / (sigma + 1)` | ✓ | 6.16 s |
+| III.12.43 | `n * h / (2 * pi)` | `1 / (2 * π) * n * h` | ✓ | 0.07 s |
+| I.18.12 | `r * F * sin(theta)` | `r * F * sin(theta)` | ✓ | 7.83 s |
+| I.26.2 | `sqrt(L / g) * 2 * pi` | `2 * π * sqrt(L / g)` | ✓ | 5.86 s |
+| II.11.28 | `1 + n * alpha / (1 - n * alpha / 3)` | `1 - 3 * n / (n - 3 / alpha)` | ✓ | 8.37 s |
+| I.13.4 | `m / 2 * (v^2 + u^2 + w^2)` | `0.5 * m * (v^2 + u^2 + w^2)` | ✓ | 6.91 s |
+| I.50.26 | `x1 * (cos(omega * t) + alpha * cos(omega * t)^2)` | `4 * (cos(omega * t) + 0.25)^2 - 0.25` | ✗ | 6.67 s |
+| I.41.16 | `h / (2 * pi) * omega^3 / (pi^2 * c^2 * (exp(h / (2 * pi) * omega / (kb * T)) - 1))` | `0.22 * ((omega + T) / c)^2` | ✗ | 135.81 s |
 
 ### What is missing
 
-- **Sums of several squares** (`m / 2 * (v^2 + u^2 + w^2)`) and **nested formulas** (Planck's law) are beyond the size that bottom-up enumeration reaches in a few seconds. Detecting additive and multiplicative separability (as AI Feynman does) would split them into smaller searches.
-- **Noise** hides the rational function `1 + n α / (1 - n α / 3)` at 1%.
+- **Nested formulas** (Planck's law) are beyond the size that bottom-up enumeration reaches, and they do not split into a sum or a product of parts over separate inputs either. Trying to split them takes most of the time without noise (136 s).
+- **Noise** hides the rational function `1 + n α / (1 - n α / 3)` at 1%, and the sum of squares in I.13.4. With noise no formula is exact, so the split into smaller searches is tried on every equation, which is why the run takes four times as long as before it existed.
 
 Products of powers with any number of inputs, such as `n * kb * T / V`, are found directly by a weighted least-squares fit in log space before the enumeration starts, which also makes the rest of the search faster when the result is exact.
 
@@ -70,19 +70,23 @@ Products of powers with any number of inputs, such as `n * kb * T / V`, are foun
 
 | Method | Noise | Recovered | Accurate (R² ≥ 0.999) | Median time per equation |
 |---|---|---|---|---|
-| Regrex | 0 | **47 / 119 (39%)** | 52 / 119 | 46 s |
-| Regrex | 1% | 35 / 119 (29%) | 42 / 119 | 49 s |
+| Regrex | 0 | **74 / 119 (62%)** | 86 / 119 | 34 s |
+| Regrex (before splitting, 2026-11-30) | 0 | 47 / 119 (39%) | 52 / 119 | 46 s |
+| Regrex (before splitting, 2026-11-30) | 1% | 35 / 119 (29%) | 42 / 119 | 49 s |
 | gplearn | 0 | 13 / 119 (11%) | 19 / 119 | 6 s |
 
-Measured on 2026-11-30 on a 4-core cloud machine. PySR, the usual reference, needs Julia and was not run here; results of other methods on the same equations are in the [SRBench paper](https://arxiv.org/abs/2107.14351), with a different time budget, so compare with care.
+Measured on 2026-12-01 (Regrex) and 2026-11-30 (gplearn) on a 4-core cloud machine. PySR, the usual reference, needs Julia and was not run here; results of other methods on the same equations are in the [SRBench paper](https://arxiv.org/abs/2107.14351), with a different time budget, so compare with care.
 
 Recovery falls with the number of variables:
 
 | Variables | 1–2 | 3 | 4 | 5 | 6 or more |
 |---|---|---|---|---|---|
-| Recovered (no noise) | 14 / 16 | 17 / 37 | 11 / 32 | 4 / 20 | 1 / 14 |
+| Recovered (no noise) | 14 / 16 | 24 / 37 | 20 / 32 | 10 / 20 | 6 / 14 |
+| Before splitting | 14 / 16 | 17 / 37 | 11 / 32 | 4 / 20 | 1 / 14 |
 
-In 23 of the 72 misses the search ends with a constant: no formula of size 7 over the columns it tried comes close. Those are the long formulas with many variables (sums of squares, nested square roots, `sqrt(1 - v^2 / c^2)` factors) that the 1.0 target of 75% needs: separability, splitting a formula into smaller searches as AI Feynman does, is the next step ([#40](https://github.com/dabupr/regrex/issues/40)).
+Long formulas are split into smaller searches, as AI Feynman does ([#141](https://github.com/dabupr/regrex/issues/141)). When no formula of size 7 fits and there are at least 100 rows, Regrex fits a smooth model of the target (kernel ridge regression, also in log space when the target keeps one sign) and asks it questions the rows cannot answer: does the target depend on `x` and `y` only through `x - y`, `x + y`, `x * y` or `x / y`? Is it `g(some inputs) + h(the rest)`, or `g * h`? A split found this way turns one large search into two small ones, each solved the same way, and the target squared or inverted is tried too. The joined formula is refitted on the rows and only kept if it is exact, so the smooth model never decides the answer. That is how `m / 2 * (v^2 + u^2 + w^2)`, `m1 * m2 * G / ((x1 - x2)^2 + (y1 - y2)^2 + (z1 - z2)^2)` and `m_0 / sqrt(1 - v^2 / c^2)` are now found.
+
+Of the 45 misses, 12 are still accurate (R² ≥ 0.999) with a formula that is not the true one, such as `m_0 * v / cos(v / c)` for `m_0 * v / sqrt(1 - v^2 / c^2)`. The rest are nested formulas such as Planck's law, with a sum inside an exponential, and products of three or more factors that are themselves sums.
 
 ## How to compare with other tools
 
