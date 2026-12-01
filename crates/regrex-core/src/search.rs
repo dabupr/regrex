@@ -51,6 +51,10 @@ pub struct SearchConfig {
     /// multiplicative separability (see [`crate::decompose`]). Needs at
     /// least 100 rows and two inputs.
     pub decompose: bool,
+    /// Stops the search early and returns the formulas found so far; a scan
+    /// with this configuration also leaves out the columns not started yet.
+    /// Never, by default.
+    pub stop: crate::Stop,
 }
 
 impl Default for SearchConfig {
@@ -70,6 +74,7 @@ impl Default for SearchConfig {
             unit_constant_cost: 2,
             relative: false,
             decompose: true,
+            stop: crate::Stop::default(),
         }
     }
 }
@@ -162,7 +167,12 @@ pub fn search(
     {
         grammar.max_size = grammar.max_size.min(best);
     }
-    let exprs = enumerate(&grammar, &fingerprint_inputs);
+    let stop = &config.stop;
+    let exprs = if stop.is_stopped() {
+        Vec::new()
+    } else {
+        enumerate(&grammar, &fingerprint_inputs)
+    };
 
     // Formulas without inner constants are cheap: try them all first, so that
     // an exact one found among them lets us skip expensive fits below.
@@ -170,7 +180,10 @@ pub fn search(
         .iter()
         .filter(|e| e.has_vars() && !covered_by_affine(e))
         .partition(|e| e.num_params() == 0);
-    for e in plain {
+    for (i, e) in plain.into_iter().enumerate() {
+        if i % 256 == 0 && stop.is_stopped() {
+            break;
+        }
         candidates.extend(ctx.affine_variants(e, &mut front));
     }
     // Once a formula this simple is exact, nothing more complex can beat it.
@@ -178,13 +191,14 @@ pub fn search(
         .into_iter()
         .filter(|e| !front.is_dominated(e.complexity(), 0.0))
         .collect();
-    for g_expr in fit_all(&ctx, &to_fit).into_iter().flatten() {
+    for g_expr in fit_all(&ctx, &to_fit, stop).into_iter().flatten() {
         candidates.extend(ctx.affine_variants(&g_expr, &mut front));
     }
 
     // Formulas too long for the enumeration may be put together from
     // smaller searches.
     if config.decompose
+        && !stop.is_stopped()
         && inputs.len() >= 2
         && target.len() >= crate::decompose::MIN_ROWS
         && !candidates.iter().any(|c| c.exact)
@@ -666,15 +680,22 @@ fn constants_as_params(e: &Expr) -> (Expr, Vec<f64>) {
 
 /// Fits the inner constants of every expression, in parallel when the
 /// `parallel` feature is enabled.
-fn fit_all(ctx: &Context<'_>, exprs: &[&Expr]) -> Vec<Option<Expr>> {
+fn fit_all(ctx: &Context<'_>, exprs: &[&Expr], stop: &crate::Stop) -> Vec<Option<Expr>> {
+    let fit = |e: &&Expr| {
+        if stop.is_stopped() {
+            None
+        } else {
+            ctx.fit_inner(e)
+        }
+    };
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        exprs.par_iter().map(|e| ctx.fit_inner(e)).collect()
+        exprs.par_iter().map(fit).collect()
     }
     #[cfg(not(feature = "parallel"))]
     {
-        exprs.iter().map(|e| ctx.fit_inner(e)).collect()
+        exprs.iter().map(fit).collect()
     }
 }
 

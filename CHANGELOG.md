@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Absolute values: a column never below zero that is the distance between two others, or from a value, is written with `abs`, as `gap = abs(2 * male_share - 1)` on FiveThirtyEight's unisex names. It is only tried when no other formula fits and when what is inside takes both signs ([#124](https://github.com/dabupr/regrex/issues/124)).
 - Shared columns of whole numbers with few values (a track numbered 1 and 2) narrow a match on the nearest point, as text columns do.
 
+- `regrex mcp` reports progress and can be stopped: with `_meta.progressToken`, `scan_dataset` sends `notifications/progress` as each column is done; `notifications/cancelled` stops the scan, and `time_limit_s` stops it after that many seconds. A stopped scan returns what it found, with `partial` (`reason`, `not_searched`). Requests such as `ping` are answered while a tool runs. In the library, `SearchConfig::stop` (a `Stop` switch, with an optional time limit) stops a search or a scan within about a second; `ScanResult::stopped` and `QuickScan::stopped` list the columns cut short ([#132](https://github.com/dabupr/regrex/issues/132)).
+
 ### Security
 
 - `regrex mcp` only reads files inside the folders it is allowed to (`--allow <folder>`, repeatable; by default the folder it is started in, `--allow /` for any file) and no larger than `--max-file-size` (default 2GB). Paths are resolved first, so `..` and symbolic links cannot lead out, and a file outside is refused without saying whether it exists. This covers `path`, `with` and `report_path` ([#133](https://github.com/dabupr/regrex/issues/133)).

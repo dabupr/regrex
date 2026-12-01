@@ -63,7 +63,7 @@ Reports contain column names, text values and the relations found, which the ass
 | Tool | What it does | Required arguments |
 | --- | --- | --- |
 | `describe_table` | Tells what a file holds without searching: every column with its values and range, how the table is laid out (groups, the order of the rows, the role of each column) and the relations between text columns. About as fast as reading the file. | `path` |
-| `scan_dataset` | Finds the columns of a file computed from other columns, with the rows that break each formula. `quick: true` searches a sample of rows first and confirms on all rows (several times faster on large files); `format: "agent"` returns the compact report for judging the results; `tolerance` (such as `0.05`) lets rows of measured data match within that share of their value; `max_formulas` (1 to 5, default 2) is how many formulas a column may follow for different kinds of rows (three VAT rates need 3). | `path` |
+| `scan_dataset` | Finds the columns of a file computed from other columns, with the rows that break each formula. `quick: true` searches a sample of rows first and confirms on all rows (several times faster on large files); `format: "agent"` returns the compact report for judging the results; `tolerance` (such as `0.05`) lets rows of measured data match within that share of their value; `max_formulas` (1 to 5, default 2) is how many formulas a column may follow for different kinds of rows (three VAT rates need 3); `time_limit_s` stops it after that many seconds with what it found (see [long scans](#long-scans-progress-cancelling-and-a-time-limit)). | `path` |
 | `fit_formula` | Finds candidate formulas for one column of a file. | `path`, `target` |
 | `fit_values` | Finds candidate formulas for values given directly. | `inputs`, `target` |
 | `check_formula` | Checks a formula you suspect against a column and lists the rows that do not follow it. | `path`, `target`, `formula` |
@@ -71,6 +71,16 @@ Reports contain column names, text values and the relations found, which the ass
 | `check_units` | Computes the units of a formula and checks them against an expected unit. | `formula`, `units` |
 
 The tools that read a file also take `sheet` (a sheet or a database table), `ignore` (columns to leave out) and `with`, a second file whose rows are matched with those of the first on the columns both have, such as a line, a track and a chainage, so relations between the two files are found.
+
+## Long scans: progress, cancelling and a time limit
+
+A scan of a large or wide file can take minutes. The server keeps reading requests while a tool runs, so:
+
+- **Progress.** When a `tools/call` request has `_meta.progressToken`, `scan_dataset` sends a `notifications/progress` each time a column is done (`progress` columns out of `total`, with a `message` such as `"vat: formula found"`). A quick scan sends one per formula confirmed, without a total.
+- **Cancelling.** `notifications/cancelled` with the request's id stops the scan within about a second, and it answers with what it found so far.
+- **Time limit.** `time_limit_s` on `scan_dataset` stops it after that many seconds, the same way.
+
+A stopped scan says so in `partial`: `reason` (`cancelled` or `time_limit`) and `not_searched`, the columns whose search was cut short or never started. A formula reported for one of them holds on its rows but may not be the simplest. Tool calls run one at a time; `ping` is answered while one runs.
 
 Every tool returns the JSON described in [json-output.md](json-output.md), both as text and as `structuredContent`. Invalid arguments, such as a missing file or an unknown column, come back as a tool result with `isError: true` so the assistant can correct its call.
 

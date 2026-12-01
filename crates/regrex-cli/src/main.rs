@@ -224,6 +224,10 @@ pub(crate) fn scan_columns(
     let mut out = ScanResult::default();
     for name in columns {
         let index = column_index(&loaded.table, name)?;
+        if config.search.stop.is_stopped() {
+            out.stopped.push(index);
+            continue;
+        }
         let e = explain_column_detailed(&loaded.table, index, config, &copies, on_event);
         out.derived.extend(e.found);
         out.near_misses.extend(e.near_misses);
@@ -456,7 +460,7 @@ fn run(cli: Cli) -> Result<(), String> {
             max_file_size,
         } => {
             let access = mcp::Access::new(&allow, max_file_size)?;
-            mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), &access)
+            mcp::serve(std::io::stdin().lock(), std::io::stdout(), &access)
                 .map_err(|e| e.to_string())
         }
     }
