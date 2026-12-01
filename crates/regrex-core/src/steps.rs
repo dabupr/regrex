@@ -673,6 +673,7 @@ fn derived(
         steps: true,
         within: None,
         rounding: None,
+        near_constant: Vec::new(),
     }
 }
 

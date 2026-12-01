@@ -320,6 +320,7 @@ impl ReviewItem {
             steps: false,
             within: None,
             rounding: None,
+            near_constant: Vec::new(),
         })
     }
 }

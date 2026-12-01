@@ -45,6 +45,10 @@ const MIN_KEYS: usize = 10;
 /// all, since columns that change in stretches (a tunnel, an interlocking)
 /// line up on most rows by chance.
 const SET_SHARE: f64 = 0.999;
+/// Share of all rows on which both columns must be filled for one to set
+/// the other: a column filled on a few rows (a bridge name on 0.1 % of a
+/// track) trivially "sets" anything that changes more slowly.
+const SET_SUPPORT: f64 = 0.02;
 
 /// Every concatenation and one-to-one pair of text columns in `loaded`.
 pub fn text_relations(loaded: &Loaded) -> Vec<TextRelation> {
@@ -77,6 +81,193 @@ pub fn text_relations(loaded: &Loaded) -> Vec<TextRelation> {
         &loaded.categories,
         &known,
     ));
+    let known = out.clone();
+    out.extend(parts(rows.len(), &text, n, &cell, header, &known));
+    out
+}
+
+/// Separators a code is split on.
+const PART_SEPARATORS: [char; 6] = ['.', '-', '_', '/', '|', ' '];
+/// Share of the values that must have the same length (for characters)
+/// or the same number of segments (for segments) to be split that way.
+const REGULAR_SHARE: f64 = 0.9;
+/// A part relation may break on this share of rows (a code naming two
+/// lines with one digit), but no more.
+const PART_SHARE: f64 = 0.85;
+/// Characters of a code looked at one by one.
+const MAX_CHARACTERS: usize = 12;
+/// Segments of a code looked at.
+const MAX_SEGMENTS: usize = 10;
+
+/// A piece of a code: a character at a position, the first characters,
+/// or a segment between separators.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Character(usize),
+    Segment(char, usize),
+}
+
+impl Part {
+    fn of(self, code: &str) -> Option<&str> {
+        match self {
+            Part::Character(i) => {
+                let (start, ch) = code.char_indices().nth(i)?;
+                Some(&code[start..start + ch.len_utf8()])
+            }
+            Part::Segment(sep, i) => code.split(sep).nth(i),
+        }
+    }
+
+    fn text(self, column: &str) -> String {
+        match self {
+            Part::Character(i) => format!("character {} of {column}", i + 1),
+            Part::Segment(sep, i) => {
+                let sep = if sep == ' ' {
+                    "space".to_string()
+                } else {
+                    format!("\"{sep}\"")
+                };
+                format!("segment {} of {column} (split by {sep})", i + 1)
+            }
+        }
+    }
+}
+
+/// The number written in `s`: all of it, or its only run of digits
+/// (`L1` → 1, `01` → 1); `None` when it has none or several.
+fn number_in(s: &str) -> Option<u64> {
+    let mut runs = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|r| !r.is_empty());
+    let first = runs.next()?;
+    if runs.next().is_some() || first.len() > 18 {
+        return None;
+    }
+    first.parse().ok()
+}
+
+/// Columns equal to a part of a code: `line = segment 1 of tunnel_code`,
+/// `region = character 3 of id`, compared as text or, when both hold one
+/// number, as numbers (`01` and `L1`).
+fn parts<'a>(
+    n_rows: usize,
+    text: &[usize],
+    n_cols: usize,
+    cell: &impl Fn(usize, usize) -> &'a str,
+    header: &[String],
+    known: &[TextRelation],
+) -> Vec<TextRelation> {
+    let sample = spread(n_rows, SAMPLE * 10);
+    let related = |a: usize, b: usize| {
+        known.iter().any(|r| {
+            r.column == header[a] && r.inputs.contains(&header[b])
+                || r.column == header[b] && r.inputs.contains(&header[a])
+        })
+    };
+    let mut out = Vec::new();
+    for &a in text {
+        let values: Vec<&str> = sample
+            .iter()
+            .map(|&r| cell(r, a))
+            .filter(|v| !is_missing(v))
+            .collect();
+        if values.len() < MIN_ROWS {
+            continue;
+        }
+        // Segments first: between parts that agree as often, a segment is
+        // what the code was built from.
+        let mut candidates: Vec<Part> = Vec::new();
+        for sep in PART_SEPARATORS {
+            let mut segments: HashMap<usize, usize> = HashMap::new();
+            for v in &values {
+                *segments.entry(v.split(sep).count()).or_default() += 1;
+            }
+            let (&k, &count) = segments.iter().max_by_key(|(_, &c)| c).expect("values");
+            if k >= 2 && count as f64 >= REGULAR_SHARE * values.len() as f64 {
+                candidates.extend((0..k.min(MAX_SEGMENTS)).map(|i| Part::Segment(sep, i)));
+            }
+        }
+        // Characters of codes of one length.
+        let mut lengths: HashMap<usize, usize> = HashMap::new();
+        for v in &values {
+            *lengths.entry(v.chars().count()).or_default() += 1;
+        }
+        let (&len, &count) = lengths.iter().max_by_key(|(_, &c)| c).expect("values");
+        if count as f64 >= REGULAR_SHARE * values.len() as f64 && len >= 2 {
+            candidates.extend((0..len.min(MAX_CHARACTERS)).map(Part::Character));
+        } else {
+            // The first character of codes of any length (`136 NAME`).
+            candidates.push(Part::Character(0));
+        }
+        for b in 0..n_cols {
+            if b == a || related(a, b) {
+                continue;
+            }
+            // The best part for this column, if one holds.
+            let mut best: Option<(Part, bool, usize, usize)> = None;
+            for &part in &candidates {
+                for numeric in [false, true] {
+                    let same = |r: usize| -> Option<bool> {
+                        let (x, y) = (cell(r, a), cell(r, b));
+                        if is_missing(x) || is_missing(y) {
+                            return None;
+                        }
+                        let p = part.of(x)?;
+                        Some(if numeric {
+                            matches!((number_in(p), number_in(y)), (Some(i), Some(j)) if i == j)
+                        } else {
+                            p == y
+                        })
+                    };
+                    let tally = |rows: &mut dyn Iterator<Item = usize>| {
+                        let (mut m, mut c) = (0, 0);
+                        let mut seen: Vec<&str> = Vec::new();
+                        for r in rows {
+                            if let Some(ok) = same(r) {
+                                c += 1;
+                                m += usize::from(ok);
+                                let y = cell(r, b);
+                                if seen.len() < 2 && !seen.contains(&y) {
+                                    seen.push(y);
+                                }
+                            }
+                        }
+                        (m, c, seen.len())
+                    };
+                    let (m, c, kinds) = tally(&mut sample.iter().copied());
+                    // The other column must take several values: a part
+                    // equal to a constant says nothing.
+                    if c < MIN_ROWS || kinds < 2 || (m as f64) < PART_SHARE * c as f64 {
+                        continue;
+                    }
+                    let (m, c, _) = tally(&mut (0..n_rows));
+                    if (m as f64) < PART_SHARE * c as f64
+                        || c < MIN_ROWS
+                        || (c as f64) < SET_SUPPORT * n_rows as f64
+                    {
+                        continue;
+                    }
+                    if best.is_none_or(|(_, _, bm, _)| m > bm) {
+                        best = Some((part, numeric, m, c));
+                    }
+                }
+            }
+            if let Some((part, numeric, matched, checked)) = best {
+                out.push(TextRelation {
+                    column: header[b].clone(),
+                    formula: format!(
+                        "{}{}",
+                        part.text(&header[a]),
+                        if numeric { ", as numbers" } else { "" }
+                    ),
+                    inputs: vec![header[a].clone()],
+                    matched,
+                    checked,
+                });
+            }
+        }
+    }
+    out.sort_by(|x, y| (&x.column, &x.formula).cmp(&(&y.column, &y.formula)));
     out
 }
 
@@ -252,7 +443,10 @@ fn set_by<'a>(
                 continue;
             }
             let (matched, checked, keys, targets) = usual(0..n_rows, a, b, cell);
-            if checked < MIN_ROWS || (matched as f64) < SET_SHARE * checked as f64 {
+            if checked < MIN_ROWS
+                || (checked as f64) < SET_SUPPORT * n_rows as f64
+                || (matched as f64) < SET_SHARE * checked as f64
+            {
                 continue;
             }
             // Every pair that holds counts when leaving out the ones that
@@ -414,6 +608,62 @@ mod tests {
             "{formulas:?}"
         );
         assert_eq!(rel.len(), 2, "{formulas:?}");
+    }
+
+    #[test]
+    fn finds_columns_written_inside_codes() {
+        let rows: Vec<Vec<String>> = (0..400)
+            .map(|i| {
+                let line = format!("L{}", 1 + i % 4);
+                let code = format!("0{}.{:02}.TU.{}", 1 + i % 4, i % 37, 500 + i);
+                let lock = format!("{}{:02} NAME {}", 1 + i % 4, i % 13, i % 7);
+                vec![line, code, lock]
+            })
+            .collect();
+        let refs: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        let slices: Vec<&[&str]> = refs.iter().map(Vec::as_slice).collect();
+        let mut l = loaded(&["line", "code", "lock"], &slices);
+        l.categories = vec!["line".into(), "code".into(), "lock".into()];
+        let found: Vec<String> = text_relations(&l)
+            .iter()
+            .filter(|r| r.column == "line")
+            .map(|r| format!("{} = {}", r.column, r.formula))
+            .collect();
+        assert!(
+            found.contains(&"line = segment 1 of code (split by \".\"), as numbers".to_string()),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&"line = character 1 of lock, as numbers".to_string()),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_column_filled_on_a_few_rows_sets_nothing() {
+        // 3000 rows in zones of 20; `bridge` is filled on 40 of them (two
+        // short bridges in each of the first ten zones).
+        let rows: Vec<Vec<String>> = (0..3000)
+            .map(|i| {
+                let zone = format!("Z{}", i / 20);
+                let bridge = match (i < 200, i % 20) {
+                    (true, 0 | 1) => format!("B{}a", i / 20),
+                    (true, 10 | 11) => format!("B{}b", i / 20),
+                    _ => String::new(),
+                };
+                vec![zone, bridge]
+            })
+            .collect();
+        let refs: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        let slices: Vec<&[&str]> = refs.iter().map(Vec::as_slice).collect();
+        let found = text_relations(&loaded(&["zone", "bridge"], &slices));
+        assert!(found.iter().all(|r| r.inputs != ["bridge"]), "{found:?}");
     }
 
     #[test]

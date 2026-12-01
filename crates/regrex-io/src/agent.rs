@@ -46,6 +46,10 @@ pub struct AgentReport {
     /// Relations between text columns, as in the scan report.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub text_relations: Vec<TextRelationJson>,
+    /// Values written where a measurement is missing (`0`, `-999`): wrong
+    /// rows whatever the column holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub placeholders: Vec<crate::report::PlaceholderJson>,
     /// When a second file was given, how its rows were matched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined: Option<crate::JoinedJson>,
@@ -176,6 +180,15 @@ pub struct AgentWrongRow {
     /// The mistake that reproduces it exactly, if one does, such as `used
     /// 0.1 instead of 0.21`.
     pub likely: Option<String>,
+    /// For a formula per value of a regime column, the value of this row
+    /// (`Circular`), whose piece it breaks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub piece: Option<String>,
+    /// For ordered data, where the row is: its group and its value of the
+    /// order column (`line = L2, chainage = 1520`). Row numbers follow the
+    /// file, which need not be sorted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// A formula found but not reported, see [`NearMissJson`].
@@ -230,6 +243,7 @@ impl AgentReport {
         let copies = find_copies(table, &config);
         let requested = |name: &str| columns.is_empty() || columns.iter().any(|c| c == name);
         let out_columns = agent_columns(loaded, &copies, columns);
+        let context = RowContext::new(table);
         let found = crate::report::relations(table, derived)
             .into_iter()
             .map(|(i, forms)| AgentFormula {
@@ -237,7 +251,7 @@ impl AgentReport {
                     .into_iter()
                     .map(|e| format!("{} = {}", e.column, e.formula))
                     .collect(),
-                ..formula(table, &derived[i], derived)
+                ..formula(table, &derived[i], derived, &context)
             })
             .collect();
         let mut misses: Vec<AgentNearMiss> = near_misses
@@ -276,6 +290,7 @@ impl AgentReport {
             columns: out_columns,
             structure: StructureJson::new(table),
             text_relations: TextRelationJson::all(loaded),
+            placeholders: crate::report::PlaceholderJson::all(table),
             joined: None,
             quick: None,
             tolerance: None,
@@ -435,8 +450,162 @@ fn distinct_numbers(finite: &[f64]) -> usize {
     seen.len()
 }
 
+/// Where each row sits in the table's order, to say where a wrong row is
+/// and what the rows around it hold.
+struct RowContext {
+    profile: regrex_core::Profile,
+    /// Rows sorted by group and order, and each row's place in that list.
+    sorted: Vec<usize>,
+    place: Vec<Option<usize>>,
+    group: Vec<usize>,
+}
+
+/// Rows on each side looked at for the value a stretch holds.
+const NEIGHBOURS: usize = 10;
+
+impl RowContext {
+    fn new(table: &Table) -> Self {
+        let profile = regrex_core::profile(table);
+        let sorted = profile.sorted_rows(table).unwrap_or_default();
+        let mut place = vec![None; table.n_rows()];
+        for (k, &r) in sorted.iter().enumerate() {
+            place[r] = Some(k);
+        }
+        let group = profile.group_of_rows(table);
+        RowContext {
+            profile,
+            sorted,
+            place,
+            group,
+        }
+    }
+
+    /// `line = L2, chainage = 1520` for row `r` (0-based).
+    fn at(&self, table: &Table, r: usize) -> Option<String> {
+        let order = self.profile.order?;
+        let mut parts: Vec<String> = self
+            .profile
+            .groups
+            .iter()
+            .map(|&g| format!("{} = {}", table.names[g], cell(table, g, r)))
+            .collect();
+        parts.push(format!(
+            "{} = {}",
+            table.names[order],
+            cell(table, order, r)
+        ));
+        Some(parts.join(", "))
+    }
+
+    /// The most common value of column `y` on the rows next to `r` in the
+    /// order, in the same group and with the same value of column `same`:
+    /// what a stretch holds where row `r` breaks it.
+    /// Rows in a row around `r` (same group, same value of `same` and of
+    /// `y`), `r` included.
+    fn stretch_len(&self, table: &Table, y: usize, same: usize, r: usize) -> usize {
+        let Some(k) = self.place[r] else {
+            return 1;
+        };
+        let alike = |o: usize| {
+            self.group[o] == self.group[r]
+                && table.columns[same][o] == table.columns[same][r]
+                && table.columns[y][o] == table.columns[y][r]
+        };
+        let before = self.sorted[..k]
+            .iter()
+            .rev()
+            .take_while(|&&o| alike(o))
+            .count();
+        let after = self.sorted[k + 1..]
+            .iter()
+            .take_while(|&&o| alike(o))
+            .count();
+        before + after + 1
+    }
+
+    fn stretch_value(&self, table: &Table, y: usize, same: usize, r: usize) -> Option<f64> {
+        let k = self.place[r]?;
+        let lo = k.saturating_sub(NEIGHBOURS);
+        let hi = (k + NEIGHBOURS + 1).min(self.sorted.len());
+        let key = table.columns[same][r];
+        let mut values: Vec<f64> = self.sorted[lo..hi]
+            .iter()
+            .copied()
+            .filter(|&o| o != r && self.group[o] == self.group[r])
+            .filter(|&o| table.columns[same][o] == key)
+            .map(|o| table.columns[y][o])
+            .filter(|v| v.is_finite())
+            .collect();
+        values.sort_by(f64::total_cmp);
+        let mut best: Option<(f64, usize)> = None;
+        for chunk in values.chunk_by(|a, b| a == b) {
+            if best.is_none_or(|(_, n)| chunk.len() > n) {
+                best = Some((chunk[0], chunk.len()));
+            }
+        }
+        best.map(|(v, _)| v)
+    }
+}
+
+/// A cell written out: the label of a text category, or the number.
+fn cell(table: &Table, c: usize, r: usize) -> String {
+    let v = table.columns[c][r];
+    table
+        .label(c, v)
+        .map(str::to_string)
+        .unwrap_or_else(|| regrex_core::expr::format_number(v))
+}
+
+/// The piece of the regime formula of `d` that row `r` belongs to, and
+/// what that piece gives for the row when it can be told.
+fn piece_of(
+    table: &Table,
+    d: &DerivedColumn,
+    r: usize,
+    context: &RowContext,
+) -> (Option<String>, Option<f64>, Option<String>) {
+    let Some(g) = &d.regime else {
+        return (None, None, None);
+    };
+    let value = table.columns[g.column][r];
+    let Some(p) = g.pieces.iter().find(|p| p.value == value) else {
+        return (Some(cell(table, g.column, r)), None, None);
+    };
+    let mut likely = None;
+    let expected = if p.steps {
+        None
+    } else if p.per_run {
+        // A value held along each stretch: the one around the row. When
+        // the row holds it too, the stretch itself is the trouble: too
+        // short to be one.
+        let around = matches!(p.formula, regrex_core::Expr::Param(_))
+            .then(|| context.stretch_value(table, d.target, g.column, r))
+            .flatten();
+        if around == Some(table.columns[d.target][r]) || around.is_none() {
+            let n = context.stretch_len(table, d.target, g.column, r);
+            likely = Some(format!(
+                "a stretch of only {n} row{} of {}",
+                if n == 1 { "" } else { "s" },
+                p.label
+            ));
+            None
+        } else {
+            around
+        }
+    } else {
+        let row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
+        Some(p.formula.eval_row(&row, &[])).filter(|v| v.is_finite())
+    };
+    (Some(p.label.clone()), expected, likely)
+}
+
 /// [`AgentFormula`] for `d`, found in the same scan as `all`.
-fn formula(table: &Table, d: &DerivedColumn, all: &[DerivedColumn]) -> AgentFormula {
+fn formula(
+    table: &Table,
+    d: &DerivedColumn,
+    all: &[DerivedColumn],
+    context: &RowContext,
+) -> AgentFormula {
     let json = DerivedJson::with_context(table, d, all);
     let y = &table.columns[d.target];
     let missed: std::collections::HashSet<usize> = d.exceptions.iter().copied().collect();
@@ -480,13 +649,25 @@ fn formula(table: &Table, d: &DerivedColumn, all: &[DerivedColumn]) -> AgentForm
         .take(MAX_ROWS)
         .map(|&r| {
             let detail = json.exceptions.iter().find(|x| x.row == r);
+            // Rows are numbered from 1.
+            let i = r - 1;
+            let (piece, piece_expected, piece_likely) = piece_of(table, d, i, context);
             AgentWrongRow {
                 row: r,
-                actual: detail.and_then(|x| finite(x.actual)),
-                expected: detail.and_then(|x| finite(x.expected)),
+                actual: detail
+                    .and_then(|x| finite(x.actual))
+                    .or_else(|| finite(y[i])),
+                expected: detail.and_then(|x| finite(x.expected)).or(piece_expected),
                 likely: detail
                     .and_then(|x| x.diagnosis.as_ref())
-                    .map(|m| m.description.clone()),
+                    .map(|m| m.description.clone())
+                    .or(piece_likely),
+                piece,
+                at: if d.regime.is_some() || d.steps {
+                    context.at(table, i)
+                } else {
+                    None
+                },
             }
         })
         .collect();

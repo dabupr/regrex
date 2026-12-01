@@ -217,6 +217,10 @@ pub struct DerivedColumn {
     /// `formula_text` then ends with it, and only rows that break it are
     /// exceptions.
     pub rounding: Option<crate::rounding::Rounding>,
+    /// Inputs of the formula whose values barely vary (a latitude, a year):
+    /// they may stand in for a constant, soaking up an error instead of
+    /// meaning anything. The confidence says so.
+    pub near_constant: Vec<String>,
 }
 
 impl DerivedColumn {
@@ -740,7 +744,44 @@ fn explain_column_inner(
         inputs: candidates_cols.clone(),
         rows: rows.len(),
     });
-    let (mut formula, mut matched) = best_formula(table, &candidates_cols, target, &rows, config)?;
+    let tolerance = row_tolerance(table, target, config);
+    // A linear map of two inputs (`0.9999997 * x - 5e-06 * y - 25`, a
+    // change of coordinates) has more constants than the enumeration
+    // fits; without it, a look-alike using a column that barely varies
+    // can stay within tolerance and pass for the rule.
+    let linear = crate::linear::linear_map(table, &candidates_cols, target, &rows, &tolerance)
+        .filter(|(map, map_rows)| {
+            // Like any fit that only stays within rounding, it means nothing
+            // on a column of a few values or on a row number.
+            let zero = |_: usize| 0.0;
+            let present: Vec<usize> = (0..y_all.len()).filter(|&r| y_all[r].is_finite()).collect();
+            matching_rows(map, table, map_rows, y_all, &zero).len() == map_rows.len()
+                || !few_values_for(map, y_all, map_rows) && !evenly_spaced(y_all, &present)
+        });
+    let searched = best_formula(table, &candidates_cols, target, &rows, config);
+    let mut from_map = searched.is_none();
+    let (mut formula, mut matched) = match searched {
+        Some(best) => best,
+        None => linear.clone()?,
+    };
+    if let Some((map, map_rows)) = linear {
+        let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y_all);
+        // The map wins when it holds on more rows, or on as many with a
+        // much smaller error than a formula that only stays within
+        // tolerance.
+        let better = map_rows.len() > matched.len()
+            || map_rows.len() == matched.len() && {
+                let zero = |_: usize| 0.0;
+                let exact =
+                    matching_rows(&formula, table, &matched, y_all, &zero).len() == matched.len();
+                !exact && 4.0 * error(&map) < error(&formula)
+            };
+        if better && (map_rows.len() as f64) >= config.min_match * rows.len() as f64 {
+            formula = map;
+            matched = map_rows;
+            from_map = true;
+        }
+    }
     // Too large for the enumeration, a sum of a few small terms may still
     // give the column (`G * m1 * m2 * (1/r2 - 1/r1)`).
     if (matched.len() as f64) < config.min_match * rows.len() as f64 {
@@ -821,6 +862,17 @@ fn explain_column_inner(
         &row_tolerance(table, target, config),
     );
     let mut found = derived(table, target, formula, &rows, &matched);
+    // A map fitted on two inputs beat every look-alike; its small terms
+    // (a tiny rotation) are the rule, not a stand-in.
+    let stand_ins = if from_map {
+        Vec::new()
+    } else {
+        crate::linear::near_constant_inputs(table, &found.formula, target, &matched)
+    };
+    found.near_constant = stand_ins
+        .into_iter()
+        .map(|c| table.names[c].clone())
+        .collect();
     // Rows that break the formula may follow another one: a second tax rate,
     // another product. Look for it when there are enough of them.
     if found.exceptions.len() >= MIN_OTHER_ROWS && config.max_formulas >= 2 {
@@ -1721,6 +1773,7 @@ fn derived(
         steps: false,
         within: None,
         rounding: None,
+        near_constant: Vec::new(),
     }
 }
 
