@@ -102,7 +102,16 @@ enum Command {
     },
     /// Run a Model Context Protocol server on stdin/stdout, so AI assistants
     /// can scan datasets and fit formulas.
-    Mcp,
+    Mcp {
+        /// A folder the server may read files from (repeat for several).
+        /// Default: the folder the server is started in. `--allow /` allows
+        /// every file.
+        #[arg(long, value_name = "DIR")]
+        allow: Vec<PathBuf>,
+        /// Largest file the server opens, such as 500MB or 2GB.
+        #[arg(long, value_name = "SIZE", default_value = "2GB", value_parser = mcp::parse_size)]
+        max_file_size: u64,
+    },
 }
 
 #[derive(Args)]
@@ -442,8 +451,13 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
-        Command::Mcp => {
-            mcp::serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string())
+        Command::Mcp {
+            allow,
+            max_file_size,
+        } => {
+            let access = mcp::Access::new(&allow, max_file_size)?;
+            mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), &access)
+                .map_err(|e| e.to_string())
         }
     }
 }

@@ -2,7 +2,7 @@
 
 `regrex mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. Assistants that support MCP, such as Claude Desktop, Claude Code, Cursor or VS Code, can then scan your files and fit formulas themselves, instead of guessing.
 
-The server only reads the files it is asked about, keeps no state and never uses the network.
+The server only reads the files it is asked about, inside the folders you allow, keeps no state and never uses the network. See [What the server can read](#what-the-server-can-read).
 
 ## Setup
 
@@ -39,6 +39,24 @@ claude mcp add regrex -- regrex mcp
 ```
 
 Use the full path to `regrex` (for example `~/.cargo/bin/regrex`) if the client does not find it.
+
+By default the server reads files only in the folder it is started in, which depends on the client. Name the folders with your data with `--allow`:
+
+```sh
+claude mcp add regrex -- regrex mcp --allow ~/data --allow ~/exports
+```
+
+```json
+{ "command": "regrex", "args": ["mcp", "--allow", "/home/me/data"] }
+```
+
+## What the server can read
+
+- **Only files inside the allowed folders.** `--allow <folder>` can be repeated; without it, the folder the server is started in is allowed. `--allow /` allows every file. A path is resolved before it is compared, so `..` and symbolic links cannot lead out of an allowed folder, and a file outside is refused with the same message whether it exists or not. This applies to `path`, `with` and `report_path`.
+- **Only files up to `--max-file-size`** (default `2GB`; written as `500MB`, `2GB`, `64k` or a number of bytes). A larger file is refused with a message saying so, before it is opened.
+- **Nothing else.** The server is read-only: it writes no files, uses no network and runs no code. Formulas given to it (`check_formula`, `check_units`, `fit_formula` shapes) are parsed by Regrex's own parser of `+ - * / ^` and a few functions, and never run as code.
+
+Reports contain column names, text values and the relations found, which the assistant then sees. Allow only the folders you mean to share with it.
 
 ## Tools
 

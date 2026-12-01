@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Absolute values: a column never below zero that is the distance between two others, or from a value, is written with `abs`, as `gap = abs(2 * male_share - 1)` on FiveThirtyEight's unisex names. It is only tried when no other formula fits and when what is inside takes both signs ([#124](https://github.com/dabupr/regrex/issues/124)).
 - Shared columns of whole numbers with few values (a track numbered 1 and 2) narrow a match on the nearest point, as text columns do.
 
+### Security
+
+- `regrex mcp` only reads files inside the folders it is allowed to (`--allow <folder>`, repeatable; by default the folder it is started in, `--allow /` for any file) and no larger than `--max-file-size` (default 2GB). Paths are resolved first, so `..` and symbolic links cannot lead out, and a file outside is refused without saying whether it exists. This covers `path`, `with` and `report_path` ([#133](https://github.com/dabupr/regrex/issues/133)).
+
 ### Fixed
 
 - Far from zero, the relative tolerance is taken of a column's range instead of its value: on coordinates near 4 000 000 m it was 4 m, so made-up formulas such as `y + cos(pk)` passed for exact.
