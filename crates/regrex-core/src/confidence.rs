@@ -178,6 +178,16 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
             &mut reasons,
         );
     }
+    if !d.near_constant.is_empty() {
+        cap(
+            Confidence::Likely,
+            format!(
+                "uses {}, which barely varies: it may stand in for a constant",
+                d.near_constant.join(" and ")
+            ),
+            &mut reasons,
+        );
+    }
     if formulas > 1 {
         let why = if formulas == 2 {
             "a second formula for other rows".to_string()
@@ -216,6 +226,7 @@ mod tests {
             steps: false,
             within: None,
             rounding: None,
+            near_constant: Vec::new(),
         }
     }
 
