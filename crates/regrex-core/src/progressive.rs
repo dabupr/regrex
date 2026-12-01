@@ -13,7 +13,7 @@
 //! rule of three); [`QuickScan::sample_bound`] gives that bound.
 
 use crate::scan::{
-    check_formula, explain_column_in, find_copies, scan, DerivedColumn, ScanConfig, Table,
+    check_formula, explain_column_in, find_copies, scan_until, DerivedColumn, ScanConfig, Table,
 };
 
 /// Blocks of consecutive rows the sample is made of.
@@ -30,6 +30,9 @@ pub struct QuickScan {
     pub not_searched: Vec<usize>,
     /// Formulas found on the sample that did not hold on all rows.
     pub dropped: Vec<DerivedColumn>,
+    /// Columns whose search, on the sample or on all rows, was stopped or
+    /// never started ([`crate::SearchConfig::stop`]), in increasing order.
+    pub stopped: Vec<usize>,
 }
 
 impl QuickScan {
@@ -85,7 +88,7 @@ pub fn scan_quick(
 ) -> QuickScan {
     let rows = sample_rows(table.n_rows(), size);
     if rows.len() == table.n_rows() {
-        let derived = scan(table, config);
+        let (derived, stopped) = scan_until(table, config);
         for d in &derived {
             progress(d, true);
         }
@@ -94,10 +97,11 @@ pub fn scan_quick(
             sample_rows: rows.len(),
             not_searched: Vec::new(),
             dropped: Vec::new(),
+            stopped,
         };
     }
     let sample = sub_table(table, &rows);
-    let provisional = scan(&sample, config);
+    let (provisional, mut stopped) = scan_until(&sample, config);
     for d in &provisional {
         progress(d, false);
     }
@@ -116,32 +120,50 @@ pub fn scan_quick(
         }
     }
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
-    let confirm = |d: &DerivedColumn| confirm(table, d, config, &copies, &profile, &skip);
+    let stop = &config.search.stop;
+    // Each formula confirmed, and whether its search was stopped.
+    let confirm = |d: &DerivedColumn| {
+        if stop.is_stopped() {
+            return (None, true);
+        }
+        let c = confirm(table, d, config, &copies, &profile, &skip);
+        (c, stop.is_stopped())
+    };
     let todo: Vec<&DerivedColumn> = provisional.iter().filter(|d| !found[d.target]).collect();
     #[cfg(feature = "parallel")]
-    let confirmed: Vec<Option<DerivedColumn>> = {
+    let confirmed: Vec<(Option<DerivedColumn>, bool)> = {
         use rayon::prelude::*;
         todo.par_iter().map(|d| confirm(d)).collect()
     };
     #[cfg(not(feature = "parallel"))]
-    let confirmed: Vec<Option<DerivedColumn>> = todo.iter().map(|d| confirm(d)).collect();
+    let confirmed: Vec<(Option<DerivedColumn>, bool)> = todo.iter().map(|d| confirm(d)).collect();
     for (d, c) in todo.into_iter().zip(confirmed) {
         found[d.target] = true;
+        let (c, was_stopped) = c;
+        if was_stopped {
+            stopped.push(d.target);
+        }
         match c {
             Some(c) => {
                 progress(&c, true);
                 derived.push(c);
             }
-            None => dropped.push(d.clone()),
+            None if !was_stopped => dropped.push(d.clone()),
+            None => {}
         }
     }
     derived.sort_by_key(|d| d.target);
-    let not_searched = (0..table.columns.len()).filter(|&t| !found[t]).collect();
+    stopped.sort_unstable();
+    stopped.dedup();
+    let not_searched = (0..table.columns.len())
+        .filter(|&t| !found[t] && stopped.binary_search(&t).is_err())
+        .collect();
     QuickScan {
         derived,
         sample_rows: rows.len(),
         not_searched,
         dropped,
+        stopped,
     }
 }
 

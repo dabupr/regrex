@@ -319,23 +319,44 @@ impl DerivedColumn {
 /// Columns are scanned in parallel when the `parallel` feature is enabled;
 /// the result is ordered by column index.
 pub fn scan(table: &Table, config: &ScanConfig) -> Vec<DerivedColumn> {
+    scan_until(table, config).0
+}
+
+/// [`scan`], with the columns left out because the scan was stopped
+/// ([`ScanConfig::stop`]).
+pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColumn>, Vec<usize>) {
     // Copies of other columns are found first, cheaply: they need no search
     // and are left out as inputs, so they do not take the place of others.
     let copies = find_copies(table, config);
     let profile = crate::profile::profile(table);
-    let explain = |t: usize| explain_column_in(table, t, config, &copies, &profile);
+    let stop = &config.search.stop;
+    // Each column's formula, and whether its search was stopped.
+    let explain = |t: usize| {
+        if stop.is_stopped() {
+            return (None, true);
+        }
+        let found = explain_column_in(table, t, config, &copies, &profile);
+        (found, stop.is_stopped())
+    };
     #[cfg(feature = "parallel")]
-    {
+    let all: Vec<(Option<DerivedColumn>, bool)> = {
         use rayon::prelude::*;
         (0..table.columns.len())
             .into_par_iter()
-            .filter_map(explain)
+            .map(explain)
             .collect()
-    }
+    };
     #[cfg(not(feature = "parallel"))]
-    {
-        (0..table.columns.len()).filter_map(explain).collect()
+    let all: Vec<(Option<DerivedColumn>, bool)> = (0..table.columns.len()).map(explain).collect();
+    let mut found = Vec::new();
+    let mut stopped = Vec::new();
+    for (t, (d, s)) in all.into_iter().enumerate() {
+        found.extend(d);
+        if s {
+            stopped.push(t);
+        }
     }
+    (found, stopped)
 }
 
 /// Like [`explain_column`], with the copies found by [`find_copies`] on the
@@ -369,9 +390,18 @@ pub fn explain_column_in(
         return Some(copy.clone());
     }
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
+    let go_on = || !config.search.stop.is_stopped();
     explain_column_skipping(table, target, config, &skip)
-        .or_else(|| crate::steps::explain_by_steps(table, target, config, profile, &skip))
-        .or_else(|| crate::regime::explain_by_regime(table, target, config, profile, &skip))
+        .or_else(|| {
+            go_on()
+                .then(|| crate::steps::explain_by_steps(table, target, config, profile, &skip))
+                .flatten()
+        })
+        .or_else(|| {
+            go_on()
+                .then(|| crate::regime::explain_by_regime(table, target, config, profile, &skip))
+                .flatten()
+        })
 }
 
 /// Like [`explain_column_with_copies`], keeping the formulas it rejects
@@ -410,6 +440,11 @@ pub fn explain_column_detailed_in(
     on_event: &dyn Fn(ScanEvent),
 ) -> Explanation {
     if let Some(copy) = copies.get(target).and_then(Option::as_ref) {
+        on_event(ScanEvent::Done {
+            target,
+            found: true,
+            near_misses: 0,
+        });
         return Explanation {
             found: Some(copy.clone()),
             near_misses: Vec::new(),
@@ -417,7 +452,7 @@ pub fn explain_column_detailed_in(
     }
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
     let mut e = explain_column_events(table, target, config, &skip, on_event);
-    if e.found.is_none() {
+    if e.found.is_none() && !config.search.stop.is_stopped() {
         e.found = crate::steps::explain_by_steps(table, target, config, profile, &skip)
             .or_else(|| crate::regime::explain_by_regime(table, target, config, profile, &skip));
         if e.found.is_some() {
@@ -436,6 +471,10 @@ pub struct ScanResult {
     /// Formulas found but not reported, by column index and then most rows
     /// matched first.
     pub near_misses: Vec<NearMiss>,
+    /// Columns whose search was stopped or never started because the scan
+    /// was stopped ([`SearchConfig::stop`]), in increasing order. A formula
+    /// found for one of them holds, but may not be the simplest.
+    pub stopped: Vec<usize>,
 }
 
 /// Like [`scan`], also keeping the formulas it rejects ([`NearMiss`]) and
@@ -449,10 +488,17 @@ pub fn scan_detailed(
 ) -> ScanResult {
     let copies = find_copies(table, config);
     let profile = crate::profile::profile(table);
-    let explain =
-        |t: usize| explain_column_detailed_in(table, t, config, &copies, &profile, on_event);
+    let stop = &config.search.stop;
+    // Each column's search, and whether it was stopped.
+    let explain = |t: usize| {
+        if stop.is_stopped() {
+            return (Explanation::default(), true);
+        }
+        let e = explain_column_detailed_in(table, t, config, &copies, &profile, on_event);
+        (e, stop.is_stopped())
+    };
     #[cfg(feature = "parallel")]
-    let all: Vec<Explanation> = {
+    let all: Vec<(Explanation, bool)> = {
         use rayon::prelude::*;
         (0..table.columns.len())
             .into_par_iter()
@@ -460,11 +506,14 @@ pub fn scan_detailed(
             .collect()
     };
     #[cfg(not(feature = "parallel"))]
-    let all: Vec<Explanation> = (0..table.columns.len()).map(explain).collect();
+    let all: Vec<(Explanation, bool)> = (0..table.columns.len()).map(explain).collect();
     let mut out = ScanResult::default();
-    for e in all {
+    for (t, (e, stopped)) in all.into_iter().enumerate() {
         out.derived.extend(e.found);
         out.near_misses.extend(e.near_misses);
+        if stopped {
+            out.stopped.push(t);
+        }
     }
     out
 }
@@ -784,7 +833,9 @@ fn explain_column_inner(
     }
     // Too large for the enumeration, a sum of a few small terms may still
     // give the column (`G * m1 * m2 * (1/r2 - 1/r1)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+    // Once the scan is stopped, the costly fallbacks below are skipped.
+    let stopped = || config.search.stop.is_stopped();
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
         if let Some((sum, sum_rows)) =
             crate::sums::sparse_sum(table, &candidates_cols, target, &rows, config)
         {
@@ -798,7 +849,7 @@ fn explain_column_inner(
     }
     // A distance between two columns that cross each other (`gap =
     // abs(male_share - female_share)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 {
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
         if let Some((abs, abs_rows)) =
             abs_difference(table, &candidates_cols, target, &rows, config)
         {
@@ -1357,6 +1408,7 @@ fn best_formula(
     if config.small_samples > 0
         && best.as_ref().is_none_or(|(_, m)| m.len() < rows.len())
         && rows.len() >= 2 * SMALL_SUBSET
+        && !config.search.stop.is_stopped()
     {
         for subset in samples(&rows, SMALL_SUBSET, config.small_samples) {
             for formula in search_rows(table, candidates_cols, target, &subset, config) {
@@ -1373,6 +1425,7 @@ fn best_formula(
     if best
         .as_ref()
         .is_none_or(|(f, m)| m.len() < rows.len() || !exact(f, m))
+        && !config.search.stop.is_stopped()
     {
         let ops = &config.integer_ops;
         for formula in integer_formulas(table, candidates_cols, target, &rows, ops) {
@@ -2841,6 +2894,27 @@ mod tests {
                 rows: 210
             }
         );
+    }
+
+    #[test]
+    fn a_stopped_scan_searches_nothing_more() {
+        use crate::Stop;
+        let table = invoices();
+        let stop = Stop::new();
+        let mut config = ScanConfig::default();
+        config.search.stop = stop.clone();
+        assert!(!scan(&table, &config).is_empty());
+        stop.stop();
+        let r = scan_detailed(&table, &config, &|_| {});
+        assert!(r.derived.is_empty());
+        assert_eq!(r.stopped, vec![0, 1, 2, 3]);
+        let q = crate::scan_quick(&table, &config, 5, |_, _| {});
+        assert!(q.derived.is_empty());
+        assert_eq!(q.stopped, vec![0, 1, 2, 3]);
+        assert!(q.not_searched.is_empty());
+        let mut late = ScanConfig::default();
+        late.search.stop = Stop::new().with_time_limit(std::time::Duration::ZERO);
+        assert!(scan(&table, &late).is_empty());
     }
 
     #[test]

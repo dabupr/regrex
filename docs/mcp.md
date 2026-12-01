@@ -2,7 +2,7 @@
 
 `regrex mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout. Assistants that support MCP, such as Claude Desktop, Claude Code, Cursor or VS Code, can then scan your files and fit formulas themselves, instead of guessing.
 
-The server only reads the files it is asked about, keeps no state and never uses the network.
+The server only reads the files it is asked about, inside the folders you allow, keeps no state and never uses the network. See [What the server can read](#what-the-server-can-read).
 
 ## Setup
 
@@ -40,12 +40,30 @@ claude mcp add regrex -- regrex mcp
 
 Use the full path to `regrex` (for example `~/.cargo/bin/regrex`) if the client does not find it.
 
+By default the server reads files only in the folder it is started in, which depends on the client. Name the folders with your data with `--allow`:
+
+```sh
+claude mcp add regrex -- regrex mcp --allow ~/data --allow ~/exports
+```
+
+```json
+{ "command": "regrex", "args": ["mcp", "--allow", "/home/me/data"] }
+```
+
+## What the server can read
+
+- **Only files inside the allowed folders.** `--allow <folder>` can be repeated; without it, the folder the server is started in is allowed. `--allow /` allows every file. A path is resolved before it is compared, so `..` and symbolic links cannot lead out of an allowed folder, and a file outside is refused with the same message whether it exists or not. This applies to `path`, `with` and `report_path`.
+- **Only files up to `--max-file-size`** (default `2GB`; written as `500MB`, `2GB`, `64k` or a number of bytes). A larger file is refused with a message saying so, before it is opened.
+- **Nothing else.** The server is read-only: it writes no files, uses no network and runs no code. Formulas given to it (`check_formula`, `check_units`, `fit_formula` shapes) are parsed by Regrex's own parser of `+ - * / ^` and a few functions, and never run as code.
+
+Reports contain column names, text values and the relations found, which the assistant then sees. Allow only the folders you mean to share with it.
+
 ## Tools
 
 | Tool | What it does | Required arguments |
 | --- | --- | --- |
 | `describe_table` | Tells what a file holds without searching: every column with its values and range, how the table is laid out (groups, the order of the rows, the role of each column) and the relations between text columns. About as fast as reading the file. | `path` |
-| `scan_dataset` | Finds the columns of a file computed from other columns, with the rows that break each formula. `quick: true` searches a sample of rows first and confirms on all rows (several times faster on large files); `format: "agent"` returns the compact report for judging the results; `tolerance` (such as `0.05`) lets rows of measured data match within that share of their value; `max_formulas` (1 to 5, default 2) is how many formulas a column may follow for different kinds of rows (three VAT rates need 3). | `path` |
+| `scan_dataset` | Finds the columns of a file computed from other columns, with the rows that break each formula. `quick: true` searches a sample of rows first and confirms on all rows (several times faster on large files); `format: "agent"` returns the compact report for judging the results; `tolerance` (such as `0.05`) lets rows of measured data match within that share of their value; `max_formulas` (1 to 5, default 2) is how many formulas a column may follow for different kinds of rows (three VAT rates need 3); `time_limit_s` stops it after that many seconds with what it found (see [long scans](#long-scans-progress-cancelling-and-a-time-limit)). | `path` |
 | `fit_formula` | Finds candidate formulas for one column of a file. | `path`, `target` |
 | `fit_values` | Finds candidate formulas for values given directly. | `inputs`, `target` |
 | `check_formula` | Checks a formula you suspect against a column and lists the rows that do not follow it. | `path`, `target`, `formula` |
@@ -53,6 +71,16 @@ Use the full path to `regrex` (for example `~/.cargo/bin/regrex`) if the client 
 | `check_units` | Computes the units of a formula and checks them against an expected unit. | `formula`, `units` |
 
 The tools that read a file also take `sheet` (a sheet or a database table), `ignore` (columns to leave out) and `with`, a second file whose rows are matched with those of the first on the columns both have, such as a line, a track and a chainage, so relations between the two files are found.
+
+## Long scans: progress, cancelling and a time limit
+
+A scan of a large or wide file can take minutes. The server keeps reading requests while a tool runs, so:
+
+- **Progress.** When a `tools/call` request has `_meta.progressToken`, `scan_dataset` sends a `notifications/progress` each time a column is done (`progress` columns out of `total`, with a `message` such as `"vat: formula found"`). A quick scan sends one per formula confirmed, without a total.
+- **Cancelling.** `notifications/cancelled` with the request's id stops the scan within about a second, and it answers with what it found so far.
+- **Time limit.** `time_limit_s` on `scan_dataset` stops it after that many seconds, the same way.
+
+A stopped scan says so in `partial`: `reason` (`cancelled` or `time_limit`) and `not_searched`, the columns whose search was cut short or never started. A formula reported for one of them holds on its rows but may not be the simplest. Tool calls run one at a time; `ping` is answered while one runs.
 
 Every tool returns the JSON described in [json-output.md](json-output.md), both as text and as `structuredContent`. Invalid arguments, such as a missing file or an unknown column, come back as a tool result with `isError: true` so the assistant can correct its call.
 

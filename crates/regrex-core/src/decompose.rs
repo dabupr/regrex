@@ -135,7 +135,7 @@ impl Solver {
         keep: usize,
         floor: Option<f64>,
     ) -> Vec<Expr> {
-        if self.searches >= MAX_SEARCHES {
+        if self.searches >= MAX_SEARCHES || self.config.stop.is_stopped() {
             return Vec::new();
         }
         self.searches += 1;
@@ -310,6 +310,9 @@ impl Solver {
     /// Formulas built by the most promising symmetries and splits; the first
     /// exact one ends the search.
     fn split(&mut self, inputs: &[Vec<f64>], target: &[f64], depth: usize) -> (Vec<Expr>, bool) {
+        if self.config.stop.is_stopped() {
+            return (Vec::new(), false);
+        }
         let Some(model) = Surrogate::fit(inputs, target) else {
             return (Vec::new(), false);
         };
@@ -321,7 +324,7 @@ impl Solver {
         steps.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut out = Vec::new();
         for (_, step) in steps.into_iter().take(TRIES_PER_LEVEL) {
-            if self.searches >= MAX_SEARCHES {
+            if self.searches >= MAX_SEARCHES || self.config.stop.is_stopped() {
                 break;
             }
             let built = match &step {

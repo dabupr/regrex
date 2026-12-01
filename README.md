@@ -94,7 +94,7 @@ CSV (comma, semicolon or tab; decimal point or comma), Excel and OpenDocument (`
 | `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations. Takes about as long as reading the file. |
 | `regrex fit FILE --target y` | Lists candidate formulas for one column, ranked by error and complexity. |
 | `regrex check NEW_FILE --report SAVED.json` | Checks the formulas of a saved scan on new data, without searching again. |
-| `regrex mcp` | Runs the MCP server for AI assistants. |
+| `regrex mcp` | Runs the MCP server for AI assistants. It reads files only in the folders given with `--allow` (default: the current folder) and up to `--max-file-size` (default 2GB). |
 
 Options of `regrex scan`:
 
@@ -143,7 +143,7 @@ print(best["formula"])                                # 0.5 * m * v^2
 claude mcp add regrex -- regrex mcp
 ```
 
-See [docs/mcp.md](docs/mcp.md) for other clients and [docs/json-output.md](docs/json-output.md) for the output format. [llms.txt](llms.txt) sums up Regrex for language models.
+The server reads files only in the folder it is started in, or in those given with `--allow <folder>` (see [what the server can read](docs/mcp.md#what-the-server-can-read)). See [docs/mcp.md](docs/mcp.md) for other clients and [docs/json-output.md](docs/json-output.md) for the output format. [llms.txt](llms.txt) sums up Regrex for language models.
 
 ## Rust library
 

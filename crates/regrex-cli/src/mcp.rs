@@ -3,16 +3,19 @@
 //!
 //! The server speaks JSON-RPC 2.0 over stdio: one message per line on stdin,
 //! one response per line on stdout. It has no state between calls and only
-//! reads the files it is asked about.
+//! reads the files it is asked about, inside the folders it was allowed to
+//! read ([`Access`]).
 
 use crate::{column_index, fit_column, scan_columns};
 use regrex_core::parse::{parse_expr, parse_template};
 use regrex_core::units::{dimension_of, parse_unit, Dim, Dimension};
-use regrex_core::{fit_shape, search, ScanConfig, SearchConfig};
+use regrex_core::{fit_shape, search, ScanConfig, ScanEvent, SearchConfig, Stop};
 use regrex_io::report::{DerivedJson, FitReport, ScanReport};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{mpsc, Mutex};
 
 /// Protocol versions this server understands, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -25,23 +28,263 @@ check_formula to test a formula you suspect, check_report to check the formulas 
 formula is dimensionally consistent. Formulas use + - * / ^, sqrt, exp, log, \
 sin, cos, and the constants pi and e.";
 
-/// Reads requests from `input` until it closes and writes responses to `output`.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+/// Which files the server may open: those inside the allowed folders, up to
+/// a size limit. Paths are resolved (`..` and symbolic links) before they are
+/// compared, so neither leads out of an allowed folder.
+pub struct Access {
+    /// Each allowed folder, as given (made absolute) and resolved.
+    allowed: Vec<(PathBuf, PathBuf)>,
+    max_file_size: u64,
+}
+
+impl Access {
+    /// The folders in `allow` (the current folder when empty) and the largest
+    /// file size in bytes.
+    pub fn new(allow: &[PathBuf], max_file_size: u64) -> Result<Self, String> {
+        let current =
+            std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
+        let dirs = if allow.is_empty() {
+            vec![current.clone()]
+        } else {
+            allow.to_vec()
+        };
+        let allowed = dirs
+            .iter()
+            .map(|dir| {
+                let resolved = dir
+                    .canonicalize()
+                    .map_err(|e| format!("cannot allow {}: {e}", dir.display()))?;
+                if !resolved.is_dir() {
+                    return Err(format!("cannot allow {}: not a folder", dir.display()));
+                }
+                Ok((normalize(&current.join(dir)), resolved))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Access {
+            allowed,
+            max_file_size,
+        })
+    }
+
+    /// The resolved path of `path`, when the server may open it.
+    fn check(&self, path: &Path) -> Result<PathBuf, String> {
+        let outside = || {
+            let dirs: Vec<String> = self
+                .allowed
+                .iter()
+                .map(|(given, _)| given.display().to_string())
+                .collect();
+            format!(
+                "{} is outside the folders this server may read ({}); the user can add one by starting it with --allow <folder>",
+                path.display(),
+                dirs.join(", ")
+            )
+        };
+        // Compare the path as written first, so files outside are refused
+        // without telling whether they exist.
+        let absolute = normalize(
+            &std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(path),
+        );
+        if !self
+            .allowed
+            .iter()
+            .any(|(given, resolved)| absolute.starts_with(given) || absolute.starts_with(resolved))
+        {
+            return Err(outside());
         }
-        if let Some(response) = handle_line(&line) {
-            writeln!(output, "{response}")?;
-            output.flush()?;
+        let resolved = path
+            .canonicalize()
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        if !self
+            .allowed
+            .iter()
+            .any(|(_, dir)| resolved.starts_with(dir))
+        {
+            // A symbolic link that leads out of the allowed folders.
+            return Err(outside());
+        }
+        let size = std::fs::metadata(&resolved)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?
+            .len();
+        if size > self.max_file_size {
+            return Err(format!(
+                "{} is {}, larger than the {} this server opens; the user can raise the limit by starting it with --max-file-size",
+                path.display(),
+                show_size(size),
+                show_size(self.max_file_size)
+            ));
+        }
+        Ok(resolved)
+    }
+}
+
+/// Removes `.` and `..` from an absolute path without touching the disk.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
         }
     }
-    Ok(())
+    out
+}
+
+/// Parses a size such as `2GB`, `500 MB`, `64k` or `1000000` (bytes).
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let digits = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let number: f64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a size, such as 500MB or 2GB"))?;
+    let factor: f64 = match unit.trim().to_ascii_lowercase().trim_end_matches('b') {
+        "" => 1.0,
+        "k" => 1e3,
+        "m" => 1e6,
+        "g" => 1e9,
+        "t" => 1e12,
+        _ => return Err(format!("{text:?} is not a size, such as 500MB or 2GB")),
+    };
+    Ok((number * factor) as u64)
+}
+
+fn show_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.1} MB", b / 1e6)
+    } else if b >= 1e3 {
+        format!("{:.1} kB", b / 1e3)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// Reads requests from `input` until it closes and writes responses to `output`.
+///
+/// Tool calls run one at a time on a second thread, so that requests read
+/// meanwhile are still answered: `notifications/cancelled` stops the scan it
+/// names, and `ping` gets its answer at once.
+pub fn serve(input: impl BufRead, output: impl Write + Send, access: &Access) -> io::Result<()> {
+    let output = Mutex::new(output);
+    let send = |message: &Value| -> io::Result<()> {
+        let mut out = output.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(out, "{message}")?;
+        out.flush()
+    };
+    // The stop switch of each tool call not answered yet, by request id.
+    let running: Mutex<HashMap<String, Stop>> = Mutex::new(HashMap::new());
+    let (calls, queue) = mpsc::channel::<(Value, Value, Stop)>();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| -> io::Result<()> {
+            for (id, params, stop) in queue {
+                let token = params.pointer("/_meta/progressToken").cloned();
+                let notify = |progress: usize, total: Option<usize>, message: &str| {
+                    if let Some(token) = &token {
+                        // A client that went away is noticed when the
+                        // response is written.
+                        let _ = send(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/progress",
+                            "params": {
+                                "progressToken": token,
+                                "progress": progress,
+                                "total": total,
+                                "message": message,
+                            },
+                        }));
+                    }
+                };
+                let call = Call::new(stop, &notify);
+                let response = tool_response(id.clone(), &params, access, &call);
+                lock(&running).remove(&id.to_string());
+                send(&response)?;
+            }
+            Ok(())
+        });
+        let read = (|| -> io::Result<()> {
+            for line in input.lines() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let message: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                let method = message.get("method").and_then(Value::as_str);
+                let params = message.get("params").cloned().unwrap_or(json!({}));
+                match (method, message.get("id")) {
+                    (Some("notifications/cancelled"), None) => {
+                        if let Some(id) = params.get("requestId") {
+                            if let Some(stop) = lock(&running).get(&id.to_string()) {
+                                stop.stop();
+                            }
+                        }
+                    }
+                    (Some("tools/call"), Some(id)) => {
+                        let stop = Stop::new();
+                        lock(&running).insert(id.to_string(), stop.clone());
+                        if calls.send((id.clone(), params, stop)).is_err() {
+                            // The worker stopped on a write error.
+                            break;
+                        }
+                    }
+                    _ => {
+                        if let Some(response) = handle_line(&line, access) {
+                            send(&response)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        drop(calls);
+        let worked = worker
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("a tool call panicked")));
+        read.and(worked)
+    })
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a tool call can use while it runs: a switch that stops it (on
+/// cancellation or after its time limit) and a way to report progress.
+struct Call<'a> {
+    stop: Stop,
+    notify: &'a (dyn Fn(usize, Option<usize>, &str) + Sync),
+    done: Mutex<usize>,
+}
+
+impl<'a> Call<'a> {
+    fn new(stop: Stop, notify: &'a (dyn Fn(usize, Option<usize>, &str) + Sync)) -> Self {
+        Call {
+            stop,
+            notify,
+            done: Mutex::new(0),
+        }
+    }
+
+    /// One more step done, out of `total` when known.
+    fn step(&self, total: Option<usize>, message: &str) {
+        // Counted and sent under one lock, so progress only goes up.
+        let mut done = lock(&self.done);
+        *done += 1;
+        (self.notify)(*done, total, message);
+    }
 }
 
 /// Handles one JSON-RPC message; notifications get no response.
-fn handle_line(line: &str) -> Option<Value> {
+fn handle_line(line: &str, access: &Access) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => return Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
@@ -81,32 +324,34 @@ fn handle_line(line: &str) -> Option<Value> {
         }
         "ping" => success(id, json!({})),
         "tools/list" => success(id, json!({ "tools": tools() })),
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(name, &args) {
-                Ok(result) => success(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": result.to_string() }],
-                        "structuredContent": result,
-                    }),
-                ),
-                Err(ToolError::Unknown) => error(id, -32602, &format!("unknown tool: {name}")),
-                // Tool failures are reported to the model, which can fix its call.
-                Err(ToolError::Failed(message)) => success(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": message }],
-                        "isError": true,
-                    }),
-                ),
-            }
-        }
+        "tools/call" => tool_response(id, &params, access, &Call::new(Stop::new(), &|_, _, _| {})),
         _ => error(id, -32601, &format!("method not found: {method}")),
     })
 }
 
+/// The response to a `tools/call` request.
+fn tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    match call_tool(name, &args, access, call) {
+        Ok(result) => success(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": result.to_string() }],
+                "structuredContent": result,
+            }),
+        ),
+        Err(ToolError::Unknown) => error(id, -32602, &format!("unknown tool: {name}")),
+        // Tool failures are reported to the model, which can fix its call.
+        Err(ToolError::Failed(message)) => success(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": message }],
+                "isError": true,
+            }),
+        ),
+    }
+}
 fn success(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
@@ -144,6 +389,7 @@ fn tools() -> Value {
                     "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data (physics, astronomy, sensors): a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding. Without it, only formulas exact up to rounding are found." },
                     "max_formulas": { "type": "integer", "minimum": 1, "maximum": 5, "description": "At most this many formulas per column, the main one included (default 2): rows that break it may follow a second formula (another tax rate), a third, and so on. Raise it when a column mixes more kinds of rows." },
                     "format": { "type": "string", "enum": ["report", "agent"], "description": "report (default): the scan report, as regrex scan --json. agent: a compact report for judging the results: every column (text or number, distinct values, range, whether searched and why not), the table structure and text relations, each formula with its largest and median error, near misses with their reason, and the inputs tried for unexplained columns." },
+                    "time_limit_s": { "type": "number", "exclusiveMinimum": 0, "description": "Optional time limit in seconds: columns not started by then are not searched, and the result says so in partial (reason time_limit, not_searched). The columns being searched when it passes finish first." },
                     "quick": { "type": "boolean", "description": "Search every column on a sample of rows first and confirm on all rows only the formulas found there. Several times faster on large files (a third of the time on 250,000 rows) with the same formulas in practice; columns without a formula on the sample are not searched again (listed in quick.not_searched), and near misses are not looked for. Cannot be combined with columns." },
                     "sample": { "type": "integer", "minimum": 1, "description": "Rows in the sample of a quick scan (default: 5% of the rows, at least 2000)." },
                 })),
@@ -253,10 +499,10 @@ impl From<String> for ToolError {
     }
 }
 
-fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
+fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<Value, ToolError> {
     match name {
         "scan_dataset" => {
-            let (path, opened) = load(args)?;
+            let (path, opened) = load(args, access)?;
             let loaded = &opened.loaded;
             let table = &loaded.table;
             let columns = strings(args, "columns")?;
@@ -264,7 +510,32 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
             let max_size = size(args, "max_size", 5, 9)?;
             let tolerance = number(args, "tolerance")?;
             let max_formulas = size(args, "max_formulas", 2, crate::MAX_FORMULAS)?;
-            let config = crate::scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let mut config = crate::scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let time_limit = number(args, "time_limit_s")?;
+            config.search.stop = match time_limit {
+                Some(t) if t > 0.0 && t.is_finite() => call
+                    .stop
+                    .clone()
+                    .with_time_limit(std::time::Duration::from_secs_f64(t)),
+                Some(t) => {
+                    return Err(format!("time_limit_s must be above 0, got {t}").into());
+                }
+                None => call.stop.clone(),
+            };
+            let started = std::time::Instant::now();
+            let partial = |stopped: &[usize], mut value: Value| -> Value {
+                if !stopped.is_empty() {
+                    let timed_out =
+                        time_limit.is_some_and(|t| started.elapsed().as_secs_f64() >= t);
+                    let names: Vec<&str> =
+                        stopped.iter().map(|&c| table.names[c].as_str()).collect();
+                    value["partial"] = json!({
+                        "reason": if timed_out { "time_limit" } else { "cancelled" },
+                        "not_searched": names,
+                    });
+                }
+                value
+            };
             let agent = match args.get("format").and_then(Value::as_str) {
                 None | Some("report") => false,
                 Some("agent") => true,
@@ -281,8 +552,15 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
                 }
                 let default = regrex_io::open::default_sample(table.n_rows());
                 let sample = size(args, "sample", default, 100_000_000)?;
-                let q = regrex_core::scan_quick(table, &config, sample, |_, _| {});
-                return if agent {
+                let q = regrex_core::scan_quick(table, &config, sample, |d, confirmed| {
+                    if confirmed {
+                        call.step(
+                            None,
+                            &format!("{} = {}", table.names[d.target], d.formula_text),
+                        );
+                    }
+                });
+                let value = if agent {
                     to_value(
                         &regrex_io::agent::AgentReport::new(&path, loaded, &q.derived, &[], &[])
                             .with_join(joined)
@@ -296,11 +574,28 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
                             .with_join(joined)
                             .with_tolerance(tolerance),
                     )
-                };
+                }?;
+                return Ok(partial(&q.stopped, value));
             }
-            let found = scan_columns(loaded, &columns, &config, &|_| {})?;
-            if agent {
-                return to_value(
+            let total = if columns.is_empty() {
+                table.columns.len()
+            } else {
+                columns.len()
+            };
+            let on_event = |event: ScanEvent| {
+                if let ScanEvent::Done { target, found, .. } = event {
+                    let name = &table.names[target];
+                    let message = if found {
+                        format!("{name}: formula found")
+                    } else {
+                        format!("{name}: no formula")
+                    };
+                    call.step(Some(total), &message);
+                }
+            };
+            let found = scan_columns(loaded, &columns, &config, &on_event)?;
+            let value = if agent {
+                to_value(
                     &regrex_io::agent::AgentReport::new(
                         &path,
                         loaded,
@@ -310,19 +605,21 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
                     )
                     .with_join(joined)
                     .with_tolerance(tolerance),
-                );
-            }
-            let mut report = ScanReport::new(&path, loaded, &found.derived)
-                .with_near_misses(table, &found.near_misses)
-                .with_join(joined)
-                .with_tolerance(tolerance);
-            if !columns.is_empty() {
-                report = report.only_columns(&columns);
-            }
-            to_value(&report)
+                )
+            } else {
+                let mut report = ScanReport::new(&path, loaded, &found.derived)
+                    .with_near_misses(table, &found.near_misses)
+                    .with_join(joined)
+                    .with_tolerance(tolerance);
+                if !columns.is_empty() {
+                    report = report.only_columns(&columns);
+                }
+                to_value(&report)
+            }?;
+            Ok(partial(&found.stopped, value))
         }
         "describe_table" => {
-            let (path, opened) = load(args)?;
+            let (path, opened) = load(args, access)?;
             to_value(&regrex_io::describe::Description::new(
                 &path,
                 &opened.loaded,
@@ -330,7 +627,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
             ))
         }
         "fit_formula" => {
-            let (_, opened) = load(args)?;
+            let (_, opened) = load(args, access)?;
             let loaded = opened.loaded;
             let report = fit_column(
                 &loaded,
@@ -343,7 +640,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
         }
         "fit_values" => fit_values(args),
         "check_formula" => {
-            let (_, opened) = load(args)?;
+            let (_, opened) = load(args, access)?;
             let table = &opened.loaded.table;
             let target = column_index(table, &string(args, "target")?)?;
             let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
@@ -361,7 +658,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
             to_value(&DerivedJson::new(table, &check))
         }
         "check_report" => {
-            let (path, opened) = load(args)?;
+            let (path, opened) = load(args, access)?;
             let report = match (
                 args.get("report"),
                 args.get("report_path").and_then(Value::as_str),
@@ -370,7 +667,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, ToolError> {
                     regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
                 }
                 (_, Some(saved)) => {
-                    crate::check_report(&path, &opened.loaded, std::path::Path::new(saved))?
+                    let saved = access.check(Path::new(saved))?;
+                    crate::check_report(&path, &opened.loaded, &saved)?
                 }
                 _ => {
                     return Err("give the saved report as report (an object) or report_path"
@@ -454,11 +752,19 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
     Ok(result)
 }
 
-fn load(args: &Value) -> Result<(String, regrex_io::Opened), ToolError> {
+fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), ToolError> {
     let path = PathBuf::from(string(args, "path")?);
     let sheet = args.get("sheet").and_then(Value::as_str);
-    let with = args.get("with").and_then(Value::as_str).map(PathBuf::from);
-    let opened = regrex_io::open(&path, sheet, with.as_deref(), &strings(args, "ignore")?)?;
+    let resolved = access.check(&path)?;
+    let with = match args.get("with").and_then(Value::as_str) {
+        Some(other) => {
+            let other = PathBuf::from(other);
+            access.check(&other)?;
+            Some(other)
+        }
+        None => None,
+    };
+    let opened = regrex_io::open(&resolved, sheet, with.as_deref(), &strings(args, "ignore")?)?;
     Ok((path.display().to_string(), opened))
 }
 
@@ -536,9 +842,14 @@ fn unit_map(args: &Value) -> Result<Vec<(String, Dim)>, ToolError> {
 mod tests {
     use super::*;
 
+    /// The tests write their files in the temporary folder.
+    fn temp_access() -> Access {
+        Access::new(&[std::env::temp_dir()], u64::MAX).unwrap()
+    }
+
     fn request(id: u64, method: &str, params: Value) -> Value {
         let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        handle_line(&line.to_string()).expect("a response")
+        handle_line(&line.to_string(), &temp_access()).expect("a response")
     }
 
     fn call(name: &str, arguments: Value) -> Value {
@@ -565,12 +876,19 @@ mod tests {
 
     #[test]
     fn notifications_get_no_response() {
-        assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+        assert!(handle_line(
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &temp_access()
+        )
+        .is_none());
     }
 
     #[test]
     fn protocol_errors() {
-        assert_eq!(handle_line("{not json").unwrap()["error"]["code"], -32700);
+        assert_eq!(
+            handle_line("{not json", &temp_access()).unwrap()["error"]["code"],
+            -32700
+        );
         assert_eq!(
             request(1, "resources/list", json!({}))["error"]["code"],
             -32601
@@ -784,7 +1102,7 @@ mod tests {
             "\n",
         );
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out).unwrap();
+        serve(input.as_bytes(), &mut out, &temp_access()).unwrap();
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -792,5 +1110,191 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["id"], "b");
+    }
+
+    fn scan_with(access: &Access, arguments: Value) -> Value {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "scan_dataset", "arguments": arguments },
+        });
+        handle_line(&line.to_string(), access).expect("a response")["result"].clone()
+    }
+
+    #[test]
+    fn reads_only_inside_the_allowed_folders() {
+        let root = std::env::temp_dir().join(format!("regrex-mcp-access-{}", std::process::id()));
+        let inside = root.join("allowed");
+        let outside = root.join("private");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let mut csv = String::from("net,vat\n");
+        for i in 1..=20 {
+            let net = f64::from(i) * 2.5;
+            csv.push_str(&format!("{net},{:.2}\n", 0.21 * net));
+        }
+        std::fs::write(inside.join("a.csv"), &csv).unwrap();
+        std::fs::write(outside.join("secret.csv"), &csv).unwrap();
+        let access = Access::new(std::slice::from_ref(&inside), u64::MAX).unwrap();
+        let path = |p: &Path| p.to_str().unwrap().to_string();
+
+        let r = scan_with(&access, json!({ "path": path(&inside.join("a.csv")) }));
+        assert_eq!(
+            r["structuredContent"]["derived"][0]["formula"], "0.21 * net",
+            "{r}"
+        );
+
+        let refused = |r: &Value| {
+            assert_eq!(r["isError"], true, "{r}");
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("outside the folders"), "{text}");
+        };
+        // A file outside, directly, through `..`, as the second file, and a
+        // file that does not exist outside (refused the same way).
+        refused(&scan_with(
+            &access,
+            json!({ "path": path(&outside.join("secret.csv")) }),
+        ));
+        refused(&scan_with(
+            &access,
+            json!({ "path": path(&inside.join("..").join("private").join("secret.csv")) }),
+        ));
+        refused(&scan_with(
+            &access,
+            json!({ "path": path(&inside.join("a.csv")), "with": path(&outside.join("secret.csv")) }),
+        ));
+        refused(&scan_with(
+            &access,
+            json!({ "path": path(&outside.join("nothing.csv")) }),
+        ));
+
+        // A symbolic link inside that leads out.
+        #[cfg(unix)]
+        {
+            let link = inside.join("link.csv");
+            std::os::unix::fs::symlink(outside.join("secret.csv"), &link).unwrap();
+            refused(&scan_with(&access, json!({ "path": path(&link) })));
+        }
+
+        // A file larger than the limit.
+        let small = Access::new(std::slice::from_ref(&inside), 100).unwrap();
+        let r = scan_with(&small, json!({ "path": path(&inside.join("a.csv")) }));
+        assert_eq!(r["isError"], true);
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("--max-file-size"), "{text}");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sizes_parse() {
+        assert_eq!(parse_size("2GB").unwrap(), 2_000_000_000);
+        assert_eq!(parse_size("500 mb").unwrap(), 500_000_000);
+        assert_eq!(parse_size("64k").unwrap(), 64_000);
+        assert_eq!(parse_size("1000").unwrap(), 1000);
+        assert_eq!(parse_size("1.5G").unwrap(), 1_500_000_000);
+        assert!(parse_size("big").is_err());
+        assert!(parse_size("3 parsecs").is_err());
+    }
+
+    /// A CSV in the temporary folder with `columns` columns of unrelated
+    /// numbers, which take a while to search.
+    fn noise_file(name: &str, rows: usize, columns: usize) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("regrex-mcp-{name}-{}.csv", std::process::id()));
+        let mut csv = (0..columns)
+            .map(|c| format!("c{c}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        csv.push('\n');
+        for r in 0..rows {
+            let row: Vec<String> = (0..columns)
+                .map(|c| (((r * 7919 + c * 104_729) * (c + 3)) % 9973).to_string())
+                .collect();
+            csv.push_str(&row.join(","));
+            csv.push('\n');
+        }
+        std::fs::write(&path, csv).unwrap();
+        path
+    }
+
+    fn served(lines: &[Value]) -> Vec<Value> {
+        let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, &temp_access()).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn scans_send_progress() {
+        let path = noise_file("progress", 30, 4);
+        let out = served(&[json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {
+                "name": "scan_dataset",
+                "arguments": { "path": path.to_str().unwrap(), "max_size": 3 },
+                "_meta": { "progressToken": "p1" },
+            },
+        })]);
+        let progress: Vec<&Value> = out
+            .iter()
+            .filter(|m| m["method"] == "notifications/progress")
+            .collect();
+        assert_eq!(progress.len(), 4, "{out:?}");
+        for (i, p) in progress.iter().enumerate() {
+            assert_eq!(p["params"]["progressToken"], "p1");
+            assert_eq!(p["params"]["progress"], i + 1);
+            assert_eq!(p["params"]["total"], 4);
+        }
+        let last = out.last().unwrap();
+        assert_eq!(last["id"], 7, "the response comes after the progress");
+        assert!(last["result"]["structuredContent"].get("partial").is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_scan_returns_what_it_found() {
+        let path = noise_file("cancel", 300, 40);
+        let out = served(&[
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "scan_dataset", "arguments": { "path": path.to_str().unwrap() } },
+            }),
+            json!({
+                "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": { "requestId": 1, "reason": "the user pressed stop" },
+            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        ]);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out.iter().any(|m| m["id"] == 2), "the ping is answered");
+        let scan = out.iter().find(|m| m["id"] == 1).unwrap();
+        let partial = &scan["result"]["structuredContent"]["partial"];
+        assert_eq!(partial["reason"], "cancelled", "{scan}");
+        assert!(!partial["not_searched"].as_array().unwrap().is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_time_limit_stops_the_scan() {
+        let path = noise_file("limit", 50, 6);
+        for quick in [false, true] {
+            let r = call(
+                "scan_dataset",
+                json!({ "path": path.to_str().unwrap(), "time_limit_s": 1e-9, "quick": quick, "sample": 10 }),
+            );
+            let partial = &r["structuredContent"]["partial"];
+            assert_eq!(partial["reason"], "time_limit", "{r}");
+            assert_eq!(partial["not_searched"].as_array().unwrap().len(), 6);
+        }
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path.to_str().unwrap(), "time_limit_s": 0 }),
+        );
+        assert_eq!(r["isError"], true);
+        std::fs::remove_file(path).unwrap();
     }
 }

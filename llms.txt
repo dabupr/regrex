@@ -23,7 +23,7 @@ Regrex runs in the browser (WebAssembly, data never leaves the device), as a com
 - `regrex scan A --with B`: match the rows of two files on the columns both have (line, track, chainage) and find relations between them
 - `regrex check NEW_FILE --report SAVED.json --json`: check the formulas of a saved scan on new data without searching (status holds, worse, broken; rows that break each one)
 - `regrex fit FILE --target COLUMN --json`: candidate formulas for one column
-- `regrex mcp`: MCP server on stdio with tools `describe_table`, `scan_dataset` (with `with`, `quick`, `sample` and `format: "agent"`), `fit_formula`, `fit_values`, `check_formula`, `check_report`, `check_units`
+- `regrex mcp`: MCP server on stdio with tools `describe_table`, `scan_dataset` (with `with`, `quick`, `sample`, `time_limit_s` and `format: "agent"`; progress notifications and cancellation, partial results in `partial`), `fit_formula`, `fit_values`, `check_formula`, `check_report`, `check_units`; reads files only inside `--allow` folders (default: current folder), up to `--max-file-size` (default 2GB)
 - A typical agent session: `describe_table` on the file, then `scan_dataset` with `quick: true` and `format: "agent"`, then `check_formula` on what looks plausible
 - No AI inside: the same file and options always give the same result
 - Units in headers, such as `time (s)` or `distance [m]`, rule out formulas that mix incompatible units
