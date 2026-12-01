@@ -14,3 +14,5 @@ Include a description, steps to reproduce and, if possible, a minimal input file
 ## Scope
 
 Regrex parses user-provided files (CSV, Excel) and expressions. Crashes, hangs or excessive memory use triggered by crafted input are in scope.
+
+`regrex mcp` reads files on behalf of an AI assistant, which may follow instructions planted in the data it reads. The server is read-only, uses no network and runs no code; it opens only files inside the folders given with `--allow` (by default the folder it is started in), after resolving `..` and symbolic links, and no larger than `--max-file-size`. Ways to read a file outside those folders, or to make the server write, connect or run anything, are in scope. See [docs/mcp.md](docs/mcp.md#what-the-server-can-read).
