@@ -165,6 +165,8 @@ export interface Derived {
   within?: number;
   /** The same relation solved for its other columns, which get no card of their own. */
   equivalent?: { column: string; formula: string }[];
+  /** For a product with a 0/1 column, the formula where that column is 1 (it is 0 elsewhere). */
+  when?: { column: string; formula: string };
 }
 
 /**
