@@ -4,7 +4,7 @@
 //! stable: fields may be added, but existing ones keep their meaning.
 
 use crate::Loaded;
-use regrex_core::expr::format_number;
+use regrex_core::expr::{format_number, BinaryOp, Expr, UnaryOp};
 use regrex_core::{
     diagnose_exception, find_copies, inputs_tried, Candidate, DerivedColumn, NearMiss, Rejection,
     ScanConfig, Table,
@@ -478,6 +478,96 @@ pub struct DerivedJson {
     /// [`regrex_core::same_relations`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equivalent: Vec<EquivalentJson>,
+    /// When the formula is a product with a column of 0 and 1 (an on/off
+    /// state), the same relation said as a condition: `formula` when that
+    /// column is 1, and 0 when it is 0. A product with a flag reads like
+    /// physics; `-124 when brake_on = 1, else 0` says what the data holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<WhenJson>,
+}
+
+/// A formula that holds only where a 0/1 column is 1, see
+/// [`DerivedJson::when`].
+#[derive(Debug, Clone, Serialize)]
+pub struct WhenJson {
+    /// The 0/1 column.
+    pub column: String,
+    /// The formula on the rows where it is 1.
+    pub formula: String,
+}
+
+impl WhenJson {
+    /// `-124 when brake_on = 1, else 0`.
+    pub fn text(&self) -> String {
+        format!("{} when {} = 1, else 0", self.formula, self.column)
+    }
+}
+
+/// [`DerivedJson::when`] of `d`: its formula is a column holding only 0
+/// and 1 times the rest, such as `-124 * brake_on` or `light_on + light_on
+/// * code` (`1 + code` when `light_on = 1`).
+fn when_flag(table: &Table, d: &DerivedColumn) -> Option<WhenJson> {
+    if d.copy || d.regime.is_some() || d.steps || d.rounding.is_some() {
+        return None;
+    }
+    let is_flag = |c: usize| {
+        let (mut zero, mut one) = (false, false);
+        for &v in &table.columns[c] {
+            if v == 0.0 {
+                zero = true;
+            } else if v == 1.0 {
+                one = true;
+            } else if v.is_finite() {
+                return false;
+            }
+        }
+        zero && one
+    };
+    d.inputs
+        .iter()
+        .copied()
+        .filter(|&c| is_flag(c))
+        .find_map(|flag| {
+            let rest = factor_out(&d.formula, flag)?;
+            // `flag` alone is a copy, not a condition.
+            (!rest.vars().contains(&flag) && !matches!(rest, Expr::Const(1.0))).then(|| WhenJson {
+                column: table.names[flag].clone(),
+                formula: rest.display_with(&table.names).to_string(),
+            })
+        })
+}
+
+/// `e` divided by column `flag`, when every term of `e` is a product with
+/// it: `-124 * flag` gives `-124`, `flag + flag * x` gives `1 + x`.
+fn factor_out(e: &Expr, flag: usize) -> Option<Expr> {
+    let has = |e: &Expr| e.vars().contains(&flag);
+    match e {
+        Expr::Var(c) if *c == flag => Some(Expr::Const(1.0)),
+        Expr::Binary(BinaryOp::Mul, a, b) => {
+            let (with, without) = match (has(a), has(b)) {
+                (true, false) => (a, b),
+                (false, true) => (b, a),
+                _ => return None,
+            };
+            Some(match factor_out(with, flag)? {
+                Expr::Const(1.0) => (**without).clone(),
+                rest if has(a) => Expr::binary(BinaryOp::Mul, rest, (**b).clone()),
+                rest => Expr::binary(BinaryOp::Mul, (**a).clone(), rest),
+            })
+        }
+        Expr::Binary(BinaryOp::Div, a, b) if !has(b) => Some(Expr::binary(
+            BinaryOp::Div,
+            factor_out(a, flag)?,
+            (**b).clone(),
+        )),
+        Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) => Some(Expr::binary(
+            *op,
+            factor_out(a, flag)?,
+            factor_out(b, flag)?,
+        )),
+        Expr::Unary(UnaryOp::Neg, a) => Some(Expr::unary(UnaryOp::Neg, factor_out(a, flag)?)),
+        _ => None,
+    }
 }
 
 /// Another form of the relation of a [`DerivedJson`].
@@ -821,6 +911,7 @@ impl DerivedJson {
             })
             .collect();
         let sure = regrex_core::confidence::assess(d);
+        let when = when_flag(table, d);
         DerivedJson {
             column: names[d.target].clone(),
             formula: d.formula_text.clone(),
@@ -834,7 +925,9 @@ impl DerivedJson {
             confidence_caveats: sure.caveats,
             exception_rows: d.exceptions.iter().map(|r| r + 1).collect(),
             exceptions,
-            known: if d.copy || d.regime.is_some() || d.steps {
+            // A product with an on/off state is no law of physics, even when
+            // it has the shape of one.
+            known: if d.copy || d.regime.is_some() || d.steps || when.is_some() {
                 None
             } else {
                 known_column(table, d)
@@ -865,6 +958,7 @@ impl DerivedJson {
             within: d.within,
             rounding: d.rounding.as_ref().map(|r| r.text.clone()),
             equivalent: Vec::new(),
+            when,
         }
     }
 }
@@ -1136,6 +1230,10 @@ impl ScanReport {
                 .as_ref()
                 .map(|k| format!("\n  {:width$}   {}", "", k.summary()))
                 .unwrap_or_default();
+            if let Some(w) = &d.when {
+                let about = if d.within.is_some() { "about " } else { "" };
+                let _ = write!(known, "\n  {:width$}   that is: {about}{}", "", w.text());
+            }
             for o in d.other.iter().chain(&d.more_formulas) {
                 let _ = write!(known, "\n  {:width$}   other rows: {}", "", o.summary());
             }

@@ -1140,6 +1140,10 @@ function derivedCard(d: Derived): HTMLElement {
   if (d.regime) card.append(regimeTable(d));
   if (exceptions > 0 && !d.other) card.append(partialNote(d, exceptions));
   if (d.known) card.append(knownNode(d.known));
+  if (d.when)
+    card.append(
+      el("p", { class: "note when" }, "That is ", el("span", { class: "formula-inline" }, ...painted(d.when.formula)), " when ", columnName(d.when.column), " = 1, and 0 otherwise."),
+    );
   if (d.equivalent?.length) {
     const n = d.equivalent.length;
     card.append(

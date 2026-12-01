@@ -13,7 +13,9 @@
 //! Everything in it is computed by Regrex; deciding whether a formula is
 //! plausible is left to the reader.
 
-use crate::report::{DerivedJson, NearMissJson, QuickJson, StructureJson, TextRelationJson};
+use crate::report::{
+    DerivedJson, NearMissJson, QuickJson, StructureJson, TextRelationJson, WhenJson,
+};
 use crate::Loaded;
 use regrex_core::{find_copies, inputs_tried, DerivedColumn, NearMiss, ScanConfig, Table};
 use serde::Serialize;
@@ -138,6 +140,10 @@ pub struct AgentFormula {
     /// rate), with `--max-formulas` above 2.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<AgentOther>,
+    /// When the formula is a product with a 0/1 column, the formula where
+    /// that column is 1 (it is 0 elsewhere).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<WhenJson>,
     /// Rows that follow neither formula.
     pub wrong_count: usize,
     /// The first of them (1 = first row after the header), with what is
@@ -687,6 +693,7 @@ fn formula(
         known: json.known.map(|k| k.id),
         other: json.other.map(agent_other),
         more: json.more_formulas.into_iter().map(agent_other).collect(),
+        when: json.when,
         wrong_count: wrong_rows.len(),
         wrong,
         equivalent: Vec::new(),
