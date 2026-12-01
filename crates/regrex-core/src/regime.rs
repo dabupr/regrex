@@ -926,6 +926,70 @@ fn fit_per_run(
     matched
 }
 
+/// What a piece computed run by run gives on each row of `part`, for
+/// charts: the constants of `shape` fitted again on each run of
+/// consecutive rows (in the order of `profile`), or, when `shape` is a
+/// plain constant or `None`, the value each stretch of equal values starts
+/// with. Rows of runs too short to fit are left out, and so is every row
+/// when the table has no order.
+pub fn per_run_values(
+    table: &Table,
+    profile: &Profile,
+    target: usize,
+    part: &[usize],
+    shape: Option<&Expr>,
+) -> Vec<(usize, f64)> {
+    let Some(order) = Order::new(table, profile) else {
+        return Vec::new();
+    };
+    let y = &table.columns[target];
+    let step = rounding(table, target).max(1e-12);
+    let shape = shape.filter(|s| s.has_vars());
+    let mut used = Vec::new();
+    if let Some(s) = shape {
+        collect_vars(s, &mut used);
+    }
+    let opts = crate::fit::FitOptions::default();
+    let mut out = Vec::new();
+    for run in order.runs(part) {
+        let rows: Vec<usize> = run
+            .into_iter()
+            .filter(|&r| y[r].is_finite() && used.iter().all(|&c| table.columns[c][r].is_finite()))
+            .collect();
+        let Some(shape) = shape else {
+            let mut start = 0;
+            for i in 0..rows.len() {
+                if (y[rows[i]] - y[rows[start]]).abs() > step {
+                    start = i;
+                }
+                out.push((rows[i], y[rows[start]]));
+            }
+            continue;
+        };
+        if rows.len() < shape.num_params() + 2 {
+            continue;
+        }
+        let params = closed_form(shape, table, y, &rows).or_else(|| {
+            let columns: Vec<Vec<f64>> = table
+                .columns
+                .iter()
+                .map(|c| rows.iter().map(|&r| c[r]).collect())
+                .collect();
+            let ys: Vec<f64> = rows.iter().map(|&r| y[r]).collect();
+            crate::fit::fit_params(shape, &columns, &ys, &opts).map(|(p, _)| p)
+        });
+        let Some(p) = params else { continue };
+        let mut row = vec![0.0; table.columns.len()];
+        for r in rows {
+            for &c in &used {
+                row[c] = table.columns[c][r];
+            }
+            out.push((r, shape.eval_row(&row, &p)));
+        }
+    }
+    out
+}
+
 /// Least squares by hand for `c0 + c1 * x` and `1 / (c0 + c1 * x)`
 /// (a line fitted to `1 / y`): exact and much faster than an iterative fit.
 fn closed_form(shape: &Expr, table: &Table, y: &[f64], rows: &[usize]) -> Option<Vec<f64>> {

@@ -365,11 +365,50 @@ test("draws how the columns depend on each other and each formula against the fi
 
   const vat = page.locator('#cards article[data-column="vat"]');
   await vat.getByText("Chart: file against formula").click();
-  const chart = vat.locator("svg.scatter");
-  await expect(chart.locator("circle")).toHaveCount(60);
-  await expect(chart.locator("circle.bad")).toHaveCount(1);
-  await expect(chart.locator('circle.bad[data-row="42"]')).toHaveCount(1);
-  await expect(vat.locator(".legend")).toContainText("breaks it");
+  const chart = vat.locator("canvas.fchart-canvas");
+  await expect(chart).toHaveAttribute("data-points", "60");
+  await expect(chart).toHaveAttribute("data-broken", "1");
+  await expect(chart).toHaveAttribute("data-broken-rows", "42");
+  await expect(vat.locator(".legend")).toContainText("breaks the formula");
+  // The arrow keys show the rows that break the formula.
+  await chart.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(vat.locator(".fchart-tip")).toContainText("Row 42");
+  await expect(vat.locator(".fchart-tip")).toContainText("Breaks the formula");
+  // Dragging zooms in; the engine sends the rows of that part only.
+  const box = (await chart.boundingBox())!;
+  await page.mouse.move(box.x + 70, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.6, { steps: 4 });
+  await page.mouse.up();
+  await expect(vat.getByRole("button", { name: "Reset zoom" })).toBeVisible();
+  await vat.getByRole("button", { name: "Reset zoom" }).click();
+  await expect(chart).toHaveAttribute("data-points", "60");
+});
+
+test("draws a formula per category, fitted again on each run of rows", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("./");
+  const data = new URL("../../benchmarks/data/", import.meta.url);
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("track.csv", data)));
+  await page.locator("#settings > summary").click();
+  await page.locator("#advanced > summary").click();
+  await page.locator("#only").selectOption("cant");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const cant = page.locator('article[data-column="cant"]');
+  await expect(cant).toContainText("per curve_type", { timeout: 60_000 });
+  await cant.getByText("Chart: file against formula").click();
+  const chart = cant.locator("canvas.fchart-canvas");
+  await expect(chart).toHaveAttribute("data-view", "formula");
+  expect(Number(await chart.getAttribute("data-groups"))).toBeGreaterThan(1);
+  expect(Number(await chart.getAttribute("data-points"))).toBeGreaterThan(100);
+  await expect(cant).not.toContainText("No chart");
+  // Each category is a key of the legend that hides its rows.
+  const key = cant.locator(".fchart-key").first();
+  await key.click();
+  await expect(key).toHaveAttribute("aria-pressed", "false");
+  await cant.getByRole("button", { name: "Along pk" }).click();
+  await expect(chart).toHaveAttribute("data-view", "along");
 });
 
 test("shows what the search is doing and the formulas it came close to", async ({ page }) => {
@@ -447,6 +486,12 @@ test("a column with three VAT rates and no column that tells them apart needs th
   await expect(vat.locator(".other")).toHaveCount(2);
   await expect(vat.locator(".other").nth(1)).toContainText("Third formula");
   await expect(vat).toContainText("No column tells these rows apart");
+  // One colour per formula, every row against its own formula.
+  await vat.getByText("Chart: file against formula").last().click();
+  const chart = vat.locator("canvas.fchart-canvas");
+  await expect(chart).toHaveAttribute("data-groups", "3");
+  await expect(chart).toHaveAttribute("data-broken", "0");
+  await expect(vat.locator(".fchart-key")).toHaveCount(3);
 });
 
 test("switches given as points are matched to the nearest point of the track", async ({ page }) => {

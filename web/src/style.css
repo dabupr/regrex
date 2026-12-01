@@ -220,16 +220,29 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 /* Charts */
 .chart-toggle { margin-top: 8px; }
 .chart-toggle > summary { cursor: pointer; font-size: 14px; color: var(--muted); }
-.chart-body { margin-top: 8px; max-width: 420px; }
+.chart-body { margin-top: 8px; max-width: 720px; }
 .chart { display: block; font-family: inherit; }
-.chart.scatter { width: 100%; height: auto; }
 .chart .grid { stroke: var(--border); stroke-width: 1; }
 .chart .tick, .chart .axis-label { fill: var(--muted); font-size: 11px; }
-.chart .diagonal { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; }
-.chart .dot { stroke: var(--surface); stroke-width: 1; }
-.chart .dot.ok, .legend .swatch.ok { fill: var(--accent); background: var(--accent); }
-.chart .dot.bad, .legend .swatch.bad { fill: var(--warn); background: var(--warn); }
-.chart .dot.other, .legend .swatch.other { fill: var(--good); background: var(--good); }
+.fchart-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.fchart-views { display: inline-flex; }
+.fchart-views button { font-size: 13px; padding: 3px 10px; border-radius: 0; }
+.fchart-views button:first-child { border-radius: 6px 0 0 6px; }
+.fchart-views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.fchart-views button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.fchart-reset { font-size: 13px; padding: 3px 10px; }
+.fchart-status { font-size: 12px; margin-left: auto; }
+.fchart-plot { position: relative; width: 100%; }
+.fchart-canvas { display: block; touch-action: pan-y; cursor: crosshair; border-radius: 4px; }
+.fchart-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fchart-brush { position: absolute; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.fchart-tip { position: absolute; pointer-events: none; z-index: 2; max-width: 260px; padding: 6px 8px; font-size: 12px; line-height: 1.4; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 2px 8px rgb(0 0 0 / .15); overflow-wrap: anywhere; }
+.fchart-bad { color: var(--warn); font-weight: 600; }
+.fchart-legend { gap: 4px 8px; }
+.fchart-key { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 8px; border-radius: 999px; background: none; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.fchart-key[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
+.fchart-key .swatch { flex: none; }
+.fchart-note, .fchart-help { font-size: 12px; margin: 6px 0 0; }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }

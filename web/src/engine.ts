@@ -15,7 +15,8 @@ import type {
   Request,
   Response,
   SearchEvent,
-  Values,
+  ChartData,
+  ChartItem,
 } from "./types";
 
 /** A call in flight: how to answer it, and who wants its events. */
@@ -192,9 +193,18 @@ export class Engine {
     return this.main.call({ kind: "rows", rows });
   }
 
-  /** What `column` holds and what `formula` gives, for every row. */
-  values(column: string, formula: string): Promise<Values> {
-    return this.main.call({ kind: "values", column, formula });
+  /** Gets the first chart ready in the background (see `Dataset::prepare_charts`). */
+  prepareCharts(): void {
+    this.main.call({ kind: "prepare_charts" }).catch(() => {});
+  }
+
+  /**
+   * What to draw for the chart of `derived`: the file against the formula
+   * (or along the order of the rows, `view` "along"), within `window` when
+   * zoomed in, thinned to a bounded number of points by the engine.
+   */
+  chart(derived: ChartItem, view?: string, window?: [number, number, number, number]): Promise<ChartData> {
+    return this.main.call({ kind: "chart", options: { derived, view, window } });
   }
 
   /** The domains of the built-in formula library. */
