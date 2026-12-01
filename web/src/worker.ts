@@ -33,8 +33,15 @@ function handle(req: Request, id: number): unknown {
       return JSON.parse(need().review(JSON.stringify(req.options)));
     case "rows":
       return JSON.parse(need().rows(JSON.stringify(req.rows)));
-    case "values":
-      return JSON.parse(need().values(req.column, req.formula));
+    case "prepare_charts":
+      need().prepare_charts();
+      return null;
+    case "chart": {
+      const chart = need().chart(JSON.stringify(req.options));
+      const out = { meta: JSON.parse(chart.meta), points: new Float64Array(chart.take_points()) };
+      chart.free();
+      return out;
+    }
     case "check_report":
       return JSON.parse(need().check_report(req.report, req.name));
     case "domains":
@@ -56,5 +63,8 @@ self.onmessage = async (event: MessageEvent<{ id: number; req: Request }>) => {
   } catch (e) {
     res = { id, ok: false, error: e instanceof Error ? e.message : String(e) };
   }
-  self.postMessage(res);
+  // Chart points are handed over, not copied.
+  const value = "value" in res ? (res.value as { points?: unknown } | null) : null;
+  const transfer = value?.points instanceof Float64Array ? [value.points.buffer] : [];
+  self.postMessage(res, { transfer });
 };

@@ -4,6 +4,7 @@
 //! at a time so it can show progress. Everything crosses the boundary as
 //! JSON strings, using the same report format as the command-line tool.
 
+mod chart;
 mod library_search;
 
 use regrex_core::parse::{parse_expr, parse_template};
@@ -43,6 +44,33 @@ pub struct Dataset {
     /// list and sample size: kept by a `sample_only` search so that
     /// confirming it on all rows does not search the sample again.
     sampled: RefCell<std::collections::HashMap<SampleKey, Explanation>>,
+    /// The rows of the last chart drawn, kept for zooming in.
+    chart: RefCell<Option<chart::Prepared>>,
+    /// The roles and order of the columns, for charts, made once.
+    profile: std::cell::OnceCell<regrex_core::Profile>,
+}
+
+/// What [`Dataset::chart`] returns: what to draw, as JSON, and the points,
+/// `chart::STRIDE` numbers each (x, y, row from 1, group, broken, rows it
+/// stands for), as a `Float64Array` that the worker hands over without
+/// copying.
+#[wasm_bindgen]
+pub struct Chart {
+    meta: String,
+    points: Vec<f64>,
+}
+
+#[wasm_bindgen]
+impl Chart {
+    #[wasm_bindgen(getter)]
+    pub fn meta(&self) -> String {
+        self.meta.clone()
+    }
+
+    /// The points; empties them, so call it once.
+    pub fn take_points(&mut self) -> Vec<f64> {
+        std::mem::take(&mut self.points)
+    }
 }
 
 /// See [`Dataset::copies`].
@@ -379,6 +407,8 @@ impl Dataset {
             table: RefCell::default(),
             joined,
             sampled: RefCell::default(),
+            chart: RefCell::default(),
+            profile: std::cell::OnceCell::new(),
         })
     }
 
@@ -677,28 +707,30 @@ impl Dataset {
         serde_json::to_string(&json).map_err(js_error)
     }
 
-    /// The values of `column` and those of `formula` (written with column
-    /// names, as in a derived column's `formula`) for every row, as JSON
-    /// `{"actual": [...], "predicted": [...]}`; missing values are `null`.
-    /// Used to plot what the file holds against what the formula gives.
-    pub fn values(&self, column: &str, formula: &str) -> Result<String, JsError> {
+    /// Works out the roles and order of the columns that charts need (a
+    /// second or two on a large file), so that the first chart opened
+    /// later is drawn at once. Called when a scan ends.
+    pub fn prepare_charts(&self) {
+        self.profile
+            .get_or_init(|| regrex_core::profile(&self.loaded.table));
+    }
+
+    /// What to draw for the chart of a derived column (given as the scan
+    /// returned it), in the `view` and `window` of the options (see
+    /// `chart::ChartOptions`): the points, thinned to a bounded number
+    /// however many rows the file has. The rows of the last column drawn
+    /// are kept, so zooming in only thins them again.
+    pub fn chart(&self, options_json: &str) -> Result<Chart, JsError> {
+        let options: chart::ChartOptions = serde_json::from_str(options_json).map_err(js_error)?;
         let table = &self.loaded.table;
-        let target = index_of(table, column)?;
-        let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-        let expr = parse_expr(formula, &names).map_err(js_error)?;
-        let finite = |v: f64| v.is_finite().then_some(v);
-        let mut row = vec![0.0; table.columns.len()];
-        let predicted: Vec<Option<f64>> = (0..table.n_rows())
-            .map(|r| {
-                for (c, column) in table.columns.iter().enumerate() {
-                    row[c] = column[r];
-                }
-                finite(expr.eval_row(&row, &[]))
-            })
-            .collect();
-        let actual: Vec<Option<f64>> = table.columns[target].iter().map(|&v| finite(v)).collect();
-        let json = serde_json::json!({ "actual": actual, "predicted": predicted });
-        Ok(json.to_string())
+        let mut cache = self.chart.borrow_mut();
+        if cache.as_ref().is_none_or(|p| p.item != options.derived) {
+            let profile = self.profile.get_or_init(|| regrex_core::profile(table));
+            *cache = Some(chart::Prepared::new(table, profile, options.derived).map_err(js_error)?);
+        }
+        let prepared = cache.as_ref().expect("prepared above");
+        let (meta, points) = prepared.sample(options.view.as_deref(), options.window);
+        Ok(Chart { meta, points })
     }
 
     /// Checks a formula written by the user, such as `0.21 * net`, against
@@ -1176,13 +1208,17 @@ mod tests {
     }
 
     #[test]
-    fn values_pairs_the_file_with_the_formula() {
+    fn chart_pairs_the_file_with_the_formula() {
         let d = Dataset::new("a.csv", CSV.as_bytes(), None, None, None).unwrap();
-        let v: serde_json::Value =
-            serde_json::from_str(&d.values("total", "price * qty").unwrap()).unwrap();
-        assert_eq!(v["actual"][2], 9.0);
-        assert_eq!(v["predicted"][2], 9.0);
-        assert_eq!(v["predicted"].as_array().unwrap().len(), 6);
+        let mut c = d
+            .chart(r#"{"derived":{"column":"total","formula":"price * qty"}}"#)
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&c.meta()).unwrap();
+        assert_eq!(meta["view"], "formula");
+        assert_eq!(meta["rows"], 6);
+        let points = c.take_points();
+        let row3 = points.chunks(chart::STRIDE).find(|p| p[2] == 3.0).unwrap();
+        assert_eq!((row3[0], row3[1]), (9.0, 9.0));
     }
 
     #[test]

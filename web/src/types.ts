@@ -277,10 +277,48 @@ export interface ExplainOptions {
   rows?: number[];
 }
 
-/** A column's values and a formula's, for every row (null when missing). */
-export interface Values {
-  actual: (number | null)[];
-  predicted: (number | null)[];
+/** The parts of a derived column the chart needs (see `chartItem`). */
+export interface ChartItem {
+  column: string;
+  formula: string;
+  exception_rows: number[];
+  other: { formula: string; rows: number[] } | null;
+  more_formulas: { formula: string; rows: number[] }[];
+  rounding: string | null;
+  copy_of: string | null;
+  regime: { column: string; pieces: { value: string; formula: string; per_run: boolean }[] } | null;
+  between_rows: boolean;
+}
+
+/** What to draw for a derived column, from the engine. */
+export interface ChartMeta {
+  /** `formula`: the file against the formula; `along`: the file along the order of the rows. */
+  view: "formula" | "along";
+  /** Whether the formula gives a value on some rows (else only `along` can be drawn). */
+  has_prediction: boolean;
+  /** The column the rows are ordered by (or "row"), once the `along` view was asked for. */
+  along_label: string | null;
+  x_label: string;
+  y_label: string;
+  /** One per formula, or per category of a formula per category. */
+  groups: { label: string; kind: "formula" | "category" | "none"; rows: number; broken: number }[];
+  /** All the points: [x0, x1, y0, y1]. */
+  bounds: [number, number, number, number] | null;
+  /** The part drawn. */
+  window: [number, number, number, number] | null;
+  /** Rows drawn in this view; rows with no value to draw. */
+  rows: number;
+  not_plotted: number;
+  in_window: number;
+  /** Points sent, and whether they stand for more rows. */
+  points: number;
+  thinned: boolean;
+}
+
+/** Points come 6 numbers each: x, y, row (from 1), group, broken (0 or 1), rows it stands for. */
+export interface ChartData {
+  meta: ChartMeta;
+  points: Float64Array;
 }
 
 /** A domain of the built-in formula library. */
@@ -296,7 +334,8 @@ export type Request =
   | { kind: "formula"; column: string; text: string }
   | { kind: "fit"; target: string; options: { inputs: string[] } }
   | { kind: "rows"; rows: number[] }
-  | { kind: "values"; column: string; formula: string }
+  | { kind: "prepare_charts" }
+  | { kind: "chart"; options: { derived: ChartItem; view?: string; window?: [number, number, number, number] } }
   | { kind: "domains" }
   | { kind: "check_report"; report: string; name: string }
   | { kind: "review"; options: { ignore: string[]; derived?: Derived[] } };

@@ -1,9 +1,9 @@
 import { columnColor } from "./colors";
-// Small SVG charts for the results: what a column holds against what its
-// formula gives, and how the columns depend on each other. Colours come from
-// CSS classes, so both follow the light and dark themes.
+// Small SVG charts for the results: how the columns depend on each other
+// (the chart of each formula is in formulaChart.ts). Colours come from
+// CSS classes, so it follows the light and dark themes.
 
-import type { Derived, Values } from "./types";
+import type { Derived } from "./types";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -31,7 +31,7 @@ export function short(x: number | null): string {
 }
 
 /** About `count` round tick values covering [lo, hi]. */
-function ticks(lo: number, hi: number, count: number): number[] {
+export function ticks(lo: number, hi: number, count: number): number[] {
   if (!(hi > lo)) return [lo];
   const raw = (hi - lo) / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -39,89 +39,6 @@ function ticks(lo: number, hi: number, count: number): number[] {
   const out: number[] = [];
   for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(Number(t.toPrecision(12)));
   return out;
-}
-
-/** At most this many dots are drawn; rows that break the formula are always kept. */
-const MAX_DOTS = 2000;
-
-/**
- * Scatter plot of what the file holds (y) against what the formula gives (x),
- * one dot per row. Rows on the diagonal follow the formula. Rows that break it
- * are drawn in the warning colour, rows that follow a second formula in green.
- */
-export function scatter(d: Derived, values: Values): SVGSVGElement {
-  const broken = new Set(d.exception_rows);
-  const other = new Set(d.other?.rows ?? []);
-  const points: { row: number; x: number; y: number; kind: "ok" | "bad" | "other" }[] = [];
-  values.actual.forEach((y, i) => {
-    const x = values.predicted[i];
-    if (y === null || x === null) return;
-    const row = i + 1;
-    const kind = other.has(row) ? "other" : broken.has(row) ? "bad" : "ok";
-    points.push({ row, x, y, kind });
-  });
-  const okCount = points.filter((p) => p.kind === "ok").length;
-  const stride = Math.max(1, Math.ceil(okCount / MAX_DOTS));
-  let seen = 0;
-  const shown = points.filter((p) => p.kind !== "ok" || seen++ % stride === 0);
-
-  const W = 360, H = 260, L = 52, R = 12, T = 12, B = 38;
-  const all = shown.flatMap((p) => [p.x, p.y]);
-  let lo = Math.min(...all), hi = Math.max(...all);
-  if (!(hi > lo)) { lo -= 1; hi += 1; }
-  const pad = (hi - lo) * 0.04;
-  lo -= pad; hi += pad;
-  const sx = (v: number) => L + ((v - lo) / (hi - lo)) * (W - L - R);
-  const sy = (v: number) => H - B - ((v - lo) / (hi - lo)) * (H - T - B);
-
-  const chart = svg("svg", {
-    viewBox: `0 0 ${W} ${H}`,
-    class: "chart scatter",
-    role: "img",
-    "aria-label": `${d.column} in the file against ${d.column} = ${d.formula}, one dot per row`,
-  });
-  for (const t of ticks(lo, hi, 4)) {
-    chart.append(
-      svg("line", { x1: L, x2: W - R, y1: sy(t), y2: sy(t), class: "grid" }),
-      svg("text", { x: L - 6, y: sy(t) + 4, class: "tick", "text-anchor": "end" }, short(t)),
-      svg("text", { x: sx(t), y: H - B + 16, class: "tick", "text-anchor": "middle" }, short(t)),
-    );
-  }
-  chart.append(
-    svg("line", { x1: sx(lo), y1: sy(lo), x2: sx(hi), y2: sy(hi), class: "diagonal" }, title("Rows on this line follow the formula")),
-    svg("text", { x: (L + W - R) / 2, y: H - 4, class: "axis-label", "text-anchor": "middle" }, "formula gives"),
-    svg("text", { x: 12, y: (T + H - B) / 2, class: "axis-label", "text-anchor": "middle", transform: `rotate(-90 12 ${(T + H - B) / 2})` }, "in the file"),
-  );
-  // Rows that break the formula go on top.
-  const order = { ok: 0, other: 1, bad: 2 };
-  for (const p of shown.sort((a, b) => order[a.kind] - order[b.kind])) {
-    const what = p.kind === "bad" ? "breaks the formula" : p.kind === "other" ? "follows the second formula" : "follows the formula";
-    chart.append(
-      svg(
-        "circle",
-        { cx: sx(p.x), cy: sy(p.y), r: p.kind === "ok" ? 3 : 4.5, class: `dot ${p.kind}`, "data-row": p.row },
-        title(`Row ${p.row} ${what}: ${short(p.y)} in the file, formula gives ${short(p.x)}`),
-      ),
-    );
-  }
-  return chart;
-}
-
-/** The legend for {@link scatter}, as HTML so it wraps on small screens. */
-export function scatterLegend(d: Derived): HTMLElement {
-  const item = (kind: string, text: string) => {
-    const li = document.createElement("li");
-    const dot = document.createElement("span");
-    dot.className = `swatch ${kind}`;
-    li.append(dot, text);
-    return li;
-  };
-  const list = document.createElement("ul");
-  list.className = "legend";
-  list.append(item("ok", "follows the formula"));
-  if (d.other) list.append(item("other", "follows the second formula"));
-  if (d.exception_rows.length > (d.other?.rows.length ?? 0)) list.append(item("bad", "breaks it"));
-  return list;
 }
 
 /**
