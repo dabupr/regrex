@@ -45,6 +45,10 @@ pub struct ScanReport {
     /// names one to one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub text_relations: Vec<TextRelationJson>,
+    /// Values written where a measurement is missing (`0`, `-999`), found
+    /// as jumps away from the rows around them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub placeholders: Vec<PlaceholderJson>,
     /// For a quick scan (`--quick`), what was searched on a sample only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quick: Option<QuickJson>,
@@ -60,6 +64,80 @@ pub struct ScanReport {
     /// few rows or only within a group: where to look next. Most rows
     /// matched first.
     pub near_misses: Vec<NearMissJson>,
+}
+
+/// Rows of a column holding a value written for a missing one (see
+/// [`regrex_core::placeholders`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaceholderJson {
+    /// The column.
+    pub column: String,
+    /// The placeholder, such as `0` or `-999`.
+    pub value: f64,
+    /// How many rows hold it where it stands for a missing value.
+    pub count: usize,
+    /// The first of them (1 = first row after the header).
+    pub rows: Vec<usize>,
+    /// For ordered data, the values on both sides of the first run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub between: Option<[f64; 2]>,
+    /// Other columns empty on all these rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also_missing: Vec<String>,
+}
+
+impl PlaceholderJson {
+    /// The placeholders of every column of `table`.
+    pub fn all(table: &Table) -> Vec<PlaceholderJson> {
+        let profile = regrex_core::profile(table);
+        regrex_core::placeholders::find(table, &profile)
+            .into_iter()
+            .map(|p| PlaceholderJson {
+                column: table.names[p.column].clone(),
+                value: p.value,
+                count: p.count,
+                rows: p.rows.iter().map(|r| r + 1).collect(),
+                between: p.between.map(|(a, b)| [a, b]),
+                also_missing: p
+                    .also_missing
+                    .iter()
+                    .map(|&c| table.names[c].clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// One line for people.
+    pub fn text(&self) -> String {
+        let shown: Vec<String> = self.rows.iter().take(8).map(|r| r.to_string()).collect();
+        let more = if self.count > shown.len() {
+            ", …"
+        } else {
+            ""
+        };
+        let mut s = format!(
+            "{} = {} on {} row{} ({}{more}): looks like a placeholder for a missing value",
+            self.column,
+            format_number(self.value),
+            self.count,
+            if self.count == 1 { "" } else { "s" },
+            shown.join(", ")
+        );
+        if let Some([a, b]) = self.between {
+            let side = |v: f64| {
+                if v.is_finite() {
+                    format_number(v)
+                } else {
+                    "-".to_string()
+                }
+            };
+            s += &format!(", between {} and {}", side(a), side(b));
+        }
+        if !self.also_missing.is_empty() {
+            s += &format!("; {} empty on the same rows", self.also_missing.join(", "));
+        }
+        s
+    }
 }
 
 /// How a quick scan was done (see [`regrex_core::progressive`]).
@@ -856,6 +934,7 @@ impl ScanReport {
                 .collect(),
             not_found: not_found(&loaded.table, derived),
             text_relations: TextRelationJson::all(loaded),
+            placeholders: PlaceholderJson::all(&loaded.table),
             quick: None,
             tolerance: None,
             joined: None,
@@ -1138,6 +1217,12 @@ impl ScanReport {
                     format!(" ({}/{} rows)", r.matched_rows, r.checked_rows)
                 };
                 let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
+            }
+        }
+        if !self.placeholders.is_empty() {
+            let _ = writeln!(s, "\nPlaceholders for missing values:");
+            for p in &self.placeholders {
+                let _ = writeln!(s, "  {}", p.text());
             }
         }
         s += &self.near_misses_text();

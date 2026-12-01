@@ -264,6 +264,7 @@ mod tests {
             steps: false,
             within: None,
             rounding: None,
+            near_constant: Vec::new(),
         }
     }
 

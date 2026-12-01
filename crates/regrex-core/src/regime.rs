@@ -1047,6 +1047,7 @@ fn derived(
         regime: Some(formula),
         steps: false,
         rounding: None,
+        near_constant: Vec::new(),
     }
 }
 
