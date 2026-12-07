@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- calamine 0.39 (RUSTSEC-2026-0628: crafted .xls, .xlsb or .ods files could panic the reader or exhaust memory) and serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 - `regrex mcp` only reads files inside the folders it is allowed to (`--allow <folder>`, repeatable; by default the folder it is started in, `--allow /` for any file) and no larger than `--max-file-size` (default 2GB). Paths are resolved first, so `..` and symbolic links cannot lead out, and a file outside is refused without saying whether it exists. This covers `path`, `with` and `report_path` ([#133](https://github.com/dabupr/regrex/issues/133)).
 
 ### Fixed
