@@ -8,3 +8,5 @@ __pycache__/
 *.so
 *.pyd
 .venv/
+# SRBench datasets downloaded by benchmarks/srbench/run.py
+benchmarks/srbench/.cache

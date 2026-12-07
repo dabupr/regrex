@@ -1,0 +1,54 @@
+# Type stubs for the native part of the package; the friendly API, with
+# documentation, is in __init__.py. Functions return JSON strings.
+from typing import Any, Dict, List, Optional, Sequence
+
+__version__: str
+
+def search_json(
+    names: Sequence[str],
+    columns: Sequence[Sequence[float]],
+    target: Sequence[float],
+    target_name: str,
+    max_size: int = 7,
+    max_params: int = 1,
+    max_results: int = 10,
+    units: Optional[Sequence[Optional[str]]] = None,
+    target_unit: Optional[str] = None,
+) -> str: ...
+def scan_json(
+    names: Sequence[str],
+    columns: Sequence[Sequence[float]],
+    units: Optional[Sequence[Optional[str]]] = None,
+    source: str = "<data>",
+    decimals: Optional[Sequence[Optional[int]]] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> str: ...
+def scan_file_json(
+    path: str,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = ...,
+    with_path: Optional[str] = None,
+    quick: bool = False,
+    sample: Optional[int] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> str: ...
+def check_report_json(
+    path: str,
+    report: str,
+    report_name: str = "report",
+    sheet: Optional[str] = None,
+    with_path: Optional[str] = None,
+) -> str: ...
+def describe_file_json(
+    path: str, sheet: Optional[str] = None, with_path: Optional[str] = None
+) -> str: ...
+def check_json(
+    names: Sequence[str],
+    columns: Sequence[Sequence[float]],
+    target: str,
+    formula: str,
+    decimals: Optional[Sequence[Optional[int]]] = None,
+    tolerance: Optional[float] = None,
+) -> str: ...
+def evaluate(names: Sequence[str], columns: Sequence[Sequence[float]], formula: str) -> List[float]: ...
+def library_json(domain: Optional[str] = None) -> str: ...

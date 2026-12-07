@@ -60,7 +60,17 @@ const ALL_SPLITS_UP_TO: usize = 10;
 /// Formulas for `target` from `inputs`, built from smaller searches. Empty
 /// when the target does not look decomposable. Constants are fitted on a
 /// sample of the rows; the caller refits them on all rows.
-pub(crate) fn decompose(inputs: &[Vec<f64>], target: &[f64], config: &SearchConfig) -> Vec<Expr> {
+///
+/// `model` is a surrogate of the same data, when the caller fitted one.
+/// Pieces count as exact within the noise of
+/// [`SearchConfig::noise_variance`], or, when that is `None`, within the
+/// noise the surrogate measures.
+pub(crate) fn decompose(
+    inputs: &[Vec<f64>],
+    target: &[f64],
+    config: &SearchConfig,
+    model: Option<Surrogate>,
+) -> Vec<Expr> {
     let n = target.len();
     if inputs.len() < 2 || n < MIN_ROWS {
         return Vec::new();
@@ -86,21 +96,39 @@ pub(crate) fn decompose(inputs: &[Vec<f64>], target: &[f64], config: &SearchConf
         max_results: 5,
         ..config.clone()
     };
+    let model = model.or_else(|| {
+        if config.noise_variance.is_none() {
+            Surrogate::fit_measuring_noise(&xs, &ys)
+        } else {
+            Surrogate::fit(&xs, &ys)
+        }
+    });
+    let noise = config
+        .noise_variance
+        .unwrap_or_else(|| model.as_ref().map_or(0.0, Surrogate::noise_variance));
     let mut solver = Solver {
         config: plain,
         searches: 0,
         rng: 0x5eed_1234_abcd_0001,
+        top_model: model,
     };
     // The top level was searched already by the caller: go straight to the
     // splits. Formulas that are not exact are returned too, for the caller
     // to rank (noisy data).
-    solver.split(&xs, &ys, inputs.len()).0
+    solver.split(&xs, &ys, noise, inputs.len()).0
 }
 
 struct Solver {
     config: SearchConfig,
     searches: usize,
     rng: u64,
+    /// The surrogate of the whole problem, used by the first split.
+    top_model: Option<Surrogate>,
+}
+
+/// The mean of `f(v)` over `v`.
+fn mean_of(v: &[f64], f: impl Fn(f64) -> f64) -> f64 {
+    v.iter().map(|&x| f(x)).sum::<f64>() / v.len().max(1) as f64
 }
 
 /// One way to make the problem smaller.
@@ -132,6 +160,7 @@ impl Solver {
         &mut self,
         inputs: &[Vec<f64>],
         target: &[f64],
+        noise: f64,
         keep: usize,
         floor: Option<f64>,
     ) -> Vec<Expr> {
@@ -140,6 +169,7 @@ impl Solver {
         }
         self.searches += 1;
         let mut config = self.config.clone();
+        config.noise_variance = Some(noise);
         if let Some(f) = floor {
             config.exact_tolerance = config.exact_tolerance.max(f);
         }
@@ -162,14 +192,14 @@ impl Solver {
                 return Vec::new();
             };
             found = f;
-            if found.iter().any(|c| c.exact) {
+            if found.iter().any(|c| c.within_noise) {
                 break;
             }
         }
-        if floor.is_none() && found.iter().any(|c| c.exact) {
+        if floor.is_none() && found.iter().any(|c| c.within_noise) {
             return found
                 .into_iter()
-                .filter(|c| c.exact)
+                .filter(|c| c.within_noise)
                 .map(|c| c.expr)
                 .take(1)
                 .collect();
@@ -203,7 +233,9 @@ impl Solver {
         }
     }
 
-    fn exact(&self, e: &Expr, inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
+    /// `e` with its constants refitted and its best scale and offset, if it
+    /// is exact, or within `noise` (the variance of the noise on `target`).
+    fn exact(&self, e: &Expr, inputs: &[Vec<f64>], target: &[f64], noise: f64) -> Option<Expr> {
         // `refit` leaves out the outer `a·e + b`, which is fitted here.
         let e = refit(inputs, target, &self.config, e)?;
         let pred = e.eval(inputs, &[], target.len());
@@ -219,8 +251,9 @@ impl Solver {
             .zip(target)
             .map(|(p, y)| (a * p + b - y).powi(2))
             .sum();
-        if !(sse.is_finite() && sse / n <= self.config.exact_tolerance * var.max(f64::MIN_POSITIVE))
-        {
+        let limit = (self.config.exact_tolerance * var.max(f64::MIN_POSITIVE))
+            .max(crate::search::NOISE_MARGIN * noise);
+        if !(sse.is_finite() && sse / n <= limit) {
             return None;
         }
         let near = |x: f64, v: f64| (x - v).abs() <= 1e-9 * v.abs().max(1.0);
@@ -239,29 +272,41 @@ impl Solver {
     /// Formulas for `target`. With two inputs or fewer a plain search comes
     /// first; with more, the splits do, since a plain search over many
     /// inputs is slow.
-    fn solve(&mut self, inputs: &[Vec<f64>], target: &[f64], depth: usize) -> Vec<Expr> {
+    fn solve(
+        &mut self,
+        inputs: &[Vec<f64>],
+        target: &[f64],
+        noise: f64,
+        depth: usize,
+    ) -> Vec<Expr> {
         let mut found = Vec::new();
         if inputs.len() <= 2 || depth == 0 {
-            found = self.search(inputs, target, 2, None);
-            if let Some(e) = found.first().and_then(|e| self.exact(e, inputs, target)) {
+            found = self.search(inputs, target, noise, 2, None);
+            if let Some(e) = found
+                .first()
+                .and_then(|e| self.exact(e, inputs, target, noise))
+            {
                 return vec![e];
             }
             if depth == 0 || inputs.len() < 2 {
                 return found;
             }
         }
-        let (split, exact) = self.split(inputs, target, depth);
+        let (split, exact) = self.split(inputs, target, noise, depth);
         if exact {
             return split;
         }
         // `sqrt(x^2 + y^2 + z^2)` does not split, but its square does; nor
         // does `1 / (1/a + 1/b)`, but its inverse does.
-        if let Some(e) = self.transformed(inputs, target, depth) {
+        if let Some(e) = self.transformed(inputs, target, noise, depth) {
             return vec![e];
         }
         if inputs.len() > 2 {
-            found = self.search(inputs, target, 2, None);
-            if let Some(e) = found.first().and_then(|e| self.exact(e, inputs, target)) {
+            found = self.search(inputs, target, noise, 2, None);
+            if let Some(e) = found
+                .first()
+                .and_then(|e| self.exact(e, inputs, target, noise))
+            {
                 return vec![e];
             }
         }
@@ -270,7 +315,13 @@ impl Solver {
     }
 
     /// An exact formula for `y^2` or `1 / y`, turned back into one for `y`.
-    fn transformed(&mut self, inputs: &[Vec<f64>], target: &[f64], depth: usize) -> Option<Expr> {
+    fn transformed(
+        &mut self,
+        inputs: &[Vec<f64>],
+        target: &[f64],
+        noise: f64,
+        depth: usize,
+    ) -> Option<Expr> {
         let positive = target.iter().all(|&v| v > 0.0);
         let negative = target.iter().all(|&v| v < 0.0);
         if !(positive || negative) || inputs.len() < 2 {
@@ -285,7 +336,14 @@ impl Solver {
                 .iter()
                 .map(|&v| if square { v * v } else { 1.0 / v })
                 .collect();
-            let (found, exact) = self.split(inputs, &t, depth);
+            // The noise on `y` carried to `y^2` (`2y` times larger) or
+            // `1 / y` (`1 / y^2` times).
+            let t_noise = if square {
+                noise * mean_of(target, |v| 4.0 * v * v)
+            } else {
+                noise * mean_of(target, |v| v.powi(-4))
+            };
+            let (found, exact) = self.split(inputs, &t, t_noise, depth);
             if !exact {
                 continue;
             }
@@ -300,7 +358,7 @@ impl Solver {
             } else {
                 back
             };
-            if let Some(e) = self.exact(&back, inputs, target) {
+            if let Some(e) = self.exact(&back, inputs, target, noise) {
                 return Some(e);
             }
         }
@@ -309,11 +367,23 @@ impl Solver {
 
     /// Formulas built by the most promising symmetries and splits; the first
     /// exact one ends the search.
-    fn split(&mut self, inputs: &[Vec<f64>], target: &[f64], depth: usize) -> (Vec<Expr>, bool) {
+    fn split(
+        &mut self,
+        inputs: &[Vec<f64>],
+        target: &[f64],
+        noise: f64,
+        depth: usize,
+    ) -> (Vec<Expr>, bool) {
         if self.config.stop.is_stopped() {
             return (Vec::new(), false);
         }
-        let Some(model) = Surrogate::fit(inputs, target) else {
+        let Some(model) = self.top_model.take().or_else(|| {
+            if noise > 0.0 {
+                Surrogate::fit_noisy(inputs, target)
+            } else {
+                Surrogate::fit(inputs, target)
+            }
+        }) else {
             return (Vec::new(), false);
         };
         if model.holdout_nmse > SURROGATE_GATE {
@@ -328,11 +398,13 @@ impl Solver {
                 break;
             }
             let built = match &step {
-                Step::Symmetry(i, j, op) => self.by_symmetry(inputs, target, *i, *j, *op, depth),
-                Step::Split(a, op) => self.by_split(&model, inputs, target, a, *op, depth),
+                Step::Symmetry(i, j, op) => {
+                    self.by_symmetry(inputs, target, noise, *i, *j, *op, depth)
+                }
+                Step::Split(a, op) => self.by_split(&model, inputs, target, noise, a, *op, depth),
             };
             for e in built {
-                if let Some(e) = self.exact(&e, inputs, target) {
+                if let Some(e) = self.exact(&e, inputs, target, noise) {
                     return (vec![e], true);
                 }
                 if out.len() < 3 {
@@ -459,10 +531,12 @@ impl Solver {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn by_symmetry(
         &mut self,
         inputs: &[Vec<f64>],
         target: &[f64],
+        noise: f64,
         i: usize,
         j: usize,
         op: BinaryOp,
@@ -481,17 +555,19 @@ impl Solver {
         sub.push(z);
         let mut map: Vec<Expr> = others.iter().map(|&k| Expr::Var(k)).collect();
         map.push(Expr::binary(op, Expr::Var(i), Expr::Var(j)));
-        self.solve(&sub, target, depth.saturating_sub(1))
+        self.solve(&sub, target, noise, depth.saturating_sub(1))
             .iter()
             .map(|e| substitute(e, &map))
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn by_split(
         &mut self,
         model: &Surrogate,
         inputs: &[Vec<f64>],
         target: &[f64],
+        noise: f64,
         a: &[bool],
         op: BinaryOp,
         depth: usize,
@@ -539,7 +615,8 @@ impl Solver {
         let map_b: Vec<Expr> = ib.iter().map(|&k| Expr::Var(k)).collect();
         let mut out = Vec::new();
         let floor = (10.0 * model.holdout_nmse).clamp(1e-10, 1e-3);
-        let gs = self.search(&xa, &slice, SLICE_CANDIDATES, Some(floor));
+        // Values read from the model carry no noise, only its error.
+        let gs = self.search(&xa, &slice, 0.0, SLICE_CANDIDATES, Some(floor));
         // Only formulas within the model's error: on smooth data that does
         // not split exactly (measured sizes and weights), going on with the
         // closest piece anyway costs many searches and finds nothing exact.
@@ -550,24 +627,27 @@ impl Solver {
         for g in gs {
             let gv = g.eval(&xa, &[], n);
             let rms = (gv.iter().map(|v| v * v).sum::<f64>() / n as f64).sqrt();
-            let rest: Vec<f64> = match op {
+            let (rest, rest_noise): (Vec<f64>, f64) = match op {
                 BinaryOp::Mul => {
                     if gv.iter().any(|v| !v.is_finite() || v.abs() <= 1e-9 * rms) {
                         continue;
                     }
-                    target.iter().zip(&gv).map(|(y, g)| y / g).collect()
+                    (
+                        target.iter().zip(&gv).map(|(y, g)| y / g).collect(),
+                        noise * mean_of(&gv, |g| 1.0 / (g * g)),
+                    )
                 }
                 _ => {
                     if gv.iter().any(|v| !v.is_finite()) {
                         continue;
                     }
-                    target.iter().zip(&gv).map(|(y, g)| y - g).collect()
+                    (target.iter().zip(&gv).map(|(y, g)| y - g).collect(), noise)
                 }
             };
             let g_full = substitute(&g, &map_a);
-            for h in self.solve(&xb, &rest, depth.saturating_sub(1)) {
+            for h in self.solve(&xb, &rest, rest_noise, depth.saturating_sub(1)) {
                 let joined = Expr::binary(op, g_full.clone(), substitute(&h, &map_b));
-                if let Some(e) = self.exact(&joined, inputs, target) {
+                if let Some(e) = self.exact(&joined, inputs, target, noise) {
                     return vec![e];
                 }
                 out.push(joined);
@@ -709,7 +789,7 @@ mod tests {
             max_size: 5,
             ..SearchConfig::default()
         };
-        assert!(decompose(&x, &y, &config).is_empty());
+        assert!(decompose(&x, &y, &config, None).is_empty());
     }
 
     #[test]
