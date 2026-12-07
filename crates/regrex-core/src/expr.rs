@@ -360,6 +360,8 @@ fn binding(e: &Expr) -> u8 {
     match e {
         Expr::Binary(op, _, _) => op.precedence(),
         Expr::Unary(UnaryOp::Neg, _) => 2,
+        // `a^2` is a power: `(a^2)^b`, since `a^2^b` reads `a^(2^b)`.
+        Expr::Unary(UnaryOp::Square, _) => 3,
         Expr::Const(c) if *c < 0.0 => 2,
         Expr::Const(c) => crate::constants::symbolic(*c).map_or(5, |(_, b)| b),
         _ => 5,
