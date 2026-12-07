@@ -30,6 +30,8 @@ Give Regrex a spreadsheet, an export or a database table. It tells you which col
 | Python | `pip install pyregrex`, then `regrex.scan_file("data.csv")` |
 | AI assistants | `claude mcp add regrex -- regrex mcp` (see [docs/mcp.md](docs/mcp.md) for other clients) |
 
+New to Regrex? The [user guide](https://dabupr.github.io/regrex/guide/) ([source](docs/guide/src)) walks through real cases with the example files.
+
 ```console
 $ regrex scan examples/data/invoices.csv --ignore invoice
 examples/data/invoices.csv: 60 rows, 7 numeric columns
