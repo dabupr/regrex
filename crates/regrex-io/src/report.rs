@@ -478,6 +478,44 @@ pub struct DerivedJson {
     /// [`regrex_core::same_relations`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub equivalent: Vec<EquivalentJson>,
+    /// For each input of the formula, then the column itself, the smallest
+    /// and largest value on the rows that follow the formula: a new value
+    /// outside it is an extrapolation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checked_range: Vec<RangeJson>,
+}
+
+/// The values one column takes on the rows a formula holds on.
+#[derive(Debug, Clone, Serialize)]
+pub struct RangeJson {
+    /// The column.
+    pub column: String,
+    /// Its smallest value.
+    pub min: f64,
+    /// Its largest value.
+    pub max: f64,
+}
+
+/// [`DerivedJson::checked_range`] of `d`.
+fn checked_range(table: &Table, d: &DerivedColumn) -> Vec<RangeJson> {
+    let columns: Vec<usize> = d.inputs.iter().copied().chain([d.target]).collect();
+    let rows: Vec<usize> = (0..table.n_rows())
+        .filter(|r| d.exceptions.binary_search(r).is_err())
+        .filter(|&r| columns.iter().all(|&c| table.columns[c][r].is_finite()))
+        .collect();
+    columns
+        .iter()
+        .filter_map(|&c| {
+            let values = rows.iter().map(|&r| table.columns[c][r]);
+            let min = values.clone().fold(f64::INFINITY, f64::min);
+            let max = values.fold(f64::NEG_INFINITY, f64::max);
+            (min <= max).then(|| RangeJson {
+                column: table.names[c].clone(),
+                min,
+                max,
+            })
+        })
+        .collect()
 }
 
 /// Another form of the relation of a [`DerivedJson`].
@@ -865,6 +903,7 @@ impl DerivedJson {
             within: d.within,
             rounding: d.rounding.as_ref().map(|r| r.text.clone()),
             equivalent: Vec::new(),
+            checked_range: checked_range(table, d),
         }
     }
 }
