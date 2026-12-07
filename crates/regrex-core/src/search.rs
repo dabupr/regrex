@@ -23,7 +23,9 @@ pub struct SearchConfig {
     /// Maximum number of candidates returned.
     pub max_results: usize,
     /// Cost of one extra node, in units of `ln(error)`. Higher values prefer
-    /// simpler formulas.
+    /// simpler formulas. On data with measured noise (see
+    /// [`SearchConfig::noise_variance`]) it is scaled down by `50 / rows`
+    /// when there are more than 50 rows.
     pub parsimony: f64,
     /// Normalised error below which a formula counts as exact.
     pub exact_tolerance: f64,
@@ -51,6 +53,14 @@ pub struct SearchConfig {
     /// multiplicative separability (see [`crate::decompose`]). Needs at
     /// least 100 rows and two inputs.
     pub decompose: bool,
+    /// Variance of the noise on the target, when known; `Some(0.0)` for
+    /// exact data. With `None` (the default) it is measured on the data
+    /// (see [`crate::surrogate::Surrogate::noise_variance`]) when
+    /// [`SearchConfig::decompose`] is on, there are at least 100 rows and
+    /// no formula without inner constants is exact. Formulas within the
+    /// noise then rank by simplicity alone, and the search stops looking
+    /// for more complex ones.
+    pub noise_variance: Option<f64>,
     /// Stops the search early and returns the formulas found so far; a scan
     /// with this configuration also leaves out the columns not started yet.
     /// Never, by default.
@@ -74,6 +84,7 @@ impl Default for SearchConfig {
             unit_constant_cost: 2,
             relative: false,
             decompose: true,
+            noise_variance: None,
             stop: crate::Stop::default(),
         }
     }
@@ -95,10 +106,15 @@ pub struct Candidate {
     pub r2: f64,
     /// Largest absolute error over all rows.
     pub max_abs_error: f64,
-    /// Ranking score, lower is better: `ln(max(nmse, exact_tolerance)) + parsimony * complexity`.
+    /// Ranking score, lower is better: `ln(max(nmse, floor)) +
+    /// parsimony * complexity`, where the floor is the exact tolerance or,
+    /// on noisy data, the noise.
     pub score: f64,
     /// Whether `nmse` is below the exact tolerance.
     pub exact: bool,
+    /// Whether the error is no larger than the noise measured on the target
+    /// (see [`SearchConfig::noise_variance`]); true when `exact` is.
+    pub within_noise: bool,
     /// Share of rows (0 to 1) the formula reproduces within 1 %.
     pub within_1pct: f64,
 }
@@ -122,7 +138,7 @@ pub fn search(
     config: &SearchConfig,
 ) -> Result<Vec<Candidate>, Error> {
     validate(inputs, target)?;
-    let ctx = Context::new(inputs, target, config);
+    let mut ctx = Context::new(inputs, target, config);
 
     let mut grammar = Grammar {
         n_vars: inputs.len(),
@@ -140,7 +156,7 @@ pub fn search(
         .collect();
 
     let mut candidates = Vec::new();
-    let mut front = Front::new(config.exact_tolerance);
+    let mut front = Front::new(ctx.tol);
     // The constant model, as a baseline.
     let mean = target.iter().sum::<f64>() / target.len() as f64;
     let constant = ctx.snap(mean, |v| ctx.sse_of(&vec![v; target.len()]));
@@ -161,7 +177,7 @@ pub fn search(
     // every node adds to the complexity.
     if let Some(best) = candidates
         .iter()
-        .filter(|c| c.exact)
+        .filter(|c| c.within_noise)
         .map(|c| c.expr.size())
         .min()
     {
@@ -186,6 +202,28 @@ pub fn search(
         }
         candidates.extend(ctx.affine_variants(e, &mut front));
     }
+    // Before the expensive fits, measure the noise: a formula within it is
+    // as good as exact, and bounds what is worth fitting.
+    let mut model = None;
+    if config.noise_variance.is_none()
+        && config.decompose
+        && !stop.is_stopped()
+        && target.len() >= crate::decompose::MIN_ROWS
+        && !candidates.iter().any(|c| c.exact)
+    {
+        model = crate::surrogate::Surrogate::fit_measuring_noise(inputs, target);
+        let noise = model.as_ref().map_or(0.0, |m| m.noise_variance());
+        if noise > 0.0 {
+            ctx.set_noise(noise);
+            for c in &mut candidates {
+                ctx.rescore(c);
+            }
+            front = Front::new(ctx.tol);
+            for c in &candidates {
+                front.insert(c.complexity, c.nmse);
+            }
+        }
+    }
     // Once a formula this simple is exact, nothing more complex can beat it.
     let to_fit: Vec<&Expr> = with_params
         .into_iter()
@@ -201,9 +239,11 @@ pub fn search(
         && !stop.is_stopped()
         && inputs.len() >= 2
         && target.len() >= crate::decompose::MIN_ROWS
-        && !candidates.iter().any(|c| c.exact)
+        && !candidates.iter().any(|c| c.within_noise)
     {
-        for e in crate::decompose::decompose(inputs, target, config) {
+        let mut sub = config.clone();
+        sub.noise_variance = Some(ctx.noise);
+        for e in crate::decompose::decompose(inputs, target, &sub, model) {
             if let Some(e) = ctx.refit(&e) {
                 candidates.extend(ctx.affine_variants(&e, &mut front));
             }
@@ -225,15 +265,69 @@ pub fn search(
                 front.extend(ctx.candidate(e));
             }
         }
-        front.sort_by(|a, b| {
-            b.within_1pct
-                .total_cmp(&a.within_1pct)
-                .then(a.complexity.cmp(&b.complexity))
-                .then(a.score.total_cmp(&b.score))
-        });
+        // Shares of rows within 1 % are only worth ranking by when the
+        // errors grow with the values (relative noise). With additive
+        // noise, small values are off by much more than 1 % whatever the
+        // formula, and the share is mostly chance: the score decides.
+        let errors_grow = front
+            .first()
+            .is_none_or(|best| errors_grow_with_values(&best.expr, inputs, target));
+        if errors_grow {
+            sort_by_share_within_1pct(&mut front, target.len());
+        }
     }
     front.truncate(config.max_results);
     Ok(front)
+}
+
+/// Sorts by the share of rows within 1 %, best first. Shares closer to the
+/// best than twice its sampling error (`sqrt(p (1 - p) / n)`) count as
+/// equal, so the simplest of them comes first.
+fn sort_by_share_within_1pct(front: &mut [Candidate], n: usize) {
+    let best = front.iter().map(|c| c.within_1pct).fold(0.0, f64::max);
+    let n = n.max(1) as f64;
+    let error = (best * (1.0 - best)).max(1.0 / n).sqrt() / n.sqrt();
+    let tied = |c: &Candidate| c.within_1pct >= best - 2.0 * error;
+    front.sort_by(|a, b| {
+        tied(b)
+            .cmp(&tied(a))
+            .then_with(|| {
+                if tied(a) {
+                    std::cmp::Ordering::Equal
+                } else {
+                    b.within_1pct.total_cmp(&a.within_1pct)
+                }
+            })
+            .then(a.complexity.cmp(&b.complexity))
+            .then(a.score.total_cmp(&b.score))
+    });
+}
+
+/// Whether the errors of `e` grow with the size of the target, as relative
+/// (multiplicative) noise makes them: the median error on the larger half of
+/// the values, against the smaller half, grows at least as the square root
+/// of the ratio of their median sizes. Additive noise keeps it near 1. Also
+/// true when `e` has no error to judge.
+fn errors_grow_with_values(e: &Expr, inputs: &[Vec<f64>], target: &[f64]) -> bool {
+    let pred = e.eval(inputs, &[], target.len());
+    let mut rows: Vec<usize> = (0..target.len()).collect();
+    rows.sort_by(|&a, &b| target[a].abs().total_cmp(&target[b].abs()));
+    let half = rows.len() / 2;
+    if half == 0 {
+        return true;
+    }
+    let (low, high) = rows.split_at(half);
+    let med = |rows: &[usize], f: &dyn Fn(usize) -> f64| {
+        median(&mut rows.iter().map(|&r| f(r)).collect::<Vec<_>>())
+    };
+    let err = |r: usize| (pred[r] - target[r]).abs();
+    let size = |r: usize| target[r].abs();
+    let (err_low, err_high) = (med(low, &err), med(high, &err));
+    let (size_low, size_high) = (med(low, &size), med(high, &size));
+    if !(err_low > 0.0 && err_high.is_finite() && size_low > 0.0) {
+        return true;
+    }
+    err_high / err_low >= (size_high / size_low).sqrt()
 }
 
 /// Only the split into smaller searches of [`search`] (see
@@ -249,9 +343,9 @@ pub fn decompose_search(
         return Vec::new();
     }
     let ctx = Context::new(inputs, target, config);
-    let mut front = Front::new(config.exact_tolerance);
+    let mut front = Front::new(ctx.tol);
     let mut candidates = Vec::new();
-    for e in crate::decompose::decompose(inputs, target, config) {
+    for e in crate::decompose::decompose(inputs, target, config, None) {
         if let Some(e) = ctx.refit(&e) {
             candidates.extend(ctx.affine_variants(&e, &mut front));
         }
@@ -733,6 +827,13 @@ struct Context<'a> {
     /// Sums of squares below this are treated as zero.
     floor: f64,
     fit_opts: FitOptions,
+    /// Variance of the noise on the target (0 when exact or unknown).
+    noise: f64,
+    /// Normalised error below which a formula is as good as exact: the
+    /// exact tolerance, or the noise.
+    tol: f64,
+    /// Cost of one node in the score (see `set_noise`).
+    parsimony: f64,
 }
 
 impl<'a> Context<'a> {
@@ -760,7 +861,41 @@ impl<'a> Context<'a> {
             scale,
             floor: config.exact_tolerance * scale * n as f64,
             fit_opts,
+            noise: 0.0,
+            tol: config.exact_tolerance,
+            parsimony: config.parsimony,
         }
+        .with_noise(config.noise_variance.unwrap_or(0.0))
+    }
+
+    fn with_noise(mut self, noise: f64) -> Self {
+        self.set_noise(noise);
+        self
+    }
+
+    /// Takes `noise` as the variance of the noise on the target.
+    fn set_noise(&mut self, noise: f64) {
+        self.noise = noise.max(0.0);
+        self.tol = self
+            .config
+            .exact_tolerance
+            .max(NOISE_MARGIN * self.noise / self.scale);
+        // Without noise, a formula that is not exact is an approximation,
+        // and a fixed cost per node keeps approximations short. On noisy
+        // data the error stops at the noise (the floor above), so smaller
+        // gains in error are real and worth more nodes, the more rows
+        // there are to show them, as in the Bayesian information criterion.
+        self.parsimony = if self.noise > 0.0 {
+            self.config.parsimony * (NOISY_ROWS / self.n() as f64).min(1.0)
+        } else {
+            self.config.parsimony
+        };
+    }
+
+    /// Scores `c` again after the noise changed.
+    fn rescore(&self, c: &mut Candidate) {
+        c.score = c.nmse.max(self.tol).ln() + self.parsimony * c.complexity as f64;
+        c.within_noise = c.nmse <= self.tol;
     }
 
     fn n(&self) -> usize {
@@ -933,7 +1068,7 @@ impl<'a> Context<'a> {
             if let Some(mut c) = self.score(build(g_expr, a, b), &g, a, b) {
                 if unit_cost > 0 {
                     c.complexity += unit_cost;
-                    c.score += self.config.parsimony * unit_cost as f64;
+                    c.score += self.parsimony * unit_cost as f64;
                 }
                 front.insert(c.complexity, c.nmse);
                 out.push(c);
@@ -965,13 +1100,14 @@ impl<'a> Context<'a> {
         let complexity = expr.complexity();
         let tol = self.config.exact_tolerance;
         Candidate {
+            within_noise: nmse <= self.tol,
             expr,
             complexity,
             mse,
             nmse,
             r2: 1.0 - nmse,
             max_abs_error: max_abs,
-            score: nmse.max(tol).ln() + self.config.parsimony * complexity as f64,
+            score: nmse.max(self.tol).ln() + self.parsimony * complexity as f64,
             exact: nmse <= tol,
             within_1pct: within as f64 / self.n() as f64,
         }
@@ -994,6 +1130,14 @@ impl<'a> Context<'a> {
             .then(|| self.make_candidate(expr, sum_sq, max_abs, within))
     }
 }
+
+/// A formula whose mean squared error is within this factor of the noise
+/// variance is as good as exact: the noise measured is the sum of the noise
+/// and part of the model's error, and is measured on 500 rows at most.
+pub(crate) const NOISE_MARGIN: f64 = 1.25;
+/// On noisy data, the cost of a node is the usual one times this many rows
+/// over the number of rows (when there are more).
+const NOISY_ROWS: f64 = 50.0;
 
 /// Best error seen so far for each complexity, to discard dominated
 /// candidates early.
@@ -1095,7 +1239,8 @@ fn residuals_for<'e>(
     cols: &'e [Vec<f64>],
     y: &'e [f64],
 ) -> impl Fn(&[f64]) -> Option<Vec<f64>> + 'e {
-    move |p: &[f64]| Context::projected_residuals(&e.eval(cols, p, y.len()), y)
+    let program = crate::program::Program::compile(e);
+    move |p: &[f64]| Context::projected_residuals(&program.eval(cols, p, y.len()), y)
 }
 
 /// `a·g + b`, leaving out `a` when it is 1 and `b` when it is 0.
@@ -1238,6 +1383,85 @@ mod tests {
         assert!(found
             .windows(2)
             .all(|w| w[0].within_1pct >= w[1].within_1pct));
+    }
+
+    /// `n` uniform numbers in [lo, hi] and `n` standard normal ones, from a
+    /// fixed seed.
+    fn uniform_and_normal(n: usize, lo: f64, hi: f64, seed: u64) -> (Vec<f64>, Vec<f64>) {
+        let mut state = seed;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let u = (0..n).map(|_| lo + (hi - lo) * next()).collect();
+        let g = (0..n)
+            .map(|_| (-2.0 * next().ln()).sqrt() * (std::f64::consts::TAU * next()).cos())
+            .collect();
+        (u, g)
+    }
+
+    #[test]
+    fn additive_noise_is_not_ranked_by_relative_error() {
+        // 0.5 * k * x^2 spans four orders of magnitude, with noise of 1 % of
+        // its RMS added: small values are far off in relative terms
+        // whatever the formula, so the share within 1 % must not decide.
+        let n = 400;
+        let (k, _) = uniform_and_normal(n, 1.0, 5.0, 1);
+        let (x, noise) = uniform_and_normal(n, 0.05, 5.0, 2);
+        let clean: Vec<f64> = k.iter().zip(&x).map(|(k, x)| 0.5 * k * x * x).collect();
+        let rms = (clean.iter().map(|v| v * v).sum::<f64>() / n as f64).sqrt();
+        let y: Vec<f64> = clean
+            .iter()
+            .zip(&noise)
+            .map(|(v, e)| (v + 0.01 * rms * e).abs())
+            .collect();
+        assert!(spans_orders_of_magnitude(&y));
+        let config = SearchConfig {
+            max_size: 7,
+            relative: true,
+            ..SearchConfig::default()
+        };
+        let best = &search(&[k, x], &y, &config).unwrap()[0];
+        let names = ["k".to_string(), "x".to_string()];
+        let text = best.expr.display_with(&names).to_string();
+        assert_eq!(text, "0.5 * k * x^2");
+        assert!(best.within_noise && !best.exact);
+    }
+
+    #[test]
+    fn noise_is_measured_and_the_simplest_formula_within_it_wins() {
+        // y = x * sin(z) with noise: the formula is within the noise, and
+        // the measured noise is close to the one added.
+        let n = 500;
+        let (x, _) = uniform_and_normal(n, 1.0, 5.0, 3);
+        let (z, noise) = uniform_and_normal(n, 0.0, 3.0, 4);
+        let sigma = 0.02;
+        let y: Vec<f64> = (0..n)
+            .map(|i| x[i] * z[i].sin() + sigma * noise[i])
+            .collect();
+        let model =
+            crate::surrogate::Surrogate::fit_measuring_noise(&[x.clone(), z.clone()], &y).unwrap();
+        let measured = model.noise_variance();
+        assert!(
+            measured > 0.5 * sigma * sigma && measured < 2.0 * sigma * sigma,
+            "{measured}"
+        );
+        let best = &search(&[x, z], &y, &SearchConfig::default()).unwrap()[0];
+        let names = ["x".to_string(), "z".to_string()];
+        assert_eq!(best.expr.display_with(&names).to_string(), "x * sin(z)");
+        assert!(best.within_noise);
+    }
+
+    #[test]
+    fn exact_data_has_no_noise() {
+        let n = 500;
+        let (x, _) = uniform_and_normal(n, 1.0, 5.0, 5);
+        let (z, _) = uniform_and_normal(n, 0.0, 3.0, 6);
+        let y: Vec<f64> = (0..n).map(|i| x[i] * z[i].sin() + 0.3 * x[i]).collect();
+        let model = crate::surrogate::Surrogate::fit_measuring_noise(&[x, z], &y).unwrap();
+        assert_eq!(model.noise_variance(), 0.0);
     }
 
     #[test]

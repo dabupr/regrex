@@ -51,8 +51,9 @@ pub fn fit_params(
     opts: &FitOptions,
 ) -> Option<(Vec<f64>, f64)> {
     let n = target.len();
+    let program = crate::program::Program::compile(expr);
     let residuals = |p: &[f64]| -> Option<Vec<f64>> {
-        let pred = expr.eval(columns, p, n);
+        let pred = program.eval(columns, p, n);
         let r: Vec<f64> = pred.iter().zip(target).map(|(a, b)| a - b).collect();
         r.iter().all(|x| x.is_finite()).then_some(r)
     };

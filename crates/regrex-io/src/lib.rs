@@ -27,6 +27,8 @@ mod cells;
 mod columnar;
 mod hidden;
 pub mod join;
+pub mod library_search;
+pub mod operators;
 pub use join::{join, Joined};
 pub mod describe;
 pub mod open;

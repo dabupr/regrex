@@ -9,7 +9,7 @@ Regrex runs in the browser (WebAssembly, data never leaves the device), as a com
 - [README](https://github.com/dabupr/regrex/blob/main/README.md): what Regrex does, install and quick examples
 - [JSON output](https://github.com/dabupr/regrex/blob/main/docs/json-output.md): fields of scan and fit reports, formula syntax
 - [MCP server](https://github.com/dabupr/regrex/blob/main/docs/mcp.md): `regrex mcp` setup for Claude, Cursor and VS Code, and its tools
-- [Python package](https://github.com/dabupr/regrex/blob/main/crates/regrex-py/README.md): `regrex.search`, `regrex.scan`, `regrex.scan_file`, `regrex.describe_file`
+- [Python package](https://github.com/dabupr/regrex/blob/main/crates/regrex-py/README.md): `regrex.search`, `regrex.scan`, `regrex.scan_file`, `regrex.describe_file`, `regrex.check` (a formula you suspect, constants fitted), `regrex.fit_shape`, `regrex.evaluate`, `regrex.library`, `regrex.Regressor` (scikit-learn style)
 - [Roadmap](https://github.com/dabupr/regrex/blob/main/docs/ROADMAP.md): planned phases
 
 ## Usage

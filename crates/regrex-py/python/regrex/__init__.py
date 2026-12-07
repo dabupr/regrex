@@ -1,14 +1,24 @@
 """Find the formulas behind your data.
 
-Regrex is a symbolic regression engine written in Rust. This package exposes
-three functions:
+Regrex is a symbolic regression engine written in Rust. This package exposes:
 
 * :func:`search` finds formulas for one target from input columns;
 * :func:`scan` finds which columns of a table are computed from the others;
 * :func:`scan_file` does the same for a file: CSV, spreadsheet, JSON,
   Parquet, Arrow or SQLite, optionally matched with a second file;
+* :func:`check` checks a formula you suspect, such as ``0.21 * net``, on
+  every row, and :func:`fit_shape` fits the constants of a shape such as
+  ``a * x^b``;
+* :func:`evaluate` computes a formula on new data;
+* :func:`library` lists the built-in formulas that ``scan(...,
+  library_only=True)`` looks among;
+* :class:`Regressor` is a scikit-learn style estimator
+  (``Regressor().fit(X, y).predict(X)``);
 * :func:`describe_file` tells what a file holds (column roles, groups, the
   order of the rows, relations between text columns) without searching.
+
+Data can be a pandas or polars DataFrame, a mapping of column name to values
+(lists or NumPy arrays), or for :class:`Regressor` a 2-D NumPy array.
 
 Results are plain dictionaries with the same fields as the JSON output of the
 ``regrex`` command-line tool (``schema_version`` 1). The :class:`ScanReport`
@@ -29,6 +39,13 @@ __all__ = [
     "scan",
     "scan_file",
     "check_report",
+    "check",
+    "fit_shape",
+    "evaluate",
+    "library",
+    "Regressor",
+    "Check",
+    "LibraryFormula",
     "describe_file",
     "ScanReport",
     "Description",
@@ -152,21 +169,75 @@ def _float(value: Any) -> float:
     return f
 
 
+def _values(column: Any) -> "list[float]":
+    """The values of one column as floats, with NaN for missing or text
+    cells. NumPy arrays, pandas Series and polars Series of numbers are
+    converted in one step instead of cell by cell."""
+    to_numpy = getattr(column, "to_numpy", None)
+    if to_numpy is not None:
+        try:
+            column = to_numpy()
+        except Exception:  # pragma: no cover - exotic column types
+            column = list(column)
+    dtype = getattr(column, "dtype", None)
+    if dtype is not None and getattr(dtype, "kind", "O") in "biuf":
+        return column.astype("float64").tolist()
+    return [_float(v) for v in column]
+
+
 def _columns(data: Any) -> "dict[str, list[float]]":
     """Accepts a pandas/polars DataFrame or a mapping of name -> values."""
     if hasattr(data, "columns") and not isinstance(data, Mapping):
         # pandas and polars DataFrames
         out = {}
         for name in data.columns:
-            values = [_float(v) for v in list(data[name])]
+            values = _values(data[name])
             # Skip text columns: keep columns where most values are numbers.
             numeric = sum(1 for v in values if not math.isnan(v))
             if values and numeric >= 0.9 * len(values):
                 out[str(name)] = values
         return out
     if isinstance(data, Mapping):
-        return {str(k): [_float(v) for v in vs] for k, vs in data.items()}
+        return {str(k): _values(vs) for k, vs in data.items()}
     raise TypeError("expected a DataFrame or a mapping of column name to values")
+
+
+def _options(
+    *,
+    min_match: float = 0.9,
+    max_size: int = 5,
+    tolerance: Optional[float] = None,
+    max_formulas: int = 2,
+    max_inputs: Optional[int] = None,
+    max_params: Optional[int] = None,
+    operators: Optional[Sequence[str]] = None,
+    library_only: bool = False,
+    domain: Optional[str] = None,
+) -> Dict[str, Any]:
+    return {
+        "min_match": min_match,
+        "max_size": max_size,
+        "tolerance": tolerance,
+        "max_formulas": max_formulas,
+        "max_inputs": max_inputs,
+        "max_params": max_params,
+        "operators": None if operators is None else list(operators),
+        "library_only": library_only,
+        "domain": domain,
+    }
+
+
+_SCAN_OPTIONS_DOC = """
+    ``max_inputs`` (1 to 12) is how many other columns are tried as inputs
+    of each column, ``max_params`` (0 to 3) how many fitted constants a
+    formula may have, and ``operators`` limits the search to some of
+    ``+ - * / ^ sqrt exp log sin cos div mod``.
+
+    ``library_only=True`` does not search: it tries only the formulas of the
+    built-in library (see :func:`library`), optionally of one ``domain``
+    such as ``"finance"``, which is fast and only finds formulas with a
+    name.
+"""
 
 
 def search(
@@ -220,6 +291,11 @@ def scan(
     decimals: Optional[Mapping[str, int]] = None,
     tolerance: Optional[float] = None,
     max_formulas: int = 2,
+    max_inputs: Optional[int] = None,
+    max_params: Optional[int] = None,
+    operators: Optional[Sequence[str]] = None,
+    library_only: bool = False,
+    domain: Optional[str] = None,
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
@@ -251,14 +327,24 @@ def scan(
         names,
         [cols[n] for n in names],
         unit_list,
-        min_match,
-        max_size,
         "<data>",
         decimal_list,
-        tolerance,
-        max_formulas,
+        _options(
+            min_match=min_match,
+            max_size=max_size,
+            tolerance=tolerance,
+            max_formulas=max_formulas,
+            max_inputs=max_inputs,
+            max_params=max_params,
+            operators=operators,
+            library_only=library_only,
+            domain=domain,
+        ),
     )
     return json.loads(report)
+
+
+scan.__doc__ = (scan.__doc__ or "") + _SCAN_OPTIONS_DOC
 
 
 def scan_file(
@@ -273,6 +359,11 @@ def scan_file(
     sample: Optional[int] = None,
     tolerance: Optional[float] = None,
     max_formulas: int = 2,
+    max_inputs: Optional[int] = None,
+    max_params: Optional[int] = None,
+    operators: Optional[Sequence[str]] = None,
+    library_only: bool = False,
+    domain: Optional[str] = None,
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
@@ -294,19 +385,27 @@ def scan_file(
     the formulas found there: several times faster on large files. The
     report's ``quick`` lists what was searched on the sample only.
 
-    ``tolerance`` and ``max_formulas`` are as in :func:`scan`.
+    ``tolerance``, ``max_formulas``, ``max_inputs``, ``max_params``,
+    ``operators``, ``library_only`` and ``domain`` are as in :func:`scan`.
     """
     report = _native.scan_file_json(
         str(path),
         sheet,
         list(ignore),
-        min_match,
-        max_size,
         None if with_ is None else str(with_),
         quick,
         sample,
-        tolerance,
-        max_formulas,
+        _options(
+            min_match=min_match,
+            max_size=max_size,
+            tolerance=tolerance,
+            max_formulas=max_formulas,
+            max_inputs=max_inputs,
+            max_params=max_params,
+            operators=operators,
+            library_only=library_only,
+            domain=domain,
+        ),
     )
     return json.loads(report)
 
@@ -361,3 +460,213 @@ def describe_file(
         str(path), sheet, None if with_ is None else str(with_)
     )
     return json.loads(report)
+
+
+class _Check(TypedDict):
+
+    column: str
+    formula: str
+    inputs: List[str]
+    complexity: int
+    matched_rows: int
+    checked_rows: int
+    #: Rows that break the formula, counted from 1.
+    exception_rows: List[int]
+    #: Each broken row with its values and a ``diagnosis`` when one is found
+    #: (``used 0.1 instead of 0.21``).
+    exceptions: List[dict]
+
+
+class Check(_Check, total=False):
+    """The result of :func:`check` and :func:`fit_shape`: the same fields as
+    one entry of a scan report's ``derived`` list, plus ``constants``."""
+
+    #: The fitted value of each constant of the shape, by name (``None``
+    #: where the formula was simplified and it cannot be told apart).
+    constants: Dict[str, Optional[float]]
+
+
+class LibraryFormula(TypedDict):
+    """One formula of the built-in library."""
+
+    id: str
+    name: str
+    domain: str
+    formula: str
+    variables: List[str]
+
+
+def check(
+    data: Any,
+    column: str,
+    formula: str,
+    *,
+    decimals: Optional[Mapping[str, int]] = None,
+    tolerance: Optional[float] = None,
+) -> Check:
+    """Checks on every row whether ``column`` follows ``formula``, written
+    over the other columns, such as ``"0.21 * net"``.
+
+    Names in the formula that are not columns are constants to fit (at
+    most 4): ``"rate * net"`` finds the rate, and ``constants`` gives it.
+    Rows match within the rounding of the column (its decimals are inferred
+    from the values, or given in ``decimals``), or within ``tolerance``
+    (``0.01`` = 1 %) for measured data.
+
+    Returns the ``formula`` with its constants, ``matched_rows``,
+    ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
+    diagnosis of each in ``exceptions``.
+    """
+    cols = _columns(data)
+    if column not in cols:
+        raise ValueError(f"no numeric column named {column!r}")
+    names = list(cols)
+    decimal_list = [decimals.get(n) for n in names] if decimals else None
+    out = _native.check_json(
+        names, [cols[n] for n in names], column, formula, decimal_list, tolerance
+    )
+    return json.loads(out)
+
+
+def fit_shape(
+    data: Any,
+    column: str,
+    shape: str,
+    *,
+    decimals: Optional[Mapping[str, int]] = None,
+    tolerance: Optional[float] = None,
+) -> Check:
+    """Fits the constants of ``shape``, such as ``"a * x^b"``, so that it
+    computes ``column`` on as many rows as possible, and returns them in
+    ``constants`` (``{"a": 2.0, "b": 1.5}``) with the fitted ``formula``.
+
+    The same as :func:`check`, which also accepts formulas without
+    constants. The fit is robust: rows that break the formula do not pull
+    the constants away.
+    """
+    return check(data, column, shape, decimals=decimals, tolerance=tolerance)
+
+
+def evaluate(data: Any, formula: str) -> "list[float]":
+    """The values of ``formula`` (as written by :func:`search` or a scan,
+    such as ``"0.5 * m * v^2"``) on every row of ``data``, with NaN where it
+    is not defined."""
+    cols = _columns(data)
+    names = list(cols)
+    return _native.evaluate(names, [cols[n] for n in names], formula)
+
+
+def library(domain: Optional[str] = None) -> "list[LibraryFormula]":
+    """The formulas of the built-in library, optionally of one ``domain``
+    (such as ``"finance"`` or ``"mechanics"``): the ones ``scan(...,
+    library_only=True)`` tries."""
+    return json.loads(_native.library_json(domain))
+
+
+class Regressor:
+    """A scikit-learn style estimator: ``Regressor().fit(X, y)`` finds the
+    best formula for ``y`` from the columns of ``X``, and ``predict(X)``
+    computes it.
+
+    ``X`` is a DataFrame, a mapping of column name to values, or a 2-D
+    array (whose columns are called ``x0``, ``x1``, ...). After ``fit``,
+    ``formula_`` is the formula found, ``candidates_`` every candidate, best
+    first, and ``feature_names_in_`` the input names. The parameters are
+    those of :func:`search`.
+
+    Works in scikit-learn pipelines and ``cross_val_score`` without
+    depending on scikit-learn.
+    """
+
+    def __init__(
+        self,
+        max_size: int = 7,
+        max_params: int = 1,
+        max_results: int = 10,
+    ) -> None:
+        self.max_size = max_size
+        self.max_params = max_params
+        self.max_results = max_results
+
+    # scikit-learn's get_params / set_params, for clone and grid search.
+    def get_params(self, deep: bool = True) -> Dict[str, Any]:
+        return {
+            "max_size": self.max_size,
+            "max_params": self.max_params,
+            "max_results": self.max_results,
+        }
+
+    def set_params(self, **params: Any) -> "Regressor":
+        for key, value in params.items():
+            if key not in self.get_params():
+                raise ValueError(f"unknown parameter {key!r}")
+            setattr(self, key, value)
+        return self
+
+    # For scikit-learn before 1.6.
+    _estimator_type = "regressor"
+
+    def __sklearn_tags__(self) -> Any:
+        # The tags of a scikit-learn regressor, without making scikit-learn
+        # a dependency (it is imported only when scikit-learn asks).
+        from sklearn.base import BaseEstimator, RegressorMixin
+
+        class _Like(RegressorMixin, BaseEstimator):
+            pass
+
+        return _Like().__sklearn_tags__()
+
+    def __repr__(self) -> str:
+        args = ", ".join(f"{k}={v!r}" for k, v in self.get_params().items())
+        return f"Regressor({args})"
+
+    @staticmethod
+    def _frame(X: Any) -> "dict[str, list[float]]":
+        if isinstance(X, Mapping) or hasattr(X, "columns"):
+            return _columns(X)
+        rows = X.tolist() if hasattr(X, "tolist") else [list(r) for r in X]
+        if rows and not isinstance(rows[0], (list, tuple)):
+            rows = [[v] for v in rows]
+        width = len(rows[0]) if rows else 0
+        return {f"x{i}": [_float(r[i]) for r in rows] for i in range(width)}
+
+    def fit(self, X: Any, y: Sequence[float]) -> "Regressor":
+        cols = self._frame(X)
+        candidates = search(
+            cols,
+            _values(y),
+            max_size=self.max_size,
+            max_params=self.max_params,
+            max_results=self.max_results,
+        )
+        if not candidates:
+            raise ValueError("no formula found")
+        self.feature_names_in_ = list(cols)
+        self.n_features_in_ = len(cols)
+        self.candidates_ = candidates
+        self.formula_ = candidates[0]["formula"]
+        return self
+
+    def predict(self, X: Any) -> "list[float]":
+        if not hasattr(self, "formula_"):
+            raise ValueError("call fit before predict")
+        cols = self._frame(X)
+        missing = [n for n in self.feature_names_in_ if n not in cols]
+        if missing:
+            raise ValueError(f"missing columns: {', '.join(missing)}")
+        values = evaluate({n: cols[n] for n in self.feature_names_in_}, self.formula_)
+        try:
+            import numpy
+
+            return numpy.asarray(values)  # type: ignore[return-value]
+        except ImportError:
+            return values
+
+    def score(self, X: Any, y: Sequence[float]) -> float:
+        """R² of the predictions, as scikit-learn regressors give."""
+        pred = list(self.predict(X))
+        truth = _values(y)
+        mean = sum(truth) / len(truth)
+        ss_res = sum((t - p) ** 2 for t, p in zip(truth, pred))
+        ss_tot = sum((t - mean) ** 2 for t in truth)
+        return 1.0 - ss_res / ss_tot if ss_tot > 0 else (1.0 if ss_res == 0 else 0.0)
