@@ -157,5 +157,5 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install "./crates/regrex-py[test]" pandas
+      - run: python -m pip install "./crates/regrex-py[test]" pandas polars numpy scikit-learn
       - run: python -m pytest crates/regrex-py/tests -v

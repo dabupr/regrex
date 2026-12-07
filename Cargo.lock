@@ -1122,6 +1122,7 @@ version = "0.2.0"
 dependencies = [
  "pyo3",
  "regrex-core",
+ "regrex-formulas",
  "regrex-io",
  "serde_json",
 ]

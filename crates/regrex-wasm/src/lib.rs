@@ -5,12 +5,13 @@
 //! JSON strings, using the same report format as the command-line tool.
 
 mod chart;
-mod library_search;
+
+use regrex_io::library_search;
 
 use regrex_core::parse::{parse_expr, parse_template};
 use regrex_core::{
     check_formula, explain_column_detailed, find_copies, fit_shape, search, DerivedColumn,
-    Explanation, NearMiss, ScanConfig, ScanEvent, SearchConfig, UnaryOp,
+    Explanation, NearMiss, ScanConfig, ScanEvent, SearchConfig,
 };
 use regrex_io::report::{relations, DerivedJson, EquivalentJson, FitReport, NearMissJson};
 use regrex_io::Loaded;
@@ -234,22 +235,7 @@ impl ExplainOptions {
             config.small_samples = n.min(16);
         }
         if let Some(ops) = &self.operators {
-            for op in ops {
-                if !OPERATORS.contains(&op.as_str()) {
-                    return Err(js_error(format!(
-                        "unknown operator {op:?}, expected one of {}",
-                        OPERATORS.join(" ")
-                    )));
-                }
-            }
-            let has = |name: &str| ops.iter().any(|o| o == name);
-            config.search.binary_ops.retain(|op| has(op.symbol()));
-            config.search.unary_ops.retain(|op| match op {
-                UnaryOp::Neg => has("-"),
-                UnaryOp::Square => has("^"),
-                other => has(other.name()),
-            });
-            config.integer_ops.retain(|op| has(op.symbol()));
+            regrex_io::operators::restrict_operators(&mut config, ops).map_err(js_error)?;
         }
         Ok(config)
     }
@@ -260,11 +246,6 @@ impl ExplainOptions {
 fn explained_well(found: Option<&DerivedColumn>) -> bool {
     found.is_some_and(|d| d.exceptions.len() as f64 <= 0.05 * d.checked as f64)
 }
-
-/// Operator names accepted in [`ExplainOptions::operators`].
-const OPERATORS: [&str; 12] = [
-    "+", "-", "*", "/", "^", "sqrt", "exp", "log", "sin", "cos", "div", "mod",
-];
 
 /// Options for [`Dataset::review`], as JSON.
 #[derive(Deserialize, Default)]

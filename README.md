@@ -129,11 +129,14 @@ regrex.describe_file("track.parquet")                               # no search
 regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 regrex.check_report("next_month.csv", report)                       # saved formulas on new data
 
-best = regrex.search({"m": m, "v": v}, energy)[0]   # also takes pandas DataFrames
+best = regrex.search({"m": m, "v": v}, energy)[0]   # also takes pandas and polars DataFrames
 print(best["formula"])                                # 0.5 * m * v^2
+
+regrex.check(df, "vat", "rate * net")                 # a formula you suspect; fits rate
+model = regrex.Regressor().fit(X, y)                  # scikit-learn style: predict, score, formula_
 ```
 
-`scan` and `scan_file` take the same options as the command line (`min_match`, `tolerance`, `max_formulas`, `max_size`). Wheels for Linux, macOS and Windows, Python 3.9 and later. See the [Python README](crates/regrex-py/README.md).
+`scan` and `scan_file` take the same options as the command line (`min_match`, `tolerance`, `max_formulas`, `max_size`, `max_inputs`, `max_params`, `operators`), and `library_only=True` with an optional `domain` to try only the formulas of the built-in library. Wheels for Linux, macOS and Windows, Python 3.9 and later. See the [Python README](crates/regrex-py/README.md).
 
 ## AI assistants (MCP)
 
