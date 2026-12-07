@@ -1,0 +1,174 @@
+name: SRBench
+
+# The Feynman equations of SRBench (benchmarks/srbench/run.py), split over
+# several runners. It takes too long for every push, so it runs by hand
+# (Actions > SRBench > Run workflow) or when this file or the harness changes.
+# Each engine (a branch, tag or commit) is built once; the harness always comes
+# from the commit that started the run, so engines are compared on the same
+# rows. The summary of the run lists recovered / accurate counts per engine.
+
+on:
+  workflow_dispatch:
+    inputs:
+      engines:
+        description: "Engines to compare: branches, tags or commits, separated by spaces (empty = main and this branch)"
+        default: ""
+      noise:
+        description: "Noise levels, separated by spaces"
+        default: "0 0.01"
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/srbench.yml"
+      - "benchmarks/srbench/run.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  SHARDS: 10
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      engines: ${{ steps.plan.outputs.engines }}
+      noise: ${{ steps.plan.outputs.noise }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - id: plan
+        env:
+          ENGINES: ${{ inputs.engines }}
+          NOISE: ${{ inputs.noise || '0 0.01' }}
+          HERE: ${{ github.sha }}
+        run: |
+          engines="${ENGINES:-main $HERE}"
+          python3 - "$engines" "$NOISE" "$SHARDS" >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, sys
+          engines, noise, shards = sys.argv[1].split(), sys.argv[2].split(), int(sys.argv[3])
+          print("engines=" + json.dumps(list(dict.fromkeys(engines))))
+          print("noise=" + json.dumps(noise))
+          print("shards=" + json.dumps(list(range(1, shards + 1))))
+          EOF
+
+  build:
+    needs: plan
+    strategy:
+      matrix:
+        engine: ${{ fromJSON(needs.plan.outputs.engines) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.engine }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p regrex-cli
+      - id: name
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: echo "name=$(echo "$ENGINE" | tr -c 'A-Za-z0-9._\n-' '_')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: regrex-${{ steps.name.outputs.name }}
+          path: target/release/regrex
+          retention-days: 3
+
+  run:
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ${{ fromJSON(needs.plan.outputs.engines) }}
+        noise: ${{ fromJSON(needs.plan.outputs.noise) }}
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - id: name
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: echo "name=$(echo "$ENGINE" | tr -c 'A-Za-z0-9._\n-' '_')" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v7
+        with:
+          name: regrex-${{ steps.name.outputs.name }}
+          path: target/release
+      - run: chmod +x target/release/regrex
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install sympy
+      - uses: actions/cache@v4
+        with:
+          path: benchmarks/srbench/.cache
+          key: srbench-data-${{ matrix.shard }}-${{ env.SHARDS }}
+          restore-keys: srbench-data-
+      - run: >
+          python benchmarks/srbench/run.py --methods regrex
+          --noise ${{ matrix.noise }} --shard ${{ matrix.shard }}/${{ env.SHARDS }}
+          --results out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: srbench-${{ steps.name.outputs.name }}-${{ matrix.noise }}-${{ matrix.shard }}
+          path: out/*.csv
+          retention-days: 30
+
+  summary:
+    needs: [plan, run]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: srbench-*
+          path: parts
+      - env:
+          ENGINES: ${{ needs.plan.outputs.engines }}
+        run: |
+          python3 - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import csv, json, os, re, statistics
+          from pathlib import Path
+          engines = json.loads(os.environ["ENGINES"])
+          safe = {re.sub(r"[^A-Za-z0-9._-]", "_", e): e for e in engines}
+          rows = {}  # (engine, noise) -> {equation: row}
+          for part in sorted(Path("parts").iterdir()):
+              for f in part.glob("*.csv"):
+                  name = part.name[len("srbench-"):]
+                  engine = next(s for s in sorted(safe, key=len, reverse=True) if name.startswith(s + "-"))
+                  noise = f.stem.split("_", 1)[1]
+                  for r in csv.DictReader(open(f)):
+                      rows.setdefault((safe[engine], noise), {})[r["equation"]] = r
+          out = Path("merged"); out.mkdir()
+          print("| engine | noise | equations | recovered | accurate | median s |")
+          print("|---|---|---|---|---|---|")
+          for (engine, noise), eqs in sorted(rows.items(), key=lambda kv: (kv[0][1], engines.index(kv[0][0]))):
+              rs = list(eqs.values())
+              rec = sum(int(r["recovered"]) for r in rs)
+              acc = sum(int(r["accurate"]) for r in rs)
+              med = statistics.median(float(r["seconds"]) for r in rs)
+              print(f"| {engine} | {noise} | {len(rs)} | {rec} | {acc} | {med:.1f} |")
+              with open(out / f"{re.sub(r'[^A-Za-z0-9._-]', '_', engine)}_{noise}.csv", "w", newline="") as fh:
+                  w = csv.DictWriter(fh, fieldnames=list(rs[0]))
+                  w.writeheader()
+                  w.writerows(sorted(rs, key=lambda r: r["equation"]))
+          if len(engines) == 2:
+              a, b = engines
+              for noise in sorted({n for _, n in rows}):
+                  x, y = rows.get((a, noise), {}), rows.get((b, noise), {})
+                  diff = [(e, x[e]["recovered"], y[e]["recovered"]) for e in sorted(set(x) & set(y)) if x[e]["recovered"] != y[e]["recovered"]]
+                  if diff:
+                      print(f"\n**Noise {noise}, recovered changes ({a} → {b})**\n")
+                      for e, u, v in diff:
+                          print(f"- {e}: {'✓' if u == '1' else '✗'} → {'✓' if v == '1' else '✗'} `{y[e]['found']}`")
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: srbench-results
+          path: merged/*.csv
+          retention-days: 90

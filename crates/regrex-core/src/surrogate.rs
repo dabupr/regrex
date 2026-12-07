@@ -14,6 +14,15 @@ const MAX_ROWS: usize = 500;
 const WIDTHS: [f64; 8] = [0.7, 1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0];
 /// Regularisations tried (on a target scaled to unit variance).
 const RIDGES: [f64; 4] = [1e-10, 1e-8, 1e-6, 1e-4];
+/// Stronger ones also tried on noisy data, where the best ridge is about the
+/// share of the variance that is noise.
+const NOISY_RIDGES: [f64; 2] = [1e-3, 1e-2];
+
+/// Above this cross-validated error (normalised), the model is too rough
+/// to measure noise.
+const NOISE_GATE: f64 = 2e-2;
+/// Normalised noise below this is rounding, not noise.
+const MIN_NOISE: f64 = 1e-10;
 
 /// A fitted smooth model of `y = f(x)`.
 #[derive(Debug, Clone)]
@@ -34,6 +43,15 @@ pub struct Surrogate {
     /// Mean squared error on held-out rows, divided by the variance of the
     /// target: 0 is perfect, 1 is no better than the mean.
     pub holdout_nmse: f64,
+    /// The regularisation picked.
+    pub ridge: f64,
+    /// Five-fold cross-validated error (normalised like `holdout_nmse`);
+    /// `NaN` unless fitted by [`Surrogate::fit_measuring_noise`].
+    pub cv_nmse: f64,
+    /// The same, with each fold trained on half as many rows.
+    pub cv_half_nmse: f64,
+    /// Variance of the target on the rows modelled.
+    pub target_variance: f64,
 }
 
 impl Surrogate {
@@ -45,7 +63,30 @@ impl Surrogate {
     /// predicts held-out rows better is kept: products of powers, which span
     /// orders of magnitude, are flat in log space.
     pub fn fit(inputs: &[Vec<f64>], target: &[f64]) -> Option<Surrogate> {
-        let plain = Self::fit_with(inputs, target, vec![false; inputs.len()], None);
+        Self::fit_inner(inputs, target, false, false)
+    }
+
+    /// [`Surrogate::fit`] for data known to be noisy: stronger
+    /// regularisations are tried too.
+    pub fn fit_noisy(inputs: &[Vec<f64>], target: &[f64]) -> Option<Surrogate> {
+        Self::fit_inner(inputs, target, true, false)
+    }
+
+    /// [`Surrogate::fit`], also measuring the noise on the target (see
+    /// [`Surrogate::noise_variance`]): the stronger regularisations of
+    /// [`Surrogate::fit_noisy`] are tried, and ten more fits measure it.
+    pub fn fit_measuring_noise(inputs: &[Vec<f64>], target: &[f64]) -> Option<Surrogate> {
+        Self::fit_inner(inputs, target, true, true)
+    }
+
+    fn fit_inner(
+        inputs: &[Vec<f64>],
+        target: &[f64],
+        noisy: bool,
+        noise: bool,
+    ) -> Option<Surrogate> {
+        let opts = (noisy, noise);
+        let plain = Self::fit_with(inputs, target, vec![false; inputs.len()], None, opts);
         let sign = if target.iter().all(|&v| v > 0.0) {
             Some(1.0)
         } else if target.iter().all(|&v| v < 0.0) {
@@ -57,7 +98,7 @@ impl Surrogate {
             return plain;
         };
         let log_inputs = inputs.iter().map(|c| c.iter().all(|&v| v > 0.0)).collect();
-        let logged = Self::fit_with(inputs, target, log_inputs, Some(sign));
+        let logged = Self::fit_with(inputs, target, log_inputs, Some(sign), opts);
         match (plain, logged) {
             (Some(a), Some(b)) => Some(if b.holdout_nmse < a.holdout_nmse {
                 b
@@ -73,6 +114,7 @@ impl Surrogate {
         target: &[f64],
         log_inputs: Vec<bool>,
         log_target: Option<f64>,
+        (noisy, measure_noise): (bool, bool),
     ) -> Option<Surrogate> {
         let n_all = target.len();
         let d = inputs.len();
@@ -152,7 +194,10 @@ impl Surrogate {
         let base = (d as f64).sqrt() / 2.0;
         let grid: Vec<(f64, f64)> = WIDTHS
             .iter()
-            .flat_map(|&w| RIDGES.iter().map(move |&r| (w * base, r)))
+            .flat_map(|&w| {
+                let strong: &[f64] = if noisy { &NOISY_RIDGES } else { &[] };
+                RIDGES.iter().chain(strong).map(move |&r| (w * base, r))
+            })
             .collect();
         let try_one = |&(width, ridge): &(f64, f64)| -> Option<(f64, f64, f64)> {
             let w = fit_weights(&train, &t_train, d, width, ridge)?;
@@ -182,6 +227,46 @@ impl Surrogate {
             .flatten()
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
         let weights = fit_weights(&rows, &t, d, width, ridge)?;
+        // Five-fold errors with these settings, on all the training rows and
+        // on half of them: see `Surrogate::noise_nmse`.
+        let cross = |half: bool| -> f64 {
+            let fold = |f: usize| -> Option<f64> {
+                let train_idx: Vec<usize> = (0..n)
+                    .filter(|i| i % 5 != f)
+                    .enumerate()
+                    .filter(|(k, _)| !half || k % 2 == 0)
+                    .map(|(_, i)| i)
+                    .collect();
+                let valid_idx: Vec<usize> = (0..n).filter(|i| i % 5 == f).collect();
+                let train = sub(&train_idx);
+                let tt: Vec<f64> = train_idx.iter().map(|&i| t[i]).collect();
+                let w = fit_weights(&train, &tt, d, width, ridge)?;
+                Some(
+                    valid_idx
+                        .iter()
+                        .map(|&i| {
+                            let p =
+                                back(predict_std(&train, &w, d, width, &rows[i * d..(i + 1) * d]));
+                            (p - target[pick[i]]).powi(2)
+                        })
+                        .sum(),
+                )
+            };
+            #[cfg(feature = "parallel")]
+            let sums: Vec<Option<f64>> = {
+                use rayon::prelude::*;
+                (0..5).into_par_iter().map(fold).collect()
+            };
+            #[cfg(not(feature = "parallel"))]
+            let sums: Vec<Option<f64>> = (0..5).map(fold).collect();
+            let total: Option<f64> = sums.into_iter().sum();
+            total.map_or(f64::INFINITY, |s| s / n as f64 / y_var)
+        };
+        let (cv_nmse, cv_half_nmse) = if measure_noise {
+            (cross(false), cross(true))
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         Some(Surrogate {
             x_mean,
             x_scale,
@@ -194,7 +279,33 @@ impl Surrogate {
             log_inputs,
             log_target,
             holdout_nmse,
+            ridge,
+            cv_nmse,
+            cv_half_nmse,
+            target_variance: y_var,
         })
+    }
+
+    /// The variance of the noise on the target, estimated from how the
+    /// model's error changes with the number of rows it learns from; 0 when
+    /// the data looks exact or the model is too rough to tell.
+    ///
+    /// The cross-validated error is the noise plus the model's own error,
+    /// and only the latter shrinks with more rows: about halved when the
+    /// rows are doubled (and much more on smooth exact data). So
+    /// `2 * cv - cv_half` measures the noise. When the half-size error is
+    /// more than 1.75 times the full one, the model's error dominates and
+    /// nothing is claimed.
+    pub fn noise_variance(&self) -> f64 {
+        let (cv, half) = (self.cv_nmse, self.cv_half_nmse);
+        if !(cv.is_finite() && half.is_finite()) || cv <= 0.0 || cv > NOISE_GATE {
+            return 0.0;
+        }
+        let noise = 2.0 * cv - half;
+        if noise < 0.25 * cv || noise < MIN_NOISE {
+            return 0.0;
+        }
+        noise * self.target_variance
     }
 
     /// The model's value at one point (one value per input).
