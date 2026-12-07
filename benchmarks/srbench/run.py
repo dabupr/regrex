@@ -4,6 +4,7 @@
     python benchmarks/srbench/run.py                 # every equation, 0 % and 1 % noise
     python benchmarks/srbench/run.py --only I_6_2a   # some equations
     python benchmarks/srbench/run.py --methods regrex
+    python benchmarks/srbench/run.py --shard 2/8 --results /tmp/out   # an eighth of them
 
 Needs `pmlb`-free internet access to raw.githubusercontent.com and
 media.githubusercontent.com (the datasets are cached in
@@ -282,6 +283,8 @@ def main() -> None:
     ap.add_argument("--methods", nargs="*", default=["regrex", "gplearn"])
     ap.add_argument("--max-size", type=int, default=7, help="Regrex formula size")
     ap.add_argument("--generations", type=int, default=20, help="gplearn generations")
+    ap.add_argument("--shard", help="K/N: only every N-th equation, starting at the K-th (1-based)")
+    ap.add_argument("--results", type=Path, default=RESULTS, help="folder for the CSV files")
     args = ap.parse_args()
 
     import sympy as sp  # noqa: F401  (fail early)
@@ -290,10 +293,13 @@ def main() -> None:
     if args.only:
         wanted = {n if n.startswith("feynman_") else f"feynman_{n}" for n in args.only}
         names = [n for n in names if n in wanted]
-    RESULTS.mkdir(exist_ok=True)
+    if args.shard:
+        k, n = (int(x) for x in args.shard.split("/"))
+        names = names[k - 1 :: n]
+    args.results.mkdir(parents=True, exist_ok=True)
     for method in args.methods:
         for noise in args.noise:
-            out = RESULTS / f"{method}_{noise:g}.csv"
+            out = args.results / f"{method}_{noise:g}.csv"
             done = {}
             if out.exists():
                 with open(out) as f:
