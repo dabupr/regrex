@@ -147,6 +147,10 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - name: npm package
+        run: |
+          node scripts/build-npm.mjs
+          cd ../target/npm/regrex-wasm && npm pack --dry-run
 
   python:
     strategy:
