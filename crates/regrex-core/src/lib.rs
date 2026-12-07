@@ -46,6 +46,7 @@ pub mod linear;
 pub mod parse;
 pub mod placeholders;
 pub mod profile;
+pub mod program;
 pub mod progress;
 pub mod progressive;
 pub mod regime;

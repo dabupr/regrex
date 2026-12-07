@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `regrex mcp` reports progress and can be stopped: with `_meta.progressToken`, `scan_dataset` sends `notifications/progress` as each column is done; `notifications/cancelled` stops the scan, and `time_limit_s` stops it after that many seconds. A stopped scan returns what it found, with `partial` (`reason`, `not_searched`). Requests such as `ping` are answered while a tool runs. In the library, `SearchConfig::stop` (a `Stop` switch, with an optional time limit) stops a search or a scan within about a second; `ScanResult::stopped` and `QuickScan::stopped` list the columns cut short ([#132](https://github.com/dabupr/regrex/issues/132)).
 
+### Changed
+
+- Formulas are evaluated as compiled programs: `Expr::eval` turns the tree into a flat list of instructions run on blocks of 256 rows over buffers each thread reuses, instead of allocating a column of values for every node (`regrex_core::program::Program`, which a fit compiles once for all its iterations). Arithmetic formulas evaluate 2 to 5 times faster (`(x + y) * (y - z) / (x * z + 1) + x / y`: 5.2 ms to 1.0 ms on 250,000 rows), formulas dominated by `exp`, `log` or `sin` about 1.1 to 1.4 times. Values are bit for bit the same, so results do not change. Whole scans barely get faster: most of their time goes to `exp`, `log` and trigonometric functions inside fits and to the smooth model used to split long formulas, which this does not touch (part of [#73](https://github.com/dabupr/regrex/issues/73)).
+
 ### Security
 
 - `regrex mcp` only reads files inside the folders it is allowed to (`--allow <folder>`, repeatable; by default the folder it is started in, `--allow /` for any file) and no larger than `--max-file-size` (default 2GB). Paths are resolved first, so `..` and symbolic links cannot lead out, and a file outside is refused without saying whether it exists. This covers `path`, `with` and `report_path` ([#133](https://github.com/dabupr/regrex/issues/133)).

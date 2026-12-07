@@ -1095,7 +1095,8 @@ fn residuals_for<'e>(
     cols: &'e [Vec<f64>],
     y: &'e [f64],
 ) -> impl Fn(&[f64]) -> Option<Vec<f64>> + 'e {
-    move |p: &[f64]| Context::projected_residuals(&e.eval(cols, p, y.len()), y)
+    let program = crate::program::Program::compile(e);
+    move |p: &[f64]| Context::projected_residuals(&program.eval(cols, p, y.len()), y)
 }
 
 /// `a·g + b`, leaving out `a` when it is 1 and `b` when it is 0.
