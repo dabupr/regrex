@@ -32,6 +32,26 @@ print(info["structure"]["groups"], info["structure"]["order"])
 # with the rows of a second file matched on the columns both have.
 report = regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 print(report["joined"]["keys"], report["quick"]["sample_rows"])
+
+# Check a formula you suspect; names that are not columns are fitted.
+result = regrex.check(df, "vat", "rate * net")
+print(result["constants"], result["exception_rows"])  # {'rate': 0.21} [42]
+regrex.fit_shape(df, "period", "a * axis^b")["constants"]
+
+# Only the formulas of the built-in library (fast, and each has a name).
+regrex.scan(df, library_only=True, domain="finance")
+regrex.library("finance")  # what it tries
+
+# Narrow the search.
+regrex.scan(df, operators=["+", "-", "*", "/"], max_inputs=4, max_params=1)
+
+# A scikit-learn style estimator (works in pipelines and cross_val_score).
+model = regrex.Regressor(max_size=7).fit(X, y)
+print(model.formula_)
+y_pred = model.predict(X_new)
+regrex.evaluate({"m": m, "v": v}, "0.5 * m * v^2")
 ```
+
+Data can be a pandas or polars DataFrame or a dict of lists or NumPy arrays; numeric columns are read in one step rather than cell by cell.
 
 Results are plain dictionaries with the same fields as the `--json` output of the `regrex` command-line tool.

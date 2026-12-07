@@ -308,27 +308,10 @@ impl Expr {
     ///
     /// `columns[i]` holds the values of input `i`; all columns must have
     /// `n_rows` values.
+    /// To evaluate the same formula many times (with other parameters),
+    /// compile it once with [`crate::program::Program::compile`].
     pub fn eval(&self, columns: &[Vec<f64>], params: &[f64], n_rows: usize) -> Vec<f64> {
-        match self {
-            Expr::Var(i) => columns[*i].clone(),
-            Expr::Const(c) => vec![*c; n_rows],
-            Expr::Param(i) => vec![params[*i]; n_rows],
-            Expr::Unary(op, a) => {
-                let mut v = a.eval(columns, params, n_rows);
-                for x in &mut v {
-                    *x = op.apply(*x);
-                }
-                v
-            }
-            Expr::Binary(op, a, b) => {
-                let mut va = a.eval(columns, params, n_rows);
-                let vb = b.eval(columns, params, n_rows);
-                for (x, y) in va.iter_mut().zip(&vb) {
-                    *x = op.apply(*x, *y);
-                }
-                va
-            }
-        }
+        crate::program::Program::compile(self).eval(columns, params, n_rows)
     }
 
     /// Displays the expression using the given variable names.

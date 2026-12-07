@@ -70,14 +70,16 @@ Products of powers with any number of inputs, such as `n * kb * T / V`, are foun
 
 | Method | Noise | Recovered | Accurate (R² ≥ 0.999) | Median time per equation |
 |---|---|---|---|---|
-| Regrex | 0 | **74 / 119 (62%)** | 86 / 119 | 34 s |
+| Regrex | 0 | **74 / 119 (62%)** | 84 / 119 | 36 s |
+| Regrex | 1% | **57 / 119 (48%)** | 73 / 119 | 63 s |
+| Regrex (before the noise estimate, 2026-12-07) | 1% | 49 / 119 (41%) | 61 / 119 | 159 s |
 | Regrex (before splitting, 2026-11-30) | 0 | 47 / 119 (39%) | 52 / 119 | 46 s |
 | Regrex (before splitting, 2026-11-30) | 1% | 35 / 119 (29%) | 42 / 119 | 49 s |
 | PySR | 0 | 66 / 119 (55%) | **98 / 119** | 60 s |
 | PySR | 1% | 49 / 119 (41%) | 94 / 119 | 60 s |
 | gplearn | 0 | 13 / 119 (11%) | 19 / 119 | 6 s |
 
-Measured on 2026-12-01 (Regrex) and 2026-11-30 (gplearn) on a 4-core cloud machine, and on 2026-12-01 (PySR, 8 threads) on a laptop with an AMD Ryzen 5 3500U. Without noise, 60 equations are recovered by both Regrex and PySR, 14 by Regrex only and 6 by PySR only. PySR finds more formulas that fit well but are not the true one; with more time than 60 s it would likely recover more, and the [SRBench paper](https://arxiv.org/abs/2107.14351) gives it and other methods a much larger budget, so compare with care. Regrex was also improved while looking at these equations, so a set it has not seen, such as SRBench's Strogatz equations, would be a fairer test.
+Measured on 2026-12-07 (Regrex, on GitHub's 4-core runners with the SRBench workflow, `.github/workflows/srbench.yml`), on 2026-11-30 (gplearn) on a 4-core cloud machine, and on 2026-12-01 (PySR, 8 threads) on a laptop with an AMD Ryzen 5 3500U. Without noise, 60 equations are recovered by both Regrex and PySR, 14 by Regrex only and 6 by PySR only. PySR finds more formulas that fit well but are not the true one; with more time than 60 s it would likely recover more, and the [SRBench paper](https://arxiv.org/abs/2107.14351) gives it and other methods a much larger budget, so compare with care. Regrex was also improved while looking at these equations, so a set it has not seen, such as SRBench's Strogatz equations, would be a fairer test.
 
 Recovery falls with the number of variables:
 
@@ -87,6 +89,8 @@ Recovery falls with the number of variables:
 | Before splitting | 14 / 16 | 17 / 37 | 11 / 32 | 4 / 20 | 1 / 14 |
 
 Long formulas are split into smaller searches, as AI Feynman does ([#141](https://github.com/dabupr/regrex/issues/141)). When no formula of size 7 fits and there are at least 100 rows, Regrex fits a smooth model of the target (kernel ridge regression, also in log space when the target keeps one sign) and asks it questions the rows cannot answer: does the target depend on `x` and `y` only through `x - y`, `x + y`, `x * y` or `x / y`? Is it `g(some inputs) + h(the rest)`, or `g * h`? A split found this way turns one large search into two small ones, each solved the same way, and the target squared or inverted is tried too. The joined formula is refitted on the rows and only kept if it is exact, so the smooth model never decides the answer. That is how `m / 2 * (v^2 + u^2 + w^2)`, `m1 * m2 * G / ((x1 - x2)^2 + (y1 - y2)^2 + (z1 - z2)^2)` and `m_0 / sqrt(1 - v^2 / c^2)` are now found.
+
+With noise no formula fits exactly, so Regrex estimates how much noise the target carries ([#152](https://github.com/dabupr/regrex/issues/152)): the smooth model is cross-validated on all the rows and on half of them, and the part of the error that does not shrink with more rows is the noise. A formula whose error is within that noise counts as exact, the simplest such formula wins, and the split into smaller searches stops as soon as one is found. Ranking by relative error is only used when the errors grow with the size of the target ([#153](https://github.com/dabupr/regrex/issues/153)). At 1% noise this recovers 8 more equations, such as `0.5 * k_spring * x^2` and `mom * sqrt(Bx^2 + By^2 + Bz^2)`, in less time, and changes nothing without noise.
 
 Of the 45 misses, 12 are still accurate (R² ≥ 0.999) with a formula that is not the true one, such as `m_0 * v / cos(v / c)` for `m_0 * v / sqrt(1 - v^2 / c^2)`. The rest are nested formulas such as Planck's law, with a sum inside an exponential, and products of three or more factors that are themselves sums.
 

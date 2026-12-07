@@ -211,3 +211,129 @@ def test_check_report_on_a_new_file(tmp_path):
     assert regrex.check_report(str(old), saved_path)["checks"][0]["status"] == "holds"
     with pytest.raises(ValueError):
         regrex.check_report(str(new), {"nothing": []})
+
+
+def _invoices():
+    import csv
+
+    rows = list(csv.DictReader(open(DATA / "invoices.csv", newline="")))
+    return {k: [float(r[k]) for r in rows] for k in ("price", "quantity", "net", "vat", "total")}
+
+
+def test_check_finds_the_broken_row():
+    result = regrex.check(_invoices(), "vat", "0.21 * net")
+    assert result["formula"] == "0.21 * net"
+    assert result["exception_rows"] == [42]
+    assert result["exceptions"][0]["diagnosis"]["description"] == "used 0.1 instead of 0.21"
+    assert "constants" not in result
+
+
+def test_check_fits_a_rate():
+    result = regrex.check(_invoices(), "vat", "rate * net")
+    assert result["formula"] == "0.21 * net"
+    assert result["constants"] == {"rate": pytest.approx(0.21)}
+    assert result["exception_rows"] == [42]
+
+
+def test_fit_shape_finds_a_power_law():
+    x = [1.0 + 0.37 * i for i in range(40)]
+    y = [2.5 * v**1.5 for v in x]
+    result = regrex.fit_shape({"x": x, "y": y}, "y", "a * x^b")
+    assert result["constants"]["a"] == pytest.approx(2.5)
+    assert result["constants"]["b"] == pytest.approx(1.5)
+    assert result["matched_rows"] == 40
+
+
+def test_check_rejects_unknown_columns():
+    with pytest.raises(ValueError):
+        regrex.check({"x": [1.0, 2.0]}, "y", "x")
+    with pytest.raises(ValueError):
+        regrex.check({"x": [1.0, 2.0], "y": [2.0, 4.0]}, "y", "a * b * c * d * e * x")
+
+
+def test_evaluate():
+    assert regrex.evaluate({"m": [2.0, 4.0], "v": [3.0, 1.0]}, "0.5 * m * v^2") == [9.0, 2.0]
+
+
+def test_library_lists_formulas_by_domain():
+    everything = regrex.library()
+    finance = regrex.library("finance")
+    assert 0 < len(finance) < len(everything)
+    assert all(f["domain"] == "finance" for f in finance)
+    assert {"id", "name", "formula", "variables"} <= set(finance[0])
+    with pytest.raises(ValueError):
+        regrex.library("astrology")
+
+
+def test_scan_library_only():
+    invoices = _invoices()
+    report = regrex.scan({k: invoices[k] for k in ("net", "vat")}, library_only=True)
+    vat = next(d for d in report["derived"] if d["column"] == "vat")
+    assert vat["formula"] == "0.21 * net"
+    assert vat["exception_rows"] == [42]
+    with pytest.raises(ValueError):
+        regrex.scan(_invoices(), library_only=True, domain="astrology")
+    with pytest.raises(ValueError):
+        regrex.scan(_invoices(), domain="finance")
+
+
+def test_scan_file_library_only():
+    report = regrex.scan_file(DATA / "invoices.csv", ignore=["invoice"], library_only=True, domain="finance")
+    formulas = {d["column"]: d["formula"] for d in report["derived"]}
+    assert formulas["subtotal"] == "price * quantity"
+    assert formulas["total"] in ("net + vat", "1.21 * net")
+
+
+def test_scan_operators_and_inputs():
+    data = _invoices()
+    report = regrex.scan(data, operators=["+", "*"], max_inputs=3, max_params=1)
+    total = next(d for d in report["derived"] if d["column"] == "total")
+    assert total["formula"] in ("net + vat", "vat + net")
+    with pytest.raises(ValueError):
+        regrex.scan(data, operators=["tan"])
+    with pytest.raises(ValueError):
+        regrex.scan(data, max_inputs=0)
+
+
+def test_numpy_and_polars_inputs():
+    np = pytest.importorskip("numpy")
+    m = np.array([1.0, 2.5, 4.0, 0.8, 7.2, 3.3, 5.1, 9.0])
+    v = np.array([3.0, 1.2, 7.5, 12.0, 0.6, 4.4, 2.2, 5.0])
+    best = regrex.search({"m": m, "v": v}, 0.5 * m * v * v, target_name="E")[0]
+    assert best["formula"] == "0.5 * m * v^2"
+    pl = pytest.importorskip("polars")
+    frame = pl.DataFrame({"m": m, "v": v, "E": 0.5 * m * v * v, "name": [str(i) for i in range(8)]})
+    report = regrex.scan(frame)
+    assert any(d["column"] == "E" for d in report["derived"])
+
+
+def test_regressor_fits_and_predicts():
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(1)
+    X = rng.uniform(1, 5, size=(60, 2))
+    y = 3.0 * X[:, 0] / X[:, 1]
+    model = regrex.Regressor(max_size=5).fit(X, y)
+    assert model.formula_ == "3 * x0 / x1"
+    assert model.feature_names_in_ == ["x0", "x1"]
+    pred = model.predict(X[:5])
+    assert np.allclose(pred, y[:5])
+    assert model.score(X, y) == pytest.approx(1.0)
+    assert model.get_params()["max_size"] == 5
+    assert model.set_params(max_size=6).max_size == 6
+    with pytest.raises(ValueError):
+        regrex.Regressor().predict(X)
+
+
+def test_regressor_in_a_scikit_learn_pipeline():
+    sklearn = pytest.importorskip("sklearn")
+    from sklearn.base import clone
+    from sklearn.model_selection import cross_val_score
+
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(2)
+    X = rng.uniform(1, 5, size=(80, 2))
+    y = X[:, 0] ** 2 + X[:, 1]
+    assert clone(regrex.Regressor(max_size=5)).max_size == 5
+    scores = cross_val_score(regrex.Regressor(max_size=5), X, y, cv=3)
+    assert min(scores) > 0.999
+    assert sklearn
