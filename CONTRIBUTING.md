@@ -32,6 +32,47 @@ npm run build      # production build in web/dist
 npx playwright install chromium && npm test   # end-to-end tests
 ```
 
+## Adding formulas to the library
+
+The easiest first contribution needs no Rust: add the formulas of your field to the library of known formulas. Regrex uses it to tell a person that a formula found in their data is a known one ("known formula: Kinetic energy"), and to learn which operators and constants are common in each domain.
+
+The library is one TOML file per domain in [`crates/regrex-formulas/library/`](crates/regrex-formulas/library). Each formula is a `[[formula]]` block:
+
+```toml
+[[formula]]
+id = "kinetic_energy"
+name = "Kinetic energy"
+expr = "0.5 * m * v^2"
+output = { symbol = "E_k", name = "kinetic energy", unit = "J" }
+variables = [
+  { symbol = "m", name = "mass", unit = "kg", aliases = ["mass"] },
+  { symbol = "v", name = "speed", unit = "m/s", aliases = ["speed", "velocity"] },
+]
+tags = ["mechanics", "energy"]
+source = { title = "Kinetic energy (Wikipedia)", url = "https://en.wikipedia.org/wiki/Kinetic_energy" }
+checks = [{ inputs = [2, 3], output = 9 }]
+```
+
+Then check it:
+
+```sh
+cargo test -p regrex-formulas --test library
+```
+
+The test lists every problem: unknown names, units that do not match on both sides, worked examples (`checks`) that give another result, duplicate ids. The [library README](crates/regrex-formulas/README.md) has the full format: functions, units, constants and what is checked.
+
+What makes a good formula:
+
+- **Used in practice.** A formula people compute in spreadsheets, reports or lab notebooks (a margin, a dose, a pipe flow) is worth more than a textbook curiosity.
+- **With a reference.** A `source` with a title and an `https://` link: a standard, a textbook, a reputable page.
+- **With units.** SI units where they apply; for empirical formulas whose coefficients carry units, declare the variables as `1` and give the expected unit in the name (`height in cm`).
+- **With worked examples.** At least one `checks` entry, ideally taken from the reference.
+- **With aliases.** The column names people really use (`speed`, `velocity`, `v`), so Regrex can match a file's columns.
+
+A file of a new domain is welcome too: copy the header of an existing one and add it to the table in the library README.
+
+Not sure how to write a formula? Open an issue with the **Add a known formula** template (one formula) or **Add formulas from my field** (a list), and someone will help.
+
 ## Before opening a pull request
 
 Run the same checks as CI:
