@@ -1,0 +1,35 @@
+name: Add formulas from my field
+description: Propose a set of formulas people in your field use every day
+labels: ["area: library", "good first issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The library is where Regrex learns that a formula found in a spreadsheet is a known one. Formulas that people really compute in your field (hydraulics, photography, nursing, logistics...) make it useful to them.
+
+        You can open the pull request yourself: each formula is one block of TOML, checked by `cargo test -p regrex-formulas --test library`. See [Adding formulas to the library](https://github.com/dabupr/regrex/blob/main/CONTRIBUTING.md#adding-formulas-to-the-library).
+  - type: input
+    id: field
+    attributes:
+      label: Field
+      placeholder: "Photography"
+    validations:
+      required: true
+  - type: textarea
+    id: formulas
+    attributes:
+      label: Formulas
+      description: One per line, with the units of each variable and a reference if you have one.
+      placeholder: |
+        Exposure value: EV = log2(N^2 / t)   (N: f-number, t: seconds)   https://en.wikipedia.org/wiki/Exposure_value
+        Hyperfocal distance: H = f^2 / (N * c) + f   (f, c: mm)
+    validations:
+      required: true
+  - type: dropdown
+    id: pr
+    attributes:
+      label: Will you open the pull request?
+      options:
+        - Yes, I will add them
+        - I would like help
+        - No, please add them
