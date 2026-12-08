@@ -14,7 +14,7 @@
 //! plausible is left to the reader.
 
 use crate::report::{
-    DerivedJson, NearMissJson, QuickJson, RangeJson, StructureJson, TextRelationJson,
+    DerivedJson, NearMissJson, QuickJson, RangeJson, StructureJson, TextRelationJson, WhenJson,
 };
 use crate::Loaded;
 use regrex_core::{find_copies, inputs_tried, DerivedColumn, NearMiss, ScanConfig, Table};
@@ -144,6 +144,10 @@ pub struct AgentFormula {
     /// matches: outside them a new value is an extrapolation.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checked_range: Vec<RangeJson>,
+    /// When the formula is a product with a 0/1 column, the formula where
+    /// that column is 1 (it is 0 elsewhere).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<WhenJson>,
     /// Rows that follow neither formula.
     pub wrong_count: usize,
     /// The first of them (1 = first row after the header), with what is
@@ -694,6 +698,7 @@ fn formula(
         other: json.other.map(agent_other),
         more: json.more_formulas.into_iter().map(agent_other).collect(),
         checked_range: json.checked_range,
+        when: json.when,
         wrong_count: wrong_rows.len(),
         wrong,
         equivalent: Vec::new(),

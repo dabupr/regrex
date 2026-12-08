@@ -582,3 +582,32 @@ fn formulas_report_the_range_they_were_checked_on() {
     std::fs::remove_file(&report_path).unwrap();
     std::fs::remove_file(&csv_path).unwrap();
 }
+
+#[test]
+fn products_with_an_on_off_column_are_said_as_conditions() {
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/flags.csv", "--json"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let heat = derived(&report, "heat");
+    assert_eq!(heat["formula"], "2.5 * brake_on * speed");
+    assert_eq!(
+        heat["when"],
+        serde_json::json!({ "column": "brake_on", "formula": "2.5 * speed" })
+    );
+    // Not a cutting speed with pi = 2.5.
+    assert!(heat["known"].is_null());
+    assert_eq!(
+        derived(&report, "lamp")["when"],
+        serde_json::json!({ "column": "light_on", "formula": "1 + track_code" })
+    );
+
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/flags.csv"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("that is: 1 + track_code when light_on = 1, else 0"),
+        "{stdout}"
+    );
+    // Formulas without such a column have no `when`.
+    let invoices = scan_json("tests/invoices.csv");
+    assert!(derived(&invoices, "vat").get("when").is_none());
+}
