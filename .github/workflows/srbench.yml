@@ -1,8 +1,10 @@
 name: SRBench
 
 # The Feynman equations of SRBench (benchmarks/srbench/run.py), split over
-# several runners. It takes too long for every push, so it runs by hand
-# (Actions > SRBench > Run workflow) or when this file or the harness changes.
+# several runners. It takes hours, so it runs by hand (Actions > SRBench > Run
+# workflow), or on main when this file or the harness changes. On every
+# branch, a rebase over a change of these files started it again and its
+# twenty jobs held the runners that pull requests wait for.
 # Each engine (a branch, tag or commit) is built once; the harness always comes
 # from the commit that started the run, so engines are compared on the same
 # rows. The summary of the run lists recovered / accurate counts per engine.
@@ -17,7 +19,7 @@ on:
         description: "Noise levels, separated by spaces"
         default: "0 0.01"
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - ".github/workflows/srbench.yml"
       - "benchmarks/srbench/run.py"
