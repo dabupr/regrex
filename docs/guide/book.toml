@@ -1,0 +1,9 @@
+[book]
+title = "Regrex user guide"
+authors = ["Regrex contributors"]
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/dabupr/regrex"
+site-url = "/regrex/guide/"
