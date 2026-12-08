@@ -70,16 +70,16 @@ Products of powers with any number of inputs, such as `n * kb * T / V`, are foun
 
 | Method | Noise | Recovered | Accurate (R² ≥ 0.999) | Median time per equation |
 |---|---|---|---|---|
-| Regrex | 0 | **74 / 119 (62%)** | 84 / 119 | 36 s |
+| Regrex | 0 | **76 / 119 (64%)** | 84 / 119 | 36 s |
 | Regrex | 1% | **57 / 119 (48%)** | 73 / 119 | 63 s |
 | Regrex (before the noise estimate, 2026-12-07) | 1% | 49 / 119 (41%) | 61 / 119 | 159 s |
 | Regrex (before splitting, 2026-11-30) | 0 | 47 / 119 (39%) | 52 / 119 | 46 s |
 | Regrex (before splitting, 2026-11-30) | 1% | 35 / 119 (29%) | 42 / 119 | 49 s |
-| PySR | 0 | 66 / 119 (55%) | **98 / 119** | 60 s |
+| PySR | 0 | 68 / 119 (57%) | **98 / 119** | 60 s |
 | PySR | 1% | 49 / 119 (41%) | 94 / 119 | 60 s |
 | gplearn | 0 | 13 / 119 (11%) | 19 / 119 | 6 s |
 
-Measured on 2026-12-07 (Regrex, on GitHub's 4-core runners with the SRBench workflow, `.github/workflows/srbench.yml`), on 2026-11-30 (gplearn) on a 4-core cloud machine, and on 2026-12-01 (PySR, 8 threads) on a laptop with an AMD Ryzen 5 3500U. Without noise, 60 equations are recovered by both Regrex and PySR, 14 by Regrex only and 6 by PySR only. PySR finds more formulas that fit well but are not the true one; with more time than 60 s it would likely recover more, and the [SRBench paper](https://arxiv.org/abs/2107.14351) gives it and other methods a much larger budget, so compare with care. Regrex was also improved while looking at these equations, so a set it has not seen, such as SRBench's Strogatz equations, would be a fairer test.
+Measured on 2026-12-07 (Regrex, on GitHub's 4-core runners with the SRBench workflow, `.github/workflows/srbench.yml`), on 2026-11-30 (gplearn) on a 4-core cloud machine, and on 2026-12-01 (PySR, 8 threads) on a laptop with an AMD Ryzen 5 3500U. Without noise, 61 equations are recovered by both Regrex and PySR, 15 by Regrex only and 7 by PySR only (in the saved results, where Regrex has 76). The counts without noise were checked again on 2026-12-08 after the symbolic check stopped missing equal formulas written differently (`-log(V1 / V2)` for `log(V2 / V1)`, `d^1.5 / (sqrt(G) * sqrt(m1 + m2))` for `d^(3/2) / sqrt(G * (m1 + m2))`): 2 more for Regrex and 2 more for PySR (`python benchmarks/srbench/run.py --rescore`), none fewer. PySR finds more formulas that fit well but are not the true one; with more time than 60 s it would likely recover more, and the [SRBench paper](https://arxiv.org/abs/2107.14351) gives it and other methods a much larger budget, so compare with care. Regrex was also improved while looking at these equations, so a set it has not seen, such as SRBench's Strogatz equations, would be a fairer test.
 
 Recovery falls with the number of variables:
 

@@ -5,6 +5,11 @@
     python benchmarks/srbench/run.py --only I_6_2a   # some equations
     python benchmarks/srbench/run.py --methods regrex
     python benchmarks/srbench/run.py --shard 2/8 --results /tmp/out   # an eighth of them
+    python benchmarks/srbench/run.py --subset --results /tmp/new --compare benchmarks/srbench/results
+                                                     # 30 equations, gained and lost
+    python benchmarks/srbench/run.py --rescore --methods regrex pysr gplearn
+                                                     # check saved formulas again
+    python benchmarks/srbench/run.py --noise srbench # SRBench's 0, 0.1 %, 1 % and 10 %
 
 Needs `pmlb`-free internet access to raw.githubusercontent.com and
 media.githubusercontent.com (the datasets are cached in
@@ -19,7 +24,9 @@ the target of the search rows only, as in SRBench.
 
 An equation counts as **recovered** when the formula found is the true one
 up to a constant factor or offset that sympy can simplify away (SRBench's
-"symbolic solution"); **accurate** when R² on the check rows, against the
+"symbolic solution"), after constants within 1e-6 of a simple number (`1.5`,
+`1/(4*pi)`) are made exact and logs and powers are expanded, so that
+`d^1.5 / (sqrt(G) * sqrt(m1 + m2))` and `-log(V1 / V2)` count; **accurate** when R² on the check rows, against the
 noiseless target, is at least 0.999.
 
 Results go to benchmarks/srbench/results/<method>_<noise>.csv, one row per
@@ -51,6 +58,16 @@ RESULTS = HERE / "results"
 REPO = HERE.parent.parent
 PMLB = "https://raw.githubusercontent.com/EpistasisLab/pmlb/master"
 LFS = "https://media.githubusercontent.com/media/EpistasisLab/pmlb/master"
+# `--subset`: 30 equations, half recovered and half missed by Regrex on
+# 2026-12-07, for quick before/after checks. The full run stays the reference.
+SUBSET = [
+    "III_10_19", "III_15_27", "II_10_9", "II_13_17", "II_27_16", "II_34_29a", "II_38_14",
+    "II_6_15a", "I_11_19", "I_13_12", "I_18_14", "I_32_5", "I_39_1", "I_43_31", "I_9_18",
+    "III_15_12", "III_8_54", "II_24_17", "I_12_11", "I_15_3x", "I_26_2", "I_30_5", "I_37_4",
+    "I_48_2", "I_6_2b", "test_12", "test_15", "test_19", "test_3", "test_6",
+]
+# SRBench's noise levels, for `--noise srbench`.
+SRBENCH_NOISE = [0.0, 0.001, 0.01, 0.1]
 TRAIN_ROWS = 1000
 TEST_ROWS = 1000
 SEED = 42
@@ -133,9 +150,25 @@ def _alarm(signum, frame):
     raise Timeout()
 
 
+def normalize(expr):
+    """`expr` with floats close to simple numbers made exact (`1.5` is
+    `3/2`, `0.0795775` is `1/(4*pi)`), logs of quotients split and powers
+    and radicals merged, so that equal formulas written differently
+    simplify to the same thing."""
+    import sympy as sp
+
+    def exact(x):
+        v = sp.nsimplify(x, [sp.pi, sp.E], tolerance=1e-6, rational=False)
+        return v if abs(float(v) - float(x)) <= 1e-6 * max(1.0, abs(float(x))) else x
+
+    expr = expr.xreplace({f: exact(f) for f in expr.atoms(sp.Float)})
+    expr = sp.expand_log(expr, force=True)
+    return sp.radsimp(sp.powsimp(expr, force=True))
+
+
 def same_up_to_constant(found, truth, seconds: int = 30) -> bool:
     """SRBench's symbolic solution: `truth - found` or `truth / found` is a
-    constant."""
+    constant (not zero)."""
     import sympy as sp
 
     if found is None:
@@ -143,14 +176,15 @@ def same_up_to_constant(found, truth, seconds: int = 30) -> bool:
     signal.signal(signal.SIGALRM, _alarm)
     signal.alarm(seconds)
     try:
-        for d in (truth - found, truth / found):
-            d = sp.simplify(d)
-            if d.free_symbols == set() and d != 0 and d.is_finite is not False:
+        for f in (found, normalize(found)):
+            diff = sp.simplify(sp.expand_log(truth - f, force=True))
+            if diff.free_symbols == set() and diff.is_finite is not False:
                 return True
-            if d == 0:
+            ratio = sp.simplify(sp.expand_log(truth / f, force=True))
+            if ratio.free_symbols == set() and ratio != 0 and ratio.is_finite is not False:
                 return True
-        # Constants rounded by the search (0.0795775 for 1/(4*pi)) are still
-        # the right formula: compare with floats rounded to 5 digits.
+        # Tiny leftovers of a search (`m - 5.96e-8`) vanish when the ratio's
+        # floats are rounded to 5 digits.
         ratio = sp.nsimplify(sp.simplify(truth / found), rational=False, tolerance=1e-5)
         return ratio.free_symbols == set()
     except Timeout:
@@ -304,18 +338,27 @@ def gplearn_to_infix(program: str, names: list[str]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="*", help="equations, such as I_6_2a (default: all)")
-    ap.add_argument("--noise", nargs="*", type=float, default=[0.0, 0.01])
+    ap.add_argument("--noise", nargs="*", default=["0", "0.01"],
+                    help="noise levels, or `srbench` for 0, 0.001, 0.01 and 0.1")
     ap.add_argument("--methods", nargs="*", default=["regrex", "gplearn"])
     ap.add_argument("--max-size", type=int, default=7, help="Regrex formula size")
     ap.add_argument("--generations", type=int, default=20, help="gplearn generations")
     ap.add_argument("--pysr-seconds", type=int, default=60, help="PySR time limit per equation")
     ap.add_argument("--shard", help="K/N: only every N-th equation, starting at the K-th (1-based)")
     ap.add_argument("--results", type=Path, default=RESULTS, help="folder for the CSV files")
+    ap.add_argument("--subset", action="store_true", help="only the 30 equations of SUBSET")
+    ap.add_argument("--rescore", action="store_true",
+                    help="check the formulas already in the result files again, without searching")
+    ap.add_argument("--compare", type=Path,
+                    help="a folder of earlier result files: list the equations gained and lost")
     args = ap.parse_args()
+    noises = SRBENCH_NOISE if args.noise == ["srbench"] else [float(x) for x in args.noise]
 
     import sympy as sp  # noqa: F401  (fail early)
 
     names = equation_names()
+    if args.subset:
+        names = [n for n in names if n.removeprefix("feynman_") in SUBSET]
     if args.only:
         wanted = {n if n.startswith("feynman_") else f"feynman_{n}" for n in args.only}
         names = [n for n in names if n in wanted]
@@ -324,15 +367,20 @@ def main() -> None:
         names = names[k - 1 :: n]
     args.results.mkdir(parents=True, exist_ok=True)
     for method in args.methods:
-        for noise in args.noise:
+        for noise in noises:
             out = args.results / f"{method}_{noise:g}.csv"
             done = {}
             if out.exists():
                 with open(out) as f:
                     done = {r["equation"]: r for r in csv.DictReader(f)}
+            if args.rescore:
+                if not done:
+                    continue
+                done = {k: rescore(r) for k, r in done.items()}
+                write(out, list(done.values()))
             rows = list(done.values())
             for name in names:
-                if name in done:
+                if name in done or args.rescore:
                     continue
                 header, data = load(name)
                 truth = to_sympy(true_formula(name), header[:-1])
@@ -369,10 +417,9 @@ def main() -> None:
                 }
                 rows.append(row)
                 print(f"{method} noise={noise:g} {name}: {'✓' if recovered else ('~' if score >= 0.999 else '✗')} {text}  ({seconds:.1f} s)", flush=True)
-                with open(out, "w", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=list(row))
-                    w.writeheader()
-                    w.writerows(sorted(rows, key=lambda r: r["equation"]))
+                write(out, rows)
+            if args.only or args.subset or args.shard:
+                rows = [r for r in rows if r["equation"] in names]
             n = len(rows)
             rec = sum(int(r["recovered"]) for r in rows)
             acc = sum(int(r["accurate"]) for r in rows)
@@ -380,6 +427,47 @@ def main() -> None:
             med = secs[len(secs) // 2] if secs else 0
             print(f"== {method}, noise {noise:g}: recovered {rec}/{n} ({100 * rec / max(n, 1):.0f} %), "
                   f"accurate {acc}/{n}, median {med:.1f} s per equation", flush=True)
+            if args.compare:
+                compare(rows, args.compare / out.name)
+
+
+def write(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(sorted(rows, key=lambda r: r["equation"]))
+
+
+def rescore(row: dict) -> dict:
+    """`row` of a result file with `recovered` checked again."""
+    header, _ = load(row["equation"])
+    truth = to_sympy(true_formula(row["equation"]), header[:-1])
+    found = None
+    if row["found"]:
+        try:
+            found = to_sympy(row["found"], header[:-1])
+        except Exception:  # noqa: BLE001
+            pass
+    return {**row, "truth": str(truth), "recovered": int(same_up_to_constant(found, truth))}
+
+
+def compare(rows: list[dict], old_path: Path) -> None:
+    """Prints the equations recovered now but not in `old_path`, and back."""
+    if not old_path.exists():
+        print(f"   no {old_path} to compare with")
+        return
+    with open(old_path) as f:
+        old = {r["equation"]: int(r["recovered"]) for r in csv.DictReader(f)}
+    now = {r["equation"]: int(r["recovered"]) for r in rows}
+    gained = sorted(e for e in now if now[e] and not old.get(e, 0))
+    lost = sorted(e for e in now if not now[e] and old.get(e, 0))
+    print(f"   vs {old_path}: +{len(gained)} -{len(lost)}")
+    for e in gained:
+        print(f"   + {e}")
+    for e in lost:
+        print(f"   - {e}")
 
 
 if __name__ == "__main__":

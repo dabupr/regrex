@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SRBench runner: the symbolic check no longer misses equal formulas written differently: constants within 1e-6 of a simple number are made exact (`1.5` as `3/2`) and logs and powers are expanded before comparing. The saved results count 76 of 119 for Regrex without noise (was 74) and 68 for PySR (was 66). New options: `--subset` (30 equations for a quick before/after check), `--compare FOLDER` (equations gained and lost), `--rescore` (check saved formulas again without searching) and `--noise srbench` (0, 0.1%, 1% and 10%) ([#155](https://github.com/dabupr/regrex/issues/155)).
 - A square raised to a power was written `a^2^b`, which reads back as `a^(2^b)`, so `regrex check` or a pasted formula gave other values. It is now `(a^2)^b`. Found by new property tests that write thousands of random formulas, read them back and compare their values, check that canonical forms are stable, and feed the parser and the CSV, JSON and binary readers random text without a panic ([#79](https://github.com/dabupr/regrex/issues/79)).
 - `A = set by B` needs both columns filled on at least 2% of the rows: a bridge name filled on 0.1% of a track "set" the location code and the platform type only because each bridge is short ([#147](https://github.com/dabupr/regrex/issues/147)).
 - Far from zero, the relative tolerance is taken of a column's range instead of its value: on coordinates near 4 000 000 m it was 4 m, so made-up formulas such as `y + cos(pk)` passed for exact.
