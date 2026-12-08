@@ -1,18 +1,22 @@
 name: CI
 
 on:
-  # Every branch, so work is checked before a pull request is opened.
+  # main after a merge, and every pull request. Branches without a pull
+  # request are not checked: running both `push` and `pull_request` for the
+  # same commit ran every job twice and filled the runners.
   push:
-    branches: ["**"]
-  # Pull requests from forks (branches of this repository run on push).
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push to a pull request cancels the run of the previous one; runs
+  # on main are never cancelled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
