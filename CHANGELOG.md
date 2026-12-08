@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Web app: the engine is built with WebAssembly 128-bit SIMD, which every current browser supports. On four Feynman fits in Node it is about 3% faster; the evaluation loops gain little from it today ([#76](https://github.com/dabupr/regrex/issues/76)).
 - Formulas are evaluated as compiled programs: `Expr::eval` turns the tree into a flat list of instructions run on blocks of 256 rows over buffers each thread reuses, instead of allocating a column of values for every node (`regrex_core::program::Program`, which a fit compiles once for all its iterations). Arithmetic formulas evaluate 2 to 5 times faster (`(x + y) * (y - z) / (x * z + 1) + x / y`: 5.2 ms to 1.0 ms on 250,000 rows), formulas dominated by `exp`, `log` or `sin` about 1.1 to 1.4 times. Values are bit for bit the same, so results do not change. Whole scans barely get faster: most of their time goes to `exp`, `log` and trigonometric functions inside fits and to the smooth model used to split long formulas, which this does not touch (part of [#73](https://github.com/dabupr/regrex/issues/73)).
 
 ### Security
