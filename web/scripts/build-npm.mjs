@@ -12,7 +12,10 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(root, "target");
 const out = join(target, "npm", "regrex-wasm");
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
+// 128-bit SIMD, as in build-wasm.mjs.
+const rustflags = [process.env.RUSTFLAGS, "-C target-feature=+simd128"].filter(Boolean).join(" ");
+const run = (cmd, args, env = {}) =>
+  execFileSync(cmd, args, { cwd: root, stdio: "inherit", env: { ...process.env, ...env } });
 
 const cargo = readFileSync(join(root, "Cargo.toml"), "utf8");
 const version = /\[workspace\.package\][^[]*?\nversion\s*=\s*"([^"]+)"/.exec(cargo)?.[1];
@@ -20,7 +23,9 @@ if (!version) throw new Error("no version in [workspace.package] of Cargo.toml")
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-run("cargo", ["build", "--release", "-p", "regrex-wasm", "--target", "wasm32-unknown-unknown"]);
+run("cargo", ["build", "--release", "-p", "regrex-wasm", "--target", "wasm32-unknown-unknown"], {
+  RUSTFLAGS: rustflags,
+});
 run("wasm-bindgen", [
   join(target, "wasm32-unknown-unknown", "release", "regrex_wasm.wasm"),
   "--target", "web",
