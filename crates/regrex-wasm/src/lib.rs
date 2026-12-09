@@ -97,6 +97,8 @@ struct Info<'a> {
     structure: regrex_io::report::StructureJson,
     /// Relations between text columns (`key = line + "|" + track`).
     text_relations: Vec<regrex_io::report::TextRelationJson>,
+    /// Flags and categories set by a condition on other columns.
+    rules: Vec<regrex_io::report::RuleJson>,
     /// How the rows of a second file were matched, when one was given.
     joined: Option<JoinedJson>,
 }
@@ -448,6 +450,7 @@ impl Dataset {
                     checked_rows: r.checked,
                 })
                 .collect(),
+            rules: regrex_io::report::RuleJson::all(t),
             joined: self.joined.clone(),
         };
         serde_json::to_string(&info).expect("serializable")

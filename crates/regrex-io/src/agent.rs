@@ -48,6 +48,10 @@ pub struct AgentReport {
     /// Relations between text columns, as in the scan report.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub text_relations: Vec<TextRelationJson>,
+    /// Flags and categories set by a condition on other columns, as in
+    /// the scan report.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::report::RuleJson>,
     /// Values written where a measurement is missing (`0`, `-999`): wrong
     /// rows whatever the column holds.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -300,6 +304,7 @@ impl AgentReport {
             columns: out_columns,
             structure: StructureJson::new(table),
             text_relations: TextRelationJson::all(loaded),
+            rules: crate::report::RuleJson::all(table),
             placeholders: crate::report::PlaceholderJson::all(table),
             joined: None,
             quick: None,

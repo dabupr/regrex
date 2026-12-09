@@ -1297,8 +1297,9 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
 /** Relations between text columns, as found when the file was read. */
 function renderTextRelations() {
   const rels = state?.info.text_relations ?? [];
-  ui.textRelations.hidden = rels.length === 0;
-  ui.textCount.textContent = `(${rels.length})`;
+  const rules = state?.info.rules ?? [];
+  ui.textRelations.hidden = rels.length + rules.length === 0;
+  ui.textCount.textContent = `(${rels.length + rules.length})`;
   const text = (r: TextRelation) => {
     if (r.formula.startsWith("set by ")) return `each ${r.inputs[0]} has one ${r.column}`;
     if (r.formula.startsWith("one to one with ")) return `${r.column} and ${r.inputs.join(", ")} go one to one`;
@@ -1311,6 +1312,16 @@ function renderTextRelations() {
         {},
         el("code", {}, ...painted(text(r))),
         r.matched_rows < r.checked_rows ? el("span", { class: "muted" }, ` (${r.matched_rows} of ${r.checked_rows} rows)`) : "",
+      ),
+    ),
+    ...rules.map((r) =>
+      el(
+        "li",
+        {},
+        el("code", {}, ...painted(`${r.column} = ${r.rule}`)),
+        r.wrong_count > 0
+          ? el("span", { class: "muted" }, ` (${r.matched_rows} of ${r.checked_rows} rows; breaks on row ${(r.wrong_rows ?? []).join(", ")}${r.wrong_count > (r.wrong_rows ?? []).length ? ", …" : ""})`)
+          : "",
       ),
     ),
   );

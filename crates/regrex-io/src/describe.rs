@@ -35,6 +35,9 @@ pub struct Description {
     pub converted_columns: Vec<ConvertedJson>,
     /// Relations between text columns.
     pub text_relations: Vec<TextRelationJson>,
+    /// Flags and categories set by a condition on other columns.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::report::RuleJson>,
     /// When a second file was given, how its rows were matched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub joined: Option<JoinedJson>,
@@ -59,6 +62,7 @@ impl Description {
                 })
                 .collect(),
             text_relations: TextRelationJson::all(loaded),
+            rules: crate::report::RuleJson::all(&loaded.table),
             joined: joined.cloned(),
         }
     }
@@ -123,6 +127,12 @@ impl Description {
                     "  {} = {}   {}/{} rows",
                     r.column, r.formula, r.matched_rows, r.checked_rows
                 );
+            }
+        }
+        if !self.rules.is_empty() {
+            s.push_str("\nFlags and categories set by a rule:\n");
+            for r in &self.rules {
+                let _ = writeln!(s, "  {}", r.text());
             }
         }
         s

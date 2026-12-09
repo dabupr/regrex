@@ -45,6 +45,10 @@ pub struct ScanReport {
     /// names one to one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub text_relations: Vec<TextRelationJson>,
+    /// Flags and categories set by a condition on other columns
+    /// (`adult_male = 1 when who = man, else 0`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleJson>,
     /// Values written where a measurement is missing (`0`, `-999`), found
     /// as jumps away from the rows around them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -199,6 +203,75 @@ impl TextRelationJson {
                 checked_rows: r.checked,
             })
             .collect()
+    }
+}
+
+/// A flag or a category set by a condition on other columns (see
+/// [`regrex_core::rules`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleJson {
+    /// The column set by the rule.
+    pub column: String,
+    /// The rule: `1 when sibsp = 0 and parch = 0, else 0`, or `child when
+    /// age < 16; otherwise man when sex = male; woman when sex = female`.
+    pub rule: String,
+    /// The columns the rule reads.
+    pub inputs: Vec<String>,
+    /// Rows where it holds.
+    pub matched_rows: usize,
+    /// Rows where the column and the inputs the rule needs are known.
+    pub checked_rows: usize,
+    /// How many rows break it.
+    pub wrong_count: usize,
+    /// The first rows that break it (from 1, the first row after the
+    /// header).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrong_rows: Vec<usize>,
+}
+
+impl RuleJson {
+    /// The rules that set the flags and categories of `table`.
+    pub fn all(table: &regrex_core::Table) -> Vec<Self> {
+        regrex_core::rules::find_rules(table, &[])
+            .into_iter()
+            .map(|r| RuleJson {
+                column: table.names[r.column].clone(),
+                rule: r.text,
+                inputs: r.inputs.iter().map(|&i| table.names[i].clone()).collect(),
+                matched_rows: r.matched,
+                checked_rows: r.checked,
+                wrong_count: r.wrong.len(),
+                wrong_rows: r
+                    .wrong
+                    .iter()
+                    .take(crate::agent::MAX_ROWS)
+                    .map(|w| w + 1)
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// One line of text: `alone = 1 when sibsp = 0 and parch = 0, else 0`,
+    /// with the rows that break it.
+    pub fn text(&self) -> String {
+        if self.wrong_count == 0 {
+            format!("{} = {}", self.column, self.rule)
+        } else {
+            let rows: Vec<String> = self.wrong_rows.iter().map(ToString::to_string).collect();
+            let more = if self.wrong_count > self.wrong_rows.len() {
+                ", …"
+            } else {
+                ""
+            };
+            format!(
+                "{} = {}   ({}/{} rows; breaks on row {}{more})",
+                self.column,
+                self.rule,
+                self.matched_rows,
+                self.checked_rows,
+                rows.join(", ")
+            )
+        }
     }
 }
 
@@ -1067,6 +1140,7 @@ impl ScanReport {
                 .collect(),
             not_found: not_found(&loaded.table, derived),
             text_relations: TextRelationJson::all(loaded),
+            rules: RuleJson::all(&loaded.table),
             placeholders: PlaceholderJson::all(&loaded.table),
             quick: None,
             tolerance: None,
@@ -1354,6 +1428,12 @@ impl ScanReport {
                     format!(" ({}/{} rows)", r.matched_rows, r.checked_rows)
                 };
                 let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
+            }
+        }
+        if !self.rules.is_empty() {
+            let _ = writeln!(s, "\nFlags and categories set by a rule:");
+            for r in &self.rules {
+                let _ = writeln!(s, "  {}", r.text());
             }
         }
         if !self.placeholders.is_empty() {

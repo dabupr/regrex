@@ -52,6 +52,7 @@ __all__ = [
     "Structure",
     "Role",
     "TextRelation",
+    "Rule",
     "Joined",
     "Quick",
     "__version__",
@@ -92,6 +93,20 @@ class TextRelation(TypedDict):
     checked_rows: int
 
 
+class Rule(TypedDict, total=False):
+    """A flag or a category set by a condition on other columns, such as
+    ``adult_male = 1 when who = man, else 0``."""
+
+    column: str
+    rule: str
+    inputs: List[str]
+    matched_rows: int
+    checked_rows: int
+    wrong_count: int
+    #: The first rows that break it, from 1; absent when none does.
+    wrong_rows: List[int]
+
+
 class Joined(TypedDict):
     """How the rows of a second file were matched with those of the first."""
 
@@ -129,10 +144,11 @@ class _ScanReport(TypedDict):
 
 class ScanReport(_ScanReport, total=False):
     """The result of :func:`scan` and :func:`scan_file`; see
-    ``docs/json-output.md`` for every field. ``text_relations``, ``quick``,
-    ``joined`` and ``tolerance`` are there only when they apply."""
+    ``docs/json-output.md`` for every field. ``text_relations``, ``rules``,
+    ``quick``, ``joined`` and ``tolerance`` are there only when they apply."""
 
     text_relations: List[TextRelation]
+    rules: List[Rule]
     quick: Quick
     joined: Joined
     #: The relative tolerance rows were matched with, when one was given.
@@ -154,9 +170,11 @@ class _Description(TypedDict):
 
 
 class Description(_Description, total=False):
-    """The result of :func:`describe_file`; ``joined`` is there only when a
+    """The result of :func:`describe_file`; ``rules`` is there only when a
+    flag or a category is set by a condition, and ``joined`` only when a
     second file was given."""
 
+    rules: List[Rule]
     joined: Joined
 
 
