@@ -93,7 +93,7 @@ CSV (comma, semicolon or tab; decimal point or comma), Excel and OpenDocument (`
 | Command | What it does |
 |---|---|
 | `regrex scan FILE` | Finds the derived columns, their formulas and the rows that break them. |
-| `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations. Takes about as long as reading the file. |
+| `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations, and the conditions that set yes/no columns and categories (`alone = 1 when sibsp = 0 and parch = 0`). Takes about as long as reading the file. |
 | `regrex fit FILE --target y` | Lists candidate formulas for one column, ranked by error and complexity. |
 | `regrex check NEW_FILE --report SAVED.json` | Checks the formulas of a saved scan on new data, without searching again. |
 | `regrex mcp` | Runs the MCP server for AI assistants. It reads files only in the folders given with `--allow` (default: the current folder) and up to `--max-file-size` (default 2GB). |

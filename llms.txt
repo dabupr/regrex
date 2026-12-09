@@ -14,7 +14,7 @@ Regrex runs in the browser (WebAssembly, data never leaves the device), as a com
 
 ## Usage
 
-- `regrex describe FILE --json`: what the table holds, without searching: each column's role (group key, order, regime, code, measurement), values and range, and relations between text columns. About as fast as reading the file; use it first on a large or unknown file
+- `regrex describe FILE --json`: what the table holds, without searching: each column's role (group key, order, regime, code, measurement), values and range, relations between text columns, and the rules that set yes/no columns and categories (`adult_male = 1 when who = man, else 0`; `who = child when age < 16; otherwise man when sex = male; woman when sex = female`). About as fast as reading the file; use it first on a large or unknown file
 - `regrex scan FILE --ignore id --json`: computed columns and exception rows
 - `regrex scan FILE --agent`: compact report for an agent to judge the results (column summaries, structure, errors of each formula, near misses, inputs tried)
 - `regrex scan FILE --quick`: search a sample of rows first and confirm on all rows; several times faster on large files

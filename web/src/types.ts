@@ -25,6 +25,8 @@ export interface DatasetInfo {
   structure: Structure;
   /** Relations between text columns, such as `key = line + "|" + track`. */
   text_relations: TextRelation[];
+  /** Flags and categories set by a condition on other columns, such as `adult_male = 1 when who = man, else 0`. */
+  rules: Rule[];
   /** How the rows of a second file were matched, when one was added. */
   joined: Joined | null;
 }
@@ -36,6 +38,18 @@ export interface TextRelation {
   inputs: string[];
   matched_rows: number;
   checked_rows: number;
+}
+
+export interface Rule {
+  column: string;
+  /** `1 when sibsp = 0 and parch = 0, else 0`, or `child when age < 16; otherwise man when sex = male; woman when sex = female`. */
+  rule: string;
+  inputs: string[];
+  matched_rows: number;
+  checked_rows: number;
+  wrong_count: number;
+  /** The first rows that break it, from 1. */
+  wrong_rows?: number[];
 }
 
 export interface Joined {
