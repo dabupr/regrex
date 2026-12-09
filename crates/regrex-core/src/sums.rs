@@ -209,6 +209,68 @@ pub fn sparse_sum(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
+    sparse_sum_inside(table, inputs, target, rows, config, None)
+}
+
+/// A function of a sum of a few terms or of a quotient of two,
+/// `sqrt(u^2 + 2 * G * M / r)`, `sqrt(m^2 * v^2 / (1 - v^2 / c^2))` or
+/// `exp(...)`, that reproduces column `target` on at least
+/// `config.min_match` of `rows`: the column is turned back by the inverse
+/// (squared, or its logarithm taken) and the sum searched in that. The
+/// function is checked on the column itself, within its rounding.
+pub fn sparse_function_of_sum(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for outer in [UnaryOp::Sqrt, UnaryOp::Exp] {
+        let fits = match outer {
+            UnaryOp::Sqrt => rows.iter().all(|&r| y[r] >= 0.0),
+            _ => rows.iter().all(|&r| y[r] > 0.0),
+        };
+        if !fits {
+            continue;
+        }
+        let found = sparse_sum_inside(table, inputs, target, rows, config, Some(outer))
+            .or_else(|| sparse_quotient_inside(table, inputs, target, rows, config, Some(outer)));
+        if let Some(found) = found {
+            if best.as_ref().is_none_or(|b| found.1.len() > b.1.len()) {
+                best = Some(found);
+            }
+        }
+    }
+    best
+}
+
+/// `v` turned back by the inverse of `outer`.
+fn inverse(outer: Option<UnaryOp>, v: f64) -> f64 {
+    match outer {
+        Some(UnaryOp::Sqrt) => v * v,
+        Some(UnaryOp::Exp) => v.ln(),
+        _ => v,
+    }
+}
+
+fn wrap(outer: Option<UnaryOp>, e: Expr) -> Expr {
+    match outer {
+        Some(op) => Expr::unary(op, e),
+        None => e,
+    }
+}
+
+/// [`sparse_sum`] of the column seen through the inverse of `outer`.
+fn sparse_sum_inside(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    outer: Option<UnaryOp>,
+) -> Option<(Expr, Vec<usize>)> {
     if inputs.is_empty() || rows.len() < ROWS_PER_TERM * 3 {
         return None;
     }
@@ -243,7 +305,19 @@ pub fn sparse_sum(
     let y_all = &table.columns[target];
     let step = rows.len().div_ceil(FIT_ROWS).max(1);
     let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
-    let y: Vec<f64> = fit.iter().map(|&r| y_all[r]).collect();
+    // The column turned back by the inverse of `outer`, and how far a
+    // value of the sum may be off for the function of it to stay within
+    // the column's tolerance.
+    let slack = |v: f64| match outer {
+        Some(UnaryOp::Sqrt) => 2.0 * v.abs(),
+        Some(UnaryOp::Exp) => 1.0 / v.abs(),
+        _ => 1.0,
+    };
+    let wrap = |e: Expr| wrap(outer, e);
+    let y: Vec<f64> = fit.iter().map(|&r| inverse(outer, y_all[r])).collect();
+    if y.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
     let mut library: Vec<(Term, Vec<f64>, f64)> = Vec::new();
     for t in terms(inputs) {
         let v: Vec<f64> = fit.iter().map(|&r| value(table, &t, r)).collect();
@@ -256,7 +330,10 @@ pub fn sparse_sum(
         }
     }
     let tolerance = row_tolerance(table, target, config);
-    let fit_tolerance: Vec<f64> = fit.iter().map(|&r| tolerance(r)).collect();
+    let fit_tolerance: Vec<f64> = fit
+        .iter()
+        .map(|&r| tolerance(r) * slack(y_all[r]))
+        .collect();
     let vectors: Vec<Vec<f64>> = library.iter().map(|l| l.1.clone()).collect();
     let max_terms = (2..=MAX_TERMS)
         .take_while(|&k| rows.len() >= ROWS_PER_TERM * (k + 1))
@@ -283,7 +360,7 @@ pub fn sparse_sum(
             .map(|(&i, &c)| (c, library[i].0.clone()))
             .collect();
         let count = |parts: &[(f64, Term)]| {
-            matching_rows(&sum_expr(parts), table, &fit, y_all, &tolerance).len()
+            matching_rows(&wrap(sum_expr(parts)), table, &fit, y_all, &tolerance).len()
         };
         let before = count(&parts);
         for i in 0..parts.len() {
@@ -311,7 +388,7 @@ pub fn sparse_sum(
         if parts.len() < 2 {
             return None;
         }
-        let formula = sum_expr(&parts);
+        let formula = wrap(sum_expr(&parts));
         let matched = matching_rows(&formula, table, rows, y_all, &tolerance);
         ((matched.len() as f64) >= config.min_match * rows.len() as f64)
             .then_some((formula, matched))
@@ -332,6 +409,18 @@ pub fn sparse_quotient(
     target: usize,
     rows: &[usize],
     config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    sparse_quotient_inside(table, inputs, target, rows, config, None)
+}
+
+/// [`sparse_quotient`] of the column seen through the inverse of `outer`.
+fn sparse_quotient_inside(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    outer: Option<UnaryOp>,
 ) -> Option<(Expr, Vec<usize>)> {
     if inputs.len() < 2 || rows.len() < ROWS_PER_TERM * (QUOTIENT_TERMS + 1) {
         return None;
@@ -364,7 +453,10 @@ pub fn sparse_quotient(
     let y_all = &table.columns[target];
     let step = rows.len().div_ceil(FIT_ROWS).max(1);
     let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
-    let y: Vec<f64> = fit.iter().map(|&r| y_all[r]).collect();
+    let y: Vec<f64> = fit.iter().map(|&r| inverse(outer, y_all[r])).collect();
+    if y.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
     let library: Vec<(Term, Vec<f64>)> = terms(&inputs)
         .into_iter()
         .filter_map(|t| {
@@ -394,7 +486,7 @@ pub fn sparse_quotient(
         of_q.push(Some(i));
     }
     let zz: f64 = z.iter().map(|x| x * x).sum();
-    let mut check = |set: &[usize]| -> Option<(Expr, Vec<usize>)> {
+    let mut check = |set: &[usize]| -> Option<(Expr, Vec<usize>, bool)> {
         let a: Vec<Vec<f64>> = set.iter().map(|&i| vectors[i].clone()).collect();
         let coef = least_squares(&a, &z)?;
         // Only a near-exact fit is worth the check on the rows.
@@ -428,7 +520,7 @@ pub fn sparse_quotient(
             Expr::binary(BinaryOp::Div, sum_expr(&p), sum_expr(&q))
         };
         let count = |parts: &[(f64, Term, bool)]| {
-            matching_rows(&build(parts), table, &fit, y_all, &tolerance).len()
+            matching_rows(&wrap(outer, build(parts)), table, &fit, y_all, &tolerance).len()
         };
         let before = count(&parts);
         if (before as f64) < config.min_match * fit.len() as f64 {
@@ -447,10 +539,30 @@ pub fn sparse_quotient(
         if !parts.iter().any(|p| p.2) || !parts.iter().any(|p| !p.2) {
             return None;
         }
-        let formula = crate::simplify::canonicalize(&build(&parts));
+        // Under a square root, a numerator that is one square comes out
+        // of it: `m * v / sqrt(1 - v^2 / c^2)`, not `sqrt(m^2 * v^2 / ...)`.
+        let numerator: Vec<&(f64, Term, bool)> = parts.iter().filter(|p| !p.2).collect();
+        let square = outer == Some(UnaryOp::Sqrt)
+            && numerator.len() == 1
+            && numerator[0].0 > 0.0
+            && numerator[0].1.iter().all(|f| f.1 % 2 == 0);
+        let formula = if square {
+            let half: Term = numerator[0].1.iter().map(|&(c, p)| (c, p / 2)).collect();
+            let q: Vec<(f64, Term)> = std::iter::once((1.0, s0.clone()))
+                .chain(parts.iter().filter(|x| x.2).map(|x| (x.0, x.1.clone())))
+                .collect();
+            Expr::binary(
+                BinaryOp::Div,
+                sum_expr(&[(numerator[0].0.sqrt(), half)]),
+                Expr::unary(UnaryOp::Sqrt, sum_expr(&q)),
+            )
+        } else {
+            wrap(outer, build(&parts))
+        };
+        let formula = crate::simplify::canonicalize(&formula);
         let matched = matching_rows(&formula, table, rows, y_all, &tolerance);
         ((matched.len() as f64) >= config.min_match * rows.len() as f64)
-            .then_some((formula, matched))
+            .then_some((formula, matched, square))
     };
     // One term of `Q` besides `s0`, tried in turn: with two, they can
     // nearly cancel `s0` and make `Q`, and so `y * Q - P`, close to 0
@@ -458,13 +570,22 @@ pub fn sparse_quotient(
     // one among sums that fit `y` alone.
     let normal = Normal::new(&vectors, &z);
     let numerators: Vec<usize> = (0..library.len()).collect();
+    let mut first = None;
     for q in library.len()..vectors.len() {
         let seeds = numerators.iter().map(|&p| vec![p, q]).collect();
-        if let Some(found) = normal.beam(seeds, &numerators, max_terms, QUOTIENT_BEAM, &mut check) {
-            return Some(found);
+        if let Some((formula, matched, square)) =
+            normal.beam(seeds, &numerators, max_terms, QUOTIENT_BEAM, &mut check)
+        {
+            // Under a square root, the same quotient may also be found
+            // with its numerator a square (`v^2 / c^2` in `Q` rather than
+            // `c^2 / v^2`): that form is looked for before giving this one.
+            if square || outer != Some(UnaryOp::Sqrt) {
+                return Some((formula, matched));
+            }
+            first.get_or_insert((formula, matched));
         }
     }
-    None
+    first
 }
 
 /// The unit-length `vectors`, their Gram matrix and their products with
@@ -719,6 +840,43 @@ mod tests {
     }
 
     #[test]
+    fn finds_roots_of_sums_and_quotients() {
+        let n = 300;
+        let cols: Vec<Vec<f64>> = (0..3)
+            .map(|k| (0..n).map(|i| noise(i, k)).collect())
+            .collect();
+        let rows: Vec<usize> = (0..n).collect();
+        // `sqrt(u^2 + 2 * g * h)`, and `m * v / sqrt(1 - v^2 / c^2)` with
+        // `c` above `v`.
+        let root: Vec<f64> = (0..n)
+            .map(|i| (cols[0][i].powi(2) + 2.0 * cols[1][i] * cols[2][i]).sqrt())
+            .collect();
+        let mut columns = cols.clone();
+        columns.push(root);
+        let t = table(&["u", "g", "h", "y"], columns, vec![None; 4]);
+        let (f, matched) = sparse_function_of_sum(&t, &[0, 1, 2], 3, &rows, &ScanConfig::default())
+            .expect("a root");
+        assert_eq!(matched.len(), n, "{}", f.display_with(&t.names));
+        let mut columns = cols;
+        columns[2] = columns[2].iter().map(|c| c + 5.0).collect();
+        let moving: Vec<f64> = (0..n)
+            .map(|i| {
+                let (m, v, c) = (columns[0][i], columns[1][i], columns[2][i]);
+                m * v / (1.0 - v * v / (c * c)).sqrt()
+            })
+            .collect();
+        columns.push(moving);
+        let t = table(&["m", "v", "c", "p"], columns, vec![None; 4]);
+        let (f, matched) = sparse_function_of_sum(&t, &[0, 1, 2], 3, &rows, &ScanConfig::default())
+            .expect("a root of a quotient");
+        assert_eq!(matched.len(), n, "{}", f.display_with(&t.names));
+        assert_eq!(
+            f.display_with(&t.names).to_string(),
+            "m * v / sqrt(1 - v^2 / c^2)"
+        );
+    }
+
+    #[test]
     fn noise_is_no_sum() {
         let n = 200;
         let cols: Vec<Vec<f64>> = (0..4)
@@ -735,5 +893,8 @@ mod tests {
         let rows: Vec<usize> = (0..n).collect();
         assert!(sparse_sum(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none());
         assert!(sparse_quotient(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none());
+        assert!(
+            sparse_function_of_sum(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none()
+        );
     }
 }

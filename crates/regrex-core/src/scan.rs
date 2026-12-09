@@ -860,6 +860,19 @@ fn explain_column_inner(
             }
         }
     }
+    // A function of such a sum (`sqrt(u^2 + 2 * G * M / r)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+        if let Some((function, function_rows)) =
+            crate::sums::sparse_function_of_sum(table, &candidates_cols, target, &rows, config)
+        {
+            if function_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &function, &rows, function_rows.len())
+            {
+                formula = function;
+                matched = function_rows;
+            }
+        }
+    }
     // A distance between two columns that cross each other (`gap =
     // abs(male_share - female_share)`).
     if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
