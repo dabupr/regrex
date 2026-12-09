@@ -194,3 +194,41 @@ jobs:
             fi
             cargo publish --locked -p "$crate"
           done
+
+  npm:
+    needs: github-release
+    runs-on: ubuntu-latest
+    # Needs an `npm` environment with an NPM_TOKEN secret (an automation
+    # token of the account that owns regrex-wasm).
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/regrex-wasm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          # Must match the wasm-bindgen version in Cargo.lock.
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: node web/scripts/build-npm.mjs
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: target/npm/regrex-wasm
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          # Skip a version already published by an earlier try of this release.
+          if npm view "regrex-wasm@$version" version > /dev/null 2>&1; then
+            echo "regrex-wasm $version is already on npm"
+          else
+            npm publish --access public --provenance
+          fi
