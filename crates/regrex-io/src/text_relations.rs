@@ -94,6 +94,12 @@ const REGULAR_SHARE: f64 = 0.9;
 /// A part relation may break on this share of rows (a code naming two
 /// lines with one digit), but no more.
 const PART_SHARE: f64 = 0.85;
+/// Sample rows a part is first compared on, spread over the sample: most
+/// pairs of columns disagree there already.
+const PART_PREFILTER: usize = 200;
+/// Rows of those that may disagree by chance more than on all the sample
+/// (a sample of 200 rows varies by a few rows).
+const PART_SLACK: f64 = 10.0;
 /// Characters of a code looked at one by one.
 const MAX_CHARACTERS: usize = 12;
 /// Segments of a code looked at.
@@ -146,6 +152,10 @@ fn number_in(s: &str) -> Option<u64> {
     first.parse().ok()
 }
 
+/// A cell as read on a sample row: its text and the number in it, or
+/// `None` when it is missing.
+type Read<'a> = Option<(&'a str, Option<u64>)>;
+
 /// Columns equal to a part of a code: `line = segment 1 of tunnel_code`,
 /// `region = character 3 of id`, compared as text or, when both hold one
 /// number, as numbers (`01` and `L1`).
@@ -164,6 +174,12 @@ fn parts<'a>(
                 || r.column == header[b] && r.inputs.contains(&header[a])
         })
     };
+    // Each column on the sample rows, read once: the text and the number
+    // in it.
+    let read = |v: &'a str| (!is_missing(v)).then(|| (v, number_in(v)));
+    let on_sample: Vec<Vec<Read<'a>>> = (0..n_cols)
+        .map(|b| sample.iter().map(|&r| read(cell(r, b))).collect())
+        .collect();
     let mut out = Vec::new();
     for &a in text {
         let values: Vec<&str> = sample
@@ -199,14 +215,64 @@ fn parts<'a>(
             // The first character of codes of any length (`136 NAME`).
             candidates.push(Part::Character(0));
         }
+        // Each part on the sample rows, cut once.
+        let part_values: Vec<Vec<Read<'_>>> = candidates
+            .iter()
+            .map(|part| {
+                on_sample[a]
+                    .iter()
+                    .map(|v| {
+                        let p = part.of(v.as_ref()?.0)?;
+                        Some((p, number_in(p)))
+                    })
+                    .collect()
+            })
+            .collect();
         for b in 0..n_cols {
             if b == a || related(a, b) {
                 continue;
             }
             // The best part for this column, if one holds.
             let mut best: Option<(Part, bool, usize, usize)> = None;
-            for &part in &candidates {
+            for (pi, &part) in candidates.iter().enumerate() {
                 for numeric in [false, true] {
+                    // On the sample, from the values read once; the first
+                    // rows rule out most pairs.
+                    let agree = |i: usize| -> Option<bool> {
+                        let (y, yn) = on_sample[b][i]?;
+                        on_sample[a][i]?;
+                        let (p, pn) = part_values[pi][i]?;
+                        Some(if numeric {
+                            matches!((pn, yn), (Some(i), Some(j)) if i == j)
+                        } else {
+                            p == y
+                        })
+                    };
+                    let tally_sample = |step: usize| {
+                        let (mut m, mut c) = (0usize, 0usize);
+                        let mut seen: Vec<&str> = Vec::new();
+                        for i in (0..sample.len()).step_by(step) {
+                            if let Some(ok) = agree(i) {
+                                c += 1;
+                                m += usize::from(ok);
+                                let y = on_sample[b][i].expect("known").0;
+                                if seen.len() < 2 && !seen.contains(&y) {
+                                    seen.push(y);
+                                }
+                            }
+                        }
+                        (m, c, seen.len())
+                    };
+                    let (m, c, _) = tally_sample((sample.len() / PART_PREFILTER).max(1));
+                    if c >= MIN_ROWS && (m as f64) < PART_SHARE * c as f64 - PART_SLACK {
+                        continue;
+                    }
+                    let (m, c, kinds) = tally_sample(1);
+                    // The other column must take several values: a part
+                    // equal to a constant says nothing.
+                    if c < MIN_ROWS || kinds < 2 || (m as f64) < PART_SHARE * c as f64 {
+                        continue;
+                    }
                     let same = |r: usize| -> Option<bool> {
                         let (x, y) = (cell(r, a), cell(r, b));
                         if is_missing(x) || is_missing(y) {
@@ -219,28 +285,13 @@ fn parts<'a>(
                             p == y
                         })
                     };
-                    let tally = |rows: &mut dyn Iterator<Item = usize>| {
-                        let (mut m, mut c) = (0, 0);
-                        let mut seen: Vec<&str> = Vec::new();
-                        for r in rows {
-                            if let Some(ok) = same(r) {
-                                c += 1;
-                                m += usize::from(ok);
-                                let y = cell(r, b);
-                                if seen.len() < 2 && !seen.contains(&y) {
-                                    seen.push(y);
-                                }
-                            }
+                    let (mut m, mut c) = (0, 0);
+                    for r in 0..n_rows {
+                        if let Some(ok) = same(r) {
+                            c += 1;
+                            m += usize::from(ok);
                         }
-                        (m, c, seen.len())
-                    };
-                    let (m, c, kinds) = tally(&mut sample.iter().copied());
-                    // The other column must take several values: a part
-                    // equal to a constant says nothing.
-                    if c < MIN_ROWS || kinds < 2 || (m as f64) < PART_SHARE * c as f64 {
-                        continue;
                     }
-                    let (m, c, _) = tally(&mut (0..n_rows));
                     if (m as f64) < PART_SHARE * c as f64
                         || c < MIN_ROWS
                         || (c as f64) < SET_SUPPORT * n_rows as f64
