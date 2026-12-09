@@ -171,7 +171,7 @@ println!("{}", results[0].expr.display_with(&names)); // 0.5 * m * v^2
 Regrex enumerates small formulas over the columns most related to each one, fits their constants, and keeps a formula only when it reproduces the values within the precision written in the file (or within the tolerance you give). The search is robust to wrong rows: it fits on subsets and samples, so a few mistakes do not hide the rule. A formula must hold on enough rows, beat chance (the same formula on the rows shifted against each other) and not be a constant in disguise.
 
 - It is built for exact or nearly exact rules, the kind people and programs write into tables. It is not a statistical model: on noisy data with no exact rule (house prices, iris flowers) it rightly finds nothing.
-- Long formulas with many variables (more than about 7 parts) are out of reach of the enumeration unless they are a sum of a few small terms.
+- Long formulas with many variables (more than about 7 parts) are out of reach of the enumeration unless they are a sum of a few small terms or a quotient of two such sums.
 - Each column is searched on its own, so a very wide table takes longer; `--quick` and `--columns` help.
 
 ## Benchmarks

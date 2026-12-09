@@ -8,6 +8,9 @@
 //! matching pursuit picks the two to four whose linear combination gives
 //! the column. Only a sum that reproduces the column within its rounding,
 //! as any other formula must, is kept.
+//!
+//! A quotient of two such sums, `P / Q`, is linear in its constants once
+//! multiplied out (`y * Q = P`), so it is found the same way.
 
 use crate::expr::{BinaryOp, Expr, UnaryOp};
 use crate::scan::{matching_rows, row_tolerance, ScanConfig};
@@ -36,6 +39,15 @@ const MAX_TERM_SIZE: f64 = 1e3;
 /// Sets of terms kept at each size, and of them the best ones checked.
 const BEAM: usize = 40;
 const CHECKED: usize = 5;
+/// Quotients are tried on the first inputs only, with two terms in `P`
+/// and one besides `s0` in `Q`, and a narrower beam: one beam for each
+/// term of `Q` costs the square of the number of terms.
+const QUOTIENT_INPUTS: usize = 4;
+const QUOTIENT_TERMS: usize = 3;
+const QUOTIENT_BEAM: usize = 20;
+/// The largest squared error, as a share of the column's, of the linear
+/// fit of a quotient worth checking on the rows.
+const NEAR_EXACT: f64 = 1e-4;
 
 /// A product of inputs with small powers, as (column, power).
 type Term = Vec<(usize, i32)>;
@@ -245,56 +257,11 @@ pub fn sparse_sum(
     }
     let tolerance = row_tolerance(table, target, config);
     let fit_tolerance: Vec<f64> = fit.iter().map(|&r| tolerance(r)).collect();
-    // Terms scaled to unit length, their Gram matrix and their products
-    // with the column: any subset is then fitted in k^3 steps.
-    let l = library.len();
-    let unit: Vec<Vec<f64>> = library
-        .iter()
-        .map(|(_, v, n)| v.iter().map(|x| x / n).collect())
-        .collect();
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
-    let mut gram = vec![vec![0.0; l]; l];
-    for a in 0..l {
-        for b in a..l {
-            let g = dot(&unit[a], &unit[b]);
-            gram[a][b] = g;
-            gram[b][a] = g;
-        }
-    }
-    let ty: Vec<f64> = unit.iter().map(|u| dot(u, &y)).collect();
-    let yy = dot(&y, &y);
-    // The squared error of the best fit on a subset, by the normal
-    // equations.
-    let sse = |set: &[usize]| -> Option<f64> {
-        let k = set.len();
-        let mut m: Vec<Vec<f64>> = set
-            .iter()
-            .map(|&a| {
-                let mut row: Vec<f64> = set.iter().map(|&b| gram[a][b]).collect();
-                row.push(ty[a]);
-                row
-            })
-            .collect();
-        for col in 0..k {
-            let pivot = (col..k).max_by(|&p, &q| m[p][col].abs().total_cmp(&m[q][col].abs()))?;
-            m.swap(col, pivot);
-            let d = m[col][col];
-            if d.abs() < 1e-12 {
-                return None;
-            }
-            let pivot_row = m[col].clone();
-            for (row, r) in m.iter_mut().enumerate() {
-                if row != col {
-                    let f = r[col] / d;
-                    for (x, p) in r.iter_mut().zip(&pivot_row).skip(col) {
-                        *x -= f * p;
-                    }
-                }
-            }
-        }
-        let explained: f64 = (0..k).map(|i| m[i][k] / m[i][i] * ty[set[i]]).sum();
-        Some(yy - explained)
-    };
+    let vectors: Vec<Vec<f64>> = library.iter().map(|l| l.1.clone()).collect();
+    let max_terms = (2..=MAX_TERMS)
+        .take_while(|&k| rows.len() >= ROWS_PER_TERM * (k + 1))
+        .last()
+        .unwrap_or(1);
     // Fits a set of terms on the fit rows; when it gives the column there,
     // writes the constants as short as they stay right and checks every
     // row.
@@ -349,49 +316,300 @@ pub fn sparse_sum(
         ((matched.len() as f64) >= config.min_match * rows.len() as f64)
             .then_some((formula, matched))
     };
-    // Beam search: every pair, then the best sets grown one term at a
-    // time. Greedy picking alone fails on positive inputs, where every
-    // term looks like the column.
-    let mut beam: Vec<(f64, Vec<usize>)> = Vec::new();
-    for a in 0..l {
-        for b in a + 1..l {
-            if let Some(e) = sse(&[a, b]) {
-                beam.push((e, vec![a, b]));
-            }
-        }
+    beam_search(&vectors, &y, max_terms, check)
+}
+
+/// A quotient of two sums of terms of `inputs`, `P / Q`, that reproduces
+/// column `target` on at least `config.min_match` of `rows`, with the rows
+/// it matches: `(u + v) / (1 + u * v / c^2)`, `(m1 * r1 + m2 * r2) / (m1 +
+/// m2)`. With one term of `Q` scaled to 1, `y = P / Q` is linear in the
+/// other constants, `y * s0 = P - b1 * y * s1 - ...`, so the same sparse
+/// regression finds them. `s0` is 1. `None` when no such quotient is
+/// found.
+pub fn sparse_quotient(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    if inputs.len() < 2 || rows.len() < ROWS_PER_TERM * (QUOTIENT_TERMS + 1) {
+        return None;
     }
-    for k in 2..=MAX_TERMS {
-        if rows.len() < ROWS_PER_TERM * (k + 1) || beam.is_empty() {
-            break;
-        }
-        beam.sort_by(|p, q| p.0.total_cmp(&q.0));
-        beam.dedup_by(|p, q| p.1 == q.1);
-        beam.truncate(BEAM);
-        for (_, set) in beam.iter().take(CHECKED) {
-            if let Some(found) = check(set) {
-                return Some(found);
-            }
-        }
-        if k == MAX_TERMS {
-            break;
-        }
-        let mut next = Vec::new();
-        for (_, set) in &beam {
-            for c in 0..l {
-                if set.contains(&c) {
-                    continue;
-                }
-                let mut grown = set.clone();
-                grown.push(c);
-                grown.sort_unstable();
-                if let Some(e) = sse(&grown) {
-                    next.push((e, grown));
+    let distinct = |c: usize, limit: usize| {
+        let mut seen: Vec<f64> = Vec::new();
+        for &r in rows {
+            let v = table.columns[c][r];
+            if !seen.contains(&v) {
+                seen.push(v);
+                if seen.len() >= limit {
+                    return true;
                 }
             }
         }
-        beam = next;
+        false
+    };
+    if !distinct(target, MIN_TARGET_VALUES) {
+        return None;
+    }
+    let inputs: Vec<usize> = inputs
+        .iter()
+        .copied()
+        .filter(|&c| distinct(c, MIN_VALUES))
+        .take(QUOTIENT_INPUTS)
+        .collect();
+    if inputs.len() < 2 {
+        return None;
+    }
+    let y_all = &table.columns[target];
+    let step = rows.len().div_ceil(FIT_ROWS).max(1);
+    let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
+    let y: Vec<f64> = fit.iter().map(|&r| y_all[r]).collect();
+    let library: Vec<(Term, Vec<f64>)> = terms(&inputs)
+        .into_iter()
+        .filter_map(|t| {
+            let v: Vec<f64> = fit.iter().map(|&r| value(table, &t, r)).collect();
+            let finite = v.iter().all(|x| x.is_finite());
+            (finite && v.iter().any(|x| *x != 0.0)).then_some((t, v))
+        })
+        .collect();
+    let tolerance = row_tolerance(table, target, config);
+    let max_terms = QUOTIENT_TERMS;
+    // `Q = 1 + b * s`: any other denominator `a * s1 + b * s2` is that
+    // one divided by `a * s1` (`(r1 + m2 * r2 / m1) / (1 + m2 / m1)`).
+    let s0: &Term = &Vec::new();
+    let z: Vec<f64> = fit
+        .iter()
+        .zip(&y)
+        .map(|(&r, y)| y * value(table, s0, r))
+        .collect();
+    // Terms of `P`, then terms of `Q` as `-y * s`.
+    let mut vectors: Vec<Vec<f64>> = library.iter().map(|l| l.1.clone()).collect();
+    let mut of_q: Vec<Option<usize>> = vec![None; library.len()];
+    for (i, (t, v)) in library.iter().enumerate() {
+        if t == s0 {
+            continue;
+        }
+        vectors.push(v.iter().zip(&y).map(|(s, y)| -s * y).collect());
+        of_q.push(Some(i));
+    }
+    let zz: f64 = z.iter().map(|x| x * x).sum();
+    let mut check = |set: &[usize]| -> Option<(Expr, Vec<usize>)> {
+        let a: Vec<Vec<f64>> = set.iter().map(|&i| vectors[i].clone()).collect();
+        let coef = least_squares(&a, &z)?;
+        // Only a near-exact fit is worth the check on the rows.
+        let sse: f64 = (0..z.len())
+            .map(|r| (z[r] - a.iter().zip(&coef).map(|(v, c)| v[r] * c).sum::<f64>()).powi(2))
+            .sum();
+        if sse > NEAR_EXACT * zz {
+            return None;
+        }
+        if !coef.iter().all(|c| (1e-12..=1e12).contains(&c.abs())) {
+            return None;
+        }
+        // (constant, term, in Q)
+        let mut parts: Vec<(f64, Term, bool)> = set
+            .iter()
+            .zip(&coef)
+            .map(|(&i, &c)| match of_q[i] {
+                Some(j) => (c, library[j].0.clone(), true),
+                None => (c, library[i].0.clone(), false),
+            })
+            .collect();
+        let build = |parts: &[(f64, Term, bool)]| {
+            let p: Vec<(f64, Term)> = parts
+                .iter()
+                .filter(|x| !x.2)
+                .map(|x| (x.0, x.1.clone()))
+                .collect();
+            let q: Vec<(f64, Term)> = std::iter::once((1.0, s0.clone()))
+                .chain(parts.iter().filter(|x| x.2).map(|x| (x.0, x.1.clone())))
+                .collect();
+            Expr::binary(BinaryOp::Div, sum_expr(&p), sum_expr(&q))
+        };
+        let count = |parts: &[(f64, Term, bool)]| {
+            matching_rows(&build(parts), table, &fit, y_all, &tolerance).len()
+        };
+        let before = count(&parts);
+        if (before as f64) < config.min_match * fit.len() as f64 {
+            return None;
+        }
+        for i in 0..parts.len() {
+            let original = parts[i].0;
+            let keeps = |v: f64| {
+                let mut p = parts.clone();
+                p[i].0 = v;
+                count(&p) >= before
+            };
+            parts[i].0 = round_nicely(original, &keeps);
+        }
+        parts.retain(|p| p.0 != 0.0);
+        if !parts.iter().any(|p| p.2) || !parts.iter().any(|p| !p.2) {
+            return None;
+        }
+        let formula = crate::simplify::canonicalize(&build(&parts));
+        let matched = matching_rows(&formula, table, rows, y_all, &tolerance);
+        ((matched.len() as f64) >= config.min_match * rows.len() as f64)
+            .then_some((formula, matched))
+    };
+    // One term of `Q` besides `s0`, tried in turn: with two, they can
+    // nearly cancel `s0` and make `Q`, and so `y * Q - P`, close to 0
+    // on every row; and a single beam over all of them loses the right
+    // one among sums that fit `y` alone.
+    let normal = Normal::new(&vectors, &z);
+    let numerators: Vec<usize> = (0..library.len()).collect();
+    for q in library.len()..vectors.len() {
+        let seeds = numerators.iter().map(|&p| vec![p, q]).collect();
+        if let Some(found) = normal.beam(seeds, &numerators, max_terms, QUOTIENT_BEAM, &mut check) {
+            return Some(found);
+        }
     }
     None
+}
+
+/// The unit-length `vectors`, their Gram matrix and their products with
+/// `y`: the squared error of the best fit of `y` on any subset is then
+/// found in k^3 steps.
+struct Normal {
+    gram: Vec<Vec<f64>>,
+    ty: Vec<f64>,
+    yy: f64,
+}
+
+impl Normal {
+    fn new(vectors: &[Vec<f64>], y: &[f64]) -> Normal {
+        let l = vectors.len();
+        let unit: Vec<Vec<f64>> = vectors
+            .iter()
+            .map(|v| {
+                let n = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+                v.iter().map(|x| x / n).collect()
+            })
+            .collect();
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
+        let mut gram = vec![vec![0.0; l]; l];
+        for a in 0..l {
+            for b in a..l {
+                let g = dot(&unit[a], &unit[b]);
+                gram[a][b] = g;
+                gram[b][a] = g;
+            }
+        }
+        let ty = unit.iter().map(|u| dot(u, y)).collect();
+        Normal {
+            gram,
+            ty,
+            yy: dot(y, y),
+        }
+    }
+
+    /// The squared error of the best fit on `set` (at most `MAX_TERMS`
+    /// columns), by the normal equations.
+    fn sse(&self, set: &[usize]) -> Option<f64> {
+        let k = set.len();
+        let mut m = [[0.0; MAX_TERMS + 1]; MAX_TERMS];
+        for (row, &a) in m.iter_mut().zip(set) {
+            for (x, &b) in row.iter_mut().zip(set) {
+                *x = self.gram[a][b];
+            }
+            row[k] = self.ty[a];
+        }
+        for col in 0..k {
+            let pivot = (col..k).max_by(|&p, &q| m[p][col].abs().total_cmp(&m[q][col].abs()))?;
+            m.swap(col, pivot);
+            let d = m[col][col];
+            if d.abs() < 1e-12 {
+                return None;
+            }
+            let pivot_row = m[col];
+            for (row, r) in m.iter_mut().enumerate().take(k) {
+                if row != col {
+                    let f = r[col] / d;
+                    for (x, p) in r.iter_mut().zip(&pivot_row).take(k + 1).skip(col) {
+                        *x -= f * p;
+                    }
+                }
+            }
+        }
+        let explained: f64 = (0..k).map(|i| m[i][k] / m[i][i] * self.ty[set[i]]).sum();
+        Some(self.yy - explained)
+    }
+
+    /// Sets of up to `max_terms` columns grown from `seeds` whose fit is
+    /// closest, best first at each size, given to `check` until it accepts
+    /// one. Beam search: the best `width` sets of each size, grown one
+    /// column of `from` at a time. Greedy picking alone fails on positive
+    /// inputs, where every term looks like the column.
+    fn beam<R>(
+        &self,
+        seeds: Vec<Vec<usize>>,
+        from: &[usize],
+        max_terms: usize,
+        width: usize,
+        mut check: impl FnMut(&[usize]) -> Option<R>,
+    ) -> Option<R> {
+        let max_terms = max_terms.min(MAX_TERMS);
+        // A set as its sorted columns, with its size.
+        type Set = ([usize; MAX_TERMS], usize);
+        let mut beam: Vec<(f64, Set)> = seeds
+            .into_iter()
+            .filter_map(|seed| {
+                let mut set = [0; MAX_TERMS];
+                set[..seed.len()].copy_from_slice(&seed);
+                Some((self.sse(&seed)?, (set, seed.len())))
+            })
+            .collect();
+        loop {
+            if beam.is_empty() {
+                return None;
+            }
+            beam.sort_by(|p, q| p.0.total_cmp(&q.0));
+            beam.dedup_by(|p, q| p.1 == q.1);
+            beam.truncate(width);
+            for (_, (set, len)) in beam.iter().take(CHECKED) {
+                if let Some(found) = check(&set[..*len]) {
+                    return Some(found);
+                }
+            }
+            if beam[0].1 .1 >= max_terms {
+                return None;
+            }
+            let mut next = Vec::with_capacity(beam.len() * from.len());
+            for (_, (set, len)) in &beam {
+                let set = &set[..*len];
+                for &c in from {
+                    if set.contains(&c) {
+                        continue;
+                    }
+                    let mut grown = [0; MAX_TERMS];
+                    let at = set.partition_point(|&x| x < c);
+                    grown[..at].copy_from_slice(&set[..at]);
+                    grown[at] = c;
+                    grown[at + 1..=set.len()].copy_from_slice(&set[at..]);
+                    if let Some(e) = self.sse(&grown[..=set.len()]) {
+                        next.push((e, (grown, set.len() + 1)));
+                    }
+                }
+            }
+            beam = next;
+        }
+    }
+}
+
+/// Sets of two to `max_terms` of `vectors` whose linear combination is
+/// closest to `y`, starting from every pair.
+fn beam_search<R>(
+    vectors: &[Vec<f64>],
+    y: &[f64],
+    max_terms: usize,
+    check: impl FnMut(&[usize]) -> Option<R>,
+) -> Option<R> {
+    let l = vectors.len();
+    let pairs = (0..l)
+        .flat_map(|a| (a + 1..l).map(move |b| vec![a, b]))
+        .collect();
+    let all: Vec<usize> = (0..l).collect();
+    Normal::new(vectors, y).beam(pairs, &all, max_terms, BEAM, check)
 }
 
 #[cfg(test)]
@@ -466,6 +684,41 @@ mod tests {
     }
 
     #[test]
+    fn finds_quotients_of_sums() {
+        let n = 300;
+        let cols: Vec<Vec<f64>> = (0..4)
+            .map(|k| (0..n).map(|i| noise(i, k)).collect())
+            .collect();
+        // Relativistic addition of velocities, and a centre of mass.
+        let add: Vec<f64> = (0..n)
+            .map(|i| {
+                let (u, v, c) = (cols[0][i], cols[1][i], 3.0 * cols[2][i]);
+                (u + v) / (1.0 + u * v / (c * c))
+            })
+            .collect();
+        let mass: Vec<f64> = (0..n)
+            .map(|i| {
+                let (m1, m2, r1, r2) = (cols[0][i], cols[1][i], cols[2][i], cols[3][i]);
+                (m1 * r1 + m2 * r2) / (m1 + m2)
+            })
+            .collect();
+        let rows: Vec<usize> = (0..n).collect();
+        let mut columns = cols.clone();
+        columns[2] = cols[2].iter().map(|c| 3.0 * c).collect();
+        columns.push(add);
+        let t = table(&["u", "v", "c", "w", "y"], columns, vec![None; 5]);
+        let (f, matched) =
+            sparse_quotient(&t, &[0, 1, 2], 4, &rows, &ScanConfig::default()).expect("a quotient");
+        assert_eq!(matched.len(), n, "{}", f.display_with(&t.names));
+        let mut columns = cols;
+        columns.push(mass);
+        let t = table(&["m1", "m2", "r1", "r2", "x"], columns, vec![None; 5]);
+        let (f, matched) = sparse_quotient(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default())
+            .expect("a quotient");
+        assert_eq!(matched.len(), n, "{}", f.display_with(&t.names));
+    }
+
+    #[test]
     fn noise_is_no_sum() {
         let n = 200;
         let cols: Vec<Vec<f64>> = (0..4)
@@ -481,5 +734,6 @@ mod tests {
         );
         let rows: Vec<usize> = (0..n).collect();
         assert!(sparse_sum(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none());
+        assert!(sparse_quotient(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none());
     }
 }

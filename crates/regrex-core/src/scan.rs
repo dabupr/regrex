@@ -847,6 +847,19 @@ fn explain_column_inner(
             }
         }
     }
+    // A quotient of two such sums (`(u + v) / (1 + u * v / c^2)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+        if let Some((quotient, quotient_rows)) =
+            crate::sums::sparse_quotient(table, &candidates_cols, target, &rows, config)
+        {
+            if quotient_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &quotient, &rows, quotient_rows.len())
+            {
+                formula = quotient;
+                matched = quotient_rows;
+            }
+        }
+    }
     // A distance between two columns that cross each other (`gap =
     // abs(male_share - female_share)`).
     if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
