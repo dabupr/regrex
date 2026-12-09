@@ -215,8 +215,8 @@ struct ExplainOptions {
 impl ExplainOptions {
     fn scan_config(&self) -> Result<ScanConfig, JsError> {
         let mut config = ScanConfig::default();
-        if let Some(m) = self.min_match {
-            config.min_match = m;
+        if let Some(m) = self.min_match.filter(|m| m.is_finite()) {
+            config.min_match = m.clamp(0.0, 1.0);
         }
         if let Some(s) = self.max_size {
             config.search.max_size = s.clamp(1, 9);
@@ -224,7 +224,7 @@ impl ExplainOptions {
         if let Some(p) = self.max_params {
             config.search.max_params = p.min(3);
         }
-        if let Some(t) = self.rel_tolerance {
+        if let Some(t) = self.rel_tolerance.filter(|t| t.is_finite()) {
             config.rel_tolerance = t.clamp(0.0, 0.5);
         }
         if let Some(n) = self.max_inputs {
@@ -791,18 +791,54 @@ impl Dataset {
 
     /// Candidate formulas for `target`, as a fit report in JSON.
     pub fn fit(&self, target: &str, options_json: &str) -> Result<String, JsError> {
-        let options: FitOptions = parse_options(options_json)?;
+        self.fit_inner(target, options_json).map_err(js_error)
+    }
+
+    /// [`Dataset::fit`] with plain string errors, so the refusal paths can
+    /// be tested natively: constructing a `JsError` panics off WASM.
+    fn fit_inner(&self, target: &str, options_json: &str) -> Result<String, String> {
+        let options: FitOptions = if options_json.trim().is_empty() {
+            FitOptions::default()
+        } else {
+            serde_json::from_str(options_json).map_err(|e| format!("invalid options: {e}"))?
+        };
         let table = &self.loaded.table;
-        let t = index_of(table, target)?;
-        let inputs: Vec<usize> = if options.inputs.is_empty() {
+        let column = |name: &str| {
+            table
+                .names
+                .iter()
+                .position(|n| n == name)
+                .ok_or_else(|| format!("no numeric column named {name:?}"))
+        };
+        let t = column(target)?;
+        let mut inputs: Vec<usize> = if options.inputs.is_empty() {
             (0..table.columns.len()).filter(|&c| c != t).collect()
         } else {
             options
                 .inputs
                 .iter()
-                .map(|n| index_of(table, n))
+                .map(|n| column(n))
                 .collect::<Result<_, _>>()?
         };
+        if inputs.contains(&t) {
+            // `total = total` is a perfect fit and a useless answer.
+            return Err(format!(
+                "the target column {target:?} cannot be one of its own inputs"
+            ));
+        }
+        // Drop repeats, keeping the order the caller asked for.
+        let mut seen: Vec<usize> = Vec::new();
+        inputs.retain(|c| {
+            if seen.contains(c) {
+                false
+            } else {
+                seen.push(*c);
+                true
+            }
+        });
+        if inputs.is_empty() {
+            return Err("at least one input column is needed".to_string());
+        }
         let rows: Vec<usize> = (0..table.n_rows())
             .filter(|&r| {
                 table.columns[t][r].is_finite()
@@ -815,12 +851,14 @@ impl Dataset {
             .collect();
         let y: Vec<f64> = rows.iter().map(|&r| table.columns[t][r]).collect();
         let config = SearchConfig {
-            max_size: options.max_size.unwrap_or(6),
-            max_results: options.results.unwrap_or(10),
+            // Clamped like `explain`: an unbounded size here could hang
+            // the worker or exhaust the tab's memory.
+            max_size: options.max_size.unwrap_or(6).clamp(1, 9),
+            max_results: options.results.unwrap_or(10).clamp(1, 50),
             relative: regrex_core::spans_orders_of_magnitude(&y),
             ..SearchConfig::default()
         };
-        let found = search(&x, &y, &config).map_err(js_error)?;
+        let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
         let names: Vec<String> = inputs.iter().map(|&c| table.names[c].clone()).collect();
         Ok(FitReport::new(&table.names[t], &names, rows.len(), &found)
             .ranked_within_1pct(config.relative)
@@ -1211,6 +1249,49 @@ mod tests {
         let out = d.fit("total", r#"{"inputs":["price","qty"]}"#).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["candidates"][0]["formula"], "price * qty");
+    }
+
+    #[test]
+    fn fit_refuses_the_target_as_its_own_input() {
+        let d = Dataset::new("a.csv", CSV.as_bytes(), None, None, None).unwrap();
+        // Through fit_inner: a JsError cannot be constructed off WASM.
+        let err = d
+            .fit_inner("total", r#"{"inputs":["total","price"]}"#)
+            .unwrap_err();
+        assert!(err.contains("cannot be one of its own inputs"), "{err}");
+        // Repeated inputs are dropped, not searched twice.
+        let out = d
+            .fit("total", r#"{"inputs":["price","price","qty"]}"#)
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["candidates"][0]["formula"], "price * qty");
+    }
+
+    #[test]
+    fn fit_clamps_absurd_limits() {
+        let d = Dataset::new("a.csv", CSV.as_bytes(), None, None, None).unwrap();
+        let out = d
+            .fit(
+                "total",
+                r#"{"inputs":["price"],"max_size":100000000,"results":100000000}"#,
+            )
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v["candidates"].as_array().unwrap().len() <= 50);
+    }
+
+    #[test]
+    fn explain_clamps_min_match() {
+        let options = ExplainOptions {
+            min_match: Some(2.0),
+            ..ExplainOptions::default()
+        };
+        assert_eq!(options.scan_config().unwrap().min_match, 1.0);
+        let options = ExplainOptions {
+            min_match: Some(f64::NAN),
+            ..ExplainOptions::default()
+        };
+        assert_eq!(options.scan_config().unwrap().min_match, 0.9);
     }
 }
 

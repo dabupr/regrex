@@ -58,6 +58,31 @@ test("uploads a file and reports unreadable ones", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("No numeric columns");
 });
 
+test("a file that cannot be read leaves the previous one usable", async ({ page }) => {
+  const lines = ["net,vat"];
+  for (let i = 1; i <= 20; i++) {
+    const net = 10 + i * 7;
+    lines.push(`${net},${(net * 0.21).toFixed(2)}`);
+  }
+  await page.goto("./");
+  await page.locator("#file").setInputFiles({ name: "rates.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n")) });
+  await expect(page.locator("#file-summary")).toHaveText("20 rows, 2 numeric columns");
+
+  // Not a spreadsheet at all: the load fails inside the worker.
+  await page.locator("#file").setInputFiles({
+    name: "broken.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from("this is not a zip file"),
+  });
+  await expect(page.getByRole("alert")).toContainText("Could not read broken.xlsx");
+  await expect(page.locator("#file-name")).toHaveText("rates.csv");
+  await expect(page.locator("#file-summary")).toHaveText("20 rows, 2 numeric columns");
+
+  // The dataset from before the failed load still answers.
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="vat"]')).toContainText("vat = 0.21 * net", { timeout: 45_000 });
+});
+
 test("searches the formula library", async ({ page }) => {
   await page.goto("./library.html");
   await expect(page.getByRole("heading", { name: "Library of known formulas" })).toBeVisible();

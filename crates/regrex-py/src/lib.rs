@@ -15,6 +15,25 @@ fn value_error(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
+/// The largest formula size any boundary accepts, as in the CLI and MCP
+/// schemas. Without the bound, `max_size=10**9` asked the enumerator for
+/// a level vector with a billion entries.
+const MAX_FORMULA_SIZE: usize = 9;
+
+/// Checks an integer option against its range, with a `ValueError` naming
+/// the option, the range and the value given.
+fn check_range(name: &str, value: usize, range: std::ops::RangeInclusive<usize>) -> PyResult<()> {
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err(value_error(format!(
+            "{name} must be from {} to {}, got {value}",
+            range.start(),
+            range.end()
+        )))
+    }
+}
+
 fn units(
     list: Option<Vec<Option<String>>>,
     n: usize,
@@ -43,6 +62,9 @@ fn search_json(
     units: Option<Vec<Option<String>>>,
     target_unit: Option<String>,
 ) -> PyResult<String> {
+    check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
+    check_range("max_params", max_params, 0..=3)?;
+    check_range("max_results", max_results, 1..=50)?;
     let input_units = self::units(units, names.len())?;
     let target_unit = target_unit
         .map(|t| parse_unit(&t).map_err(value_error))
@@ -166,13 +188,20 @@ fn check_json(
     tolerance: Option<f64>,
 ) -> PyResult<String> {
     let table = table_from(names, columns, None, decimals)?;
+    let target_name = target;
     let target = table
         .names
         .iter()
-        .position(|n| *n == target)
-        .ok_or_else(|| value_error(format!("no column named {target:?}")))?;
+        .position(|n| *n == target_name)
+        .ok_or_else(|| value_error(format!("no column named {target_name:?}")))?;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
     let (shape, params) = parse_template(&formula, &names).map_err(value_error)?;
+    if shape.vars().contains(&target) {
+        // `total = total` matches every row and explains nothing.
+        return Err(value_error(format!(
+            "the formula uses {target_name} itself"
+        )));
+    }
     if params.len() > 4 {
         return Err(value_error(format!(
             "unknown columns or too many constants to fit: {}",
@@ -293,11 +322,12 @@ fn scan_file_json(
     options: Option<Options>,
 ) -> PyResult<String> {
     let options = options.unwrap_or_default();
+    // Bad options fail before the file is read, not after.
+    let config = scan_config(&options)?;
     let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
         .map_err(value_error)?;
     let loaded = &opened.loaded;
     let source = path.display().to_string();
-    let config = scan_config(&options)?;
     let tolerance = options.tolerance;
     if !quick || options.library_only == Some(true) {
         let report = run_scan(py, loaded, &source, &config, &options)?;
@@ -356,17 +386,21 @@ fn describe_file_json(
 
 fn scan_config(options: &Options) -> PyResult<ScanConfig> {
     let max_formulas = options.max_formulas.unwrap_or(2);
-    if !(1..=5).contains(&max_formulas) {
+    check_range("max_formulas", max_formulas, 1..=5)?;
+    let min_match = options.min_match.unwrap_or(0.9);
+    if !(min_match.is_finite() && (0.0..=1.0).contains(&min_match)) {
         return Err(value_error(format!(
-            "max_formulas must be from 1 to 5, got {max_formulas}"
+            "min_match must be from 0 to 1, got {min_match}"
         )));
     }
+    let max_size = options.max_size.unwrap_or(5);
+    check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
     let mut config = ScanConfig {
-        min_match: options.min_match.unwrap_or(0.9),
+        min_match,
         max_formulas,
         ..ScanConfig::default()
     };
-    config.search.max_size = options.max_size.unwrap_or(5);
+    config.search.max_size = max_size;
     if let Some(n) = options.max_inputs {
         if !(1..=12).contains(&n) {
             return Err(value_error(format!(

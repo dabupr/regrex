@@ -8,16 +8,27 @@ let dataset: Dataset | undefined;
 
 function handle(req: Request, id: number): unknown {
   switch (req.kind) {
-    case "load":
-      dataset?.free();
-      dataset = new Dataset(
+    case "load": {
+      // Build the replacement first: if the new file cannot be read, the
+      // previous dataset must stay alive and usable instead of leaving
+      // `dataset` pointing at freed WASM memory.
+      const next = new Dataset(
         req.name,
         new Uint8Array(req.bytes),
         req.sheet,
         req.with?.name,
         req.with ? new Uint8Array(req.with.bytes) : undefined,
       );
-      return JSON.parse(dataset.info());
+      try {
+        const info = JSON.parse(next.info());
+        dataset?.free();
+        dataset = next;
+        return info;
+      } catch (e) {
+        next.free();
+        throw e;
+      }
+    }
     case "explain":
       return JSON.parse(
         need().explain_detailed(req.column, JSON.stringify(req.options), (event: string) => {
