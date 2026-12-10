@@ -45,6 +45,10 @@ const CHECKED: usize = 5;
 const QUOTIENT_INPUTS: usize = 4;
 const QUOTIENT_TERMS: usize = 3;
 const QUOTIENT_BEAM: usize = 20;
+/// Inputs whose cosines and sines make terms, and how far (in radians)
+/// an angle must turn on the rows to make one.
+const WAVE_INPUTS: usize = 4;
+const MIN_TURN: f64 = 1.0;
 /// The largest squared error, as a share of the column's, of the linear
 /// fit of a quotient worth checking on the rows.
 const NEAR_EXACT: f64 = 1e-4;
@@ -80,6 +84,31 @@ fn value(table: &Table, term: &Term, r: usize) -> f64 {
     term.iter()
         .map(|&(c, p)| table.columns[c][r].powi(p))
         .product()
+}
+
+/// A wave (a column of `waves`) or its square, alone or times one input,
+/// its square, or a product of two inputs: `U * cos(k * d)`, `x1 * x2 *
+/// cos(theta1 - theta2)`, `alpha * x1 * cos(omega * t)^2`.
+fn wave_terms(inputs: &[usize], waves: &[usize]) -> Vec<Term> {
+    let mut factors: Vec<Term> = vec![Vec::new()];
+    for (i, &a) in inputs.iter().enumerate() {
+        factors.push(vec![(a, 1)]);
+        factors.push(vec![(a, 2)]);
+        for &b in &inputs[i + 1..] {
+            factors.push(vec![(a, 1), (b, 1)]);
+        }
+    }
+    let mut out = Vec::new();
+    for &w in waves {
+        for p in [1, 2] {
+            for f in &factors {
+                let mut t = f.clone();
+                t.push((w, p));
+                out.push(t);
+            }
+        }
+    }
+    out
 }
 
 /// Solves the least squares problem `a * x = y` for the few columns of
@@ -209,7 +238,7 @@ pub fn sparse_sum(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
-    sparse_sum_inside(table, inputs, target, rows, config, None)
+    sparse_sum_inside(table, inputs, target, rows, config, None, &[])
 }
 
 /// A function of a sum of a few terms or of a quotient of two,
@@ -235,7 +264,7 @@ pub fn sparse_function_of_sum(
         if !fits {
             continue;
         }
-        let found = sparse_sum_inside(table, inputs, target, rows, config, Some(outer))
+        let found = sparse_sum_inside(table, inputs, target, rows, config, Some(outer), &[])
             .or_else(|| sparse_quotient_inside(table, inputs, target, rows, config, Some(outer)));
         if let Some(found) = found {
             if best.as_ref().is_none_or(|b| found.1.len() > b.1.len()) {
@@ -244,6 +273,133 @@ pub fn sparse_function_of_sum(
         }
     }
     best
+}
+
+/// A sum of terms with cosines and sines of an input, a product or a
+/// difference of two (`2 * U - 2 * U * cos(k * d)`), or the square root of
+/// one (`sqrt(x1^2 + x2^2 - 2 * x1 * x2 * cos(theta1 - theta2))`), that
+/// reproduces column `target` on at least `config.min_match` of `rows`.
+/// Only the first inputs are used, as the waves multiply the terms.
+pub fn sparse_waves(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let inputs: Vec<usize> = inputs
+        .iter()
+        .copied()
+        .filter(|&c| {
+            let mut seen: Vec<f64> = Vec::new();
+            rows.iter().any(|&r| {
+                let v = table.columns[c][r];
+                if !seen.contains(&v) {
+                    seen.push(v);
+                }
+                seen.len() >= MIN_VALUES
+            })
+        })
+        .take(WAVE_INPUTS)
+        .collect();
+    if inputs.is_empty() || rows.len() < ROWS_PER_TERM * 3 {
+        return None;
+    }
+    // The angles, as expressions of the inputs.
+    let mut angles: Vec<Expr> = inputs.iter().map(|&a| Expr::Var(a)).collect();
+    for (i, &a) in inputs.iter().enumerate() {
+        for &b in &inputs[i + 1..] {
+            angles.push(Expr::binary(BinaryOp::Mul, Expr::Var(a), Expr::Var(b)));
+            angles.push(Expr::binary(BinaryOp::Sub, Expr::Var(a), Expr::Var(b)));
+        }
+    }
+    let n = table.n_rows();
+    let k = inputs.len();
+    // A small table: the inputs, the column, then the waves.
+    let mut small = Table {
+        names: inputs.iter().map(|&c| table.names[c].clone()).collect(),
+        columns: inputs.iter().map(|&c| table.columns[c].clone()).collect(),
+        decimals: inputs
+            .iter()
+            .map(|&c| table.decimals.get(c).copied().flatten())
+            .collect(),
+        ..Table::default()
+    };
+    small.names.push(table.names[target].clone());
+    small.columns.push(table.columns[target].clone());
+    small
+        .decimals
+        .push(table.decimals.get(target).copied().flatten());
+    small.timestamps = vec![false; k + 1];
+    if let Some(t) = table.timestamps.get(target) {
+        small.timestamps[k] = *t;
+    }
+    let mut waves_of: Vec<Expr> = Vec::new();
+    let mut row = vec![0.0; table.columns.len()];
+    for angle in &angles {
+        let values: Vec<f64> = (0..n)
+            .map(|r| {
+                for (c, v) in row.iter_mut().enumerate() {
+                    *v = table.columns[c][r];
+                }
+                angle.eval_row(&row, &[])
+            })
+            .collect();
+        // An angle that barely turns gives a wave the other terms make.
+        let (lo, hi) = rows
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+                (lo.min(values[r]), hi.max(values[r]))
+            });
+        if !(hi - lo).is_finite() || hi - lo < MIN_TURN {
+            continue;
+        }
+        for op in [UnaryOp::Cos, UnaryOp::Sin] {
+            small.names.push(String::new());
+            small
+                .columns
+                .push(values.iter().map(|&x| op.apply(x)).collect());
+            small.decimals.push(None);
+            small.timestamps.push(false);
+            waves_of.push(Expr::unary(op, angle.clone()));
+        }
+    }
+    if waves_of.is_empty() {
+        return None;
+    }
+    let plain: Vec<usize> = (0..k).collect();
+    let waves: Vec<usize> = (k + 1..small.columns.len()).collect();
+    let found = sparse_sum_inside(&small, &plain, k, rows, config, None, &waves).or_else(|| {
+        let y = &table.columns[target];
+        rows.iter()
+            .all(|&r| y[r] >= 0.0)
+            .then(|| {
+                sparse_sum_inside(&small, &plain, k, rows, config, Some(UnaryOp::Sqrt), &waves)
+            })
+            .flatten()
+    })?;
+    // Back to the columns of the table, and checked there.
+    let back = |c: usize| {
+        if c < k {
+            Expr::Var(inputs[c])
+        } else {
+            waves_of[c - k - 1].clone()
+        }
+    };
+    let formula = crate::simplify::canonicalize(&map_vars(&found.0, &back));
+    let tolerance = row_tolerance(table, target, config);
+    let matched = matching_rows(&formula, table, rows, &table.columns[target], &tolerance);
+    ((matched.len() as f64) >= config.min_match * rows.len() as f64).then_some((formula, matched))
+}
+
+/// `e` with each column `c` replaced by `to(c)`.
+fn map_vars(e: &Expr, to: &dyn Fn(usize) -> Expr) -> Expr {
+    match e {
+        Expr::Var(c) => to(*c),
+        Expr::Unary(op, a) => Expr::unary(*op, map_vars(a, to)),
+        Expr::Binary(op, a, b) => Expr::binary(*op, map_vars(a, to), map_vars(b, to)),
+        other => other.clone(),
+    }
 }
 
 /// `v` turned back by the inverse of `outer`.
@@ -262,7 +418,9 @@ fn wrap(outer: Option<UnaryOp>, e: Expr) -> Expr {
     }
 }
 
-/// [`sparse_sum`] of the column seen through the inverse of `outer`.
+/// [`sparse_sum`] of the column seen through the inverse of `outer`. The
+/// columns `waves` (cosines and sines) make more terms, each one of them,
+/// or its square, times a small product of `inputs`.
 fn sparse_sum_inside(
     table: &Table,
     inputs: &[usize],
@@ -270,6 +428,7 @@ fn sparse_sum_inside(
     rows: &[usize],
     config: &ScanConfig,
     outer: Option<UnaryOp>,
+    waves: &[usize],
 ) -> Option<(Expr, Vec<usize>)> {
     if inputs.is_empty() || rows.len() < ROWS_PER_TERM * 3 {
         return None;
@@ -319,7 +478,7 @@ fn sparse_sum_inside(
         return None;
     }
     let mut library: Vec<(Term, Vec<f64>, f64)> = Vec::new();
-    for t in terms(inputs) {
+    for t in terms(inputs).into_iter().chain(wave_terms(inputs, waves)) {
         let v: Vec<f64> = fit.iter().map(|&r| value(table, &t, r)).collect();
         if v.iter().any(|x| !x.is_finite()) {
             continue;
@@ -877,6 +1036,48 @@ mod tests {
     }
 
     #[test]
+    fn finds_cosines_of_products_and_differences() {
+        let n = 300;
+        let cols: Vec<Vec<f64>> = (0..4)
+            .map(|k| (0..n).map(|i| noise(i, k)).collect())
+            .collect();
+        let rows: Vec<usize> = (0..n).collect();
+        // `2 * U * (1 - cos(k * d))`, and the law of cosines.
+        let energy: Vec<f64> = (0..n)
+            .map(|i| 2.0 * cols[0][i] * (1.0 - (cols[1][i] * cols[2][i]).cos()))
+            .collect();
+        let mut columns = cols.clone();
+        columns.push(energy);
+        let t = table(&["U", "k", "d", "w", "E"], columns, vec![None; 5]);
+        let (f, matched) =
+            sparse_waves(&t, &[0, 1, 2], 4, &rows, &ScanConfig::default()).expect("waves");
+        assert_eq!(matched.len(), n, "{}", f.display_with(&t.names));
+        // Independent values in [1, 5), from a linear congruential generator.
+        let mut seed: u64 = 12345;
+        let mut uniform = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            1.0 + 4.0 * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let cols: Vec<Vec<f64>> = (0..4)
+            .map(|_| (0..n).map(|_| uniform()).collect())
+            .collect();
+        let side: Vec<f64> = (0..n)
+            .map(|i| {
+                let (a, b) = (cols[0][i], cols[1][i]);
+                (a * a + b * b - 2.0 * a * b * (cols[2][i] - cols[3][i]).cos()).sqrt()
+            })
+            .collect();
+        let mut columns = cols;
+        columns.push(side);
+        let t = table(&["a", "b", "t1", "t2", "c"], columns, vec![None; 5]);
+        let (f, matched) =
+            sparse_waves(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).expect("a root");
+        assert_eq!(matched.len(), n, "{}", f.display_with(&t.names));
+    }
+
+    #[test]
     fn noise_is_no_sum() {
         let n = 200;
         let cols: Vec<Vec<f64>> = (0..4)
@@ -896,5 +1097,6 @@ mod tests {
         assert!(
             sparse_function_of_sum(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none()
         );
+        assert!(sparse_waves(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none());
     }
 }
