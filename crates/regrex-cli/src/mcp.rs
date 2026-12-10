@@ -205,7 +205,7 @@ pub fn serve(input: impl BufRead, output: impl Write + Send, access: &Access) ->
                     }
                 };
                 let call = Call::new(stop, &notify);
-                let response = tool_response(id.clone(), &params, access, &call);
+                let response = guarded_tool_response(id.clone(), &params, access, &call);
                 lock(&running).remove(&id.to_string());
                 send(&response)?;
             }
@@ -324,9 +324,41 @@ fn handle_line(line: &str, access: &Access) -> Option<Value> {
         }
         "ping" => success(id, json!({})),
         "tools/list" => success(id, json!({ "tools": tools() })),
-        "tools/call" => tool_response(id, &params, access, &Call::new(Stop::new(), &|_, _, _| {})),
+        "tools/call" => {
+            guarded_tool_response(id, &params, access, &Call::new(Stop::new(), &|_, _, _| {}))
+        }
         _ => error(id, -32601, &format!("method not found: {method}")),
     })
+}
+
+/// The response to a `tools/call` request, with a panic in the tool turned
+/// into an error result for that one call.
+///
+/// Without this, one file or argument combination that panics anywhere in
+/// the engine kills the worker thread, the request that caused it never
+/// gets a JSON-RPC response, every queued call is lost with it, and the
+/// client has to restart the server. The panic message itself is not sent
+/// to the client: it can carry file contents and paths the caller did not
+/// ask about, and the model cannot act on it anyway.
+fn guarded_tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Value {
+    guard_tool_call(id.clone(), || tool_response(id, params, access, call))
+}
+
+/// Runs one tool call, converting a panic into an `isError` result.
+fn guard_tool_call(id: Value, run: impl FnOnce() -> Value) -> Value {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(response) => response,
+        Err(_) => success(
+            id,
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": "the tool failed unexpectedly on this input; the server is still running and other calls are unaffected",
+                }],
+                "isError": true,
+            }),
+        ),
+    }
 }
 
 /// The response to a `tools/call` request.
@@ -502,16 +534,31 @@ impl From<String> for ToolError {
 fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<Value, ToolError> {
     match name {
         "scan_dataset" => {
-            let (path, opened) = load(args, access)?;
-            let loaded = &opened.loaded;
-            let table = &loaded.table;
+            // Arguments are checked before the file is read, so a bad call
+            // fails as a bad call and not as a missing file.
             let columns = strings(args, "columns")?;
             let min_match = number(args, "min_match")?.unwrap_or(0.9);
             let max_size = size(args, "max_size", 5, 9)?;
             let tolerance = number(args, "tolerance")?;
             let max_formulas = size(args, "max_formulas", 2, crate::MAX_FORMULAS)?;
             let mut config = crate::scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let agent = match optional_string(args, "format")?.as_deref() {
+                None | Some("report") => false,
+                Some("agent") => true,
+                Some(other) => {
+                    return Err(ToolError::Failed(format!(
+                        "unknown format {other:?}, expected \"report\" or \"agent\""
+                    )))
+                }
+            };
+            let quick = optional_bool(args, "quick")?.unwrap_or(false);
+            if quick && !columns.is_empty() {
+                return Err("quick cannot be combined with columns".to_string().into());
+            }
             let time_limit = number(args, "time_limit_s")?;
+            let (path, opened) = load(args, access)?;
+            let loaded = &opened.loaded;
+            let table = &loaded.table;
             config.search.stop = match time_limit {
                 Some(t) if t > 0.0 && t.is_finite() => call
                     .stop
@@ -536,20 +583,8 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
                 value
             };
-            let agent = match args.get("format").and_then(Value::as_str) {
-                None | Some("report") => false,
-                Some("agent") => true,
-                Some(other) => {
-                    return Err(ToolError::Failed(format!(
-                        "unknown format {other:?}, expected \"report\" or \"agent\""
-                    )))
-                }
-            };
             let joined = opened.joined.as_ref();
-            if args.get("quick").and_then(Value::as_bool).unwrap_or(false) {
-                if !columns.is_empty() {
-                    return Err("quick cannot be combined with columns".to_string().into());
-                }
+            if quick {
                 let default = regrex_io::open::default_sample(table.n_rows());
                 let sample = size(args, "sample", default, 100_000_000)?;
                 let q = regrex_core::scan_quick(table, &config, sample, |d, confirmed| {
@@ -635,17 +670,23 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 &strings(args, "inputs")?,
                 size(args, "max_size", 7, 9)?,
                 size(args, "results", 10, 50)?,
+                &call.stop,
             )?;
             to_value(&report)
         }
-        "fit_values" => fit_values(args),
+        "fit_values" => fit_values(args, call),
         "check_formula" => {
             let (_, opened) = load(args, access)?;
             let table = &opened.loaded.table;
-            let target = column_index(table, &string(args, "target")?)?;
+            let target_name = string(args, "target")?;
+            let target = column_index(table, &target_name)?;
             let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
             let (shape, params) =
                 parse_template(&string(args, "formula")?, &names).map_err(|e| e.to_string())?;
+            if shape.vars().contains(&target) {
+                // `total = total` matches every row and explains nothing.
+                return Err(format!("the formula uses {target_name} itself").into());
+            }
             if params.len() > 4 {
                 return Err(format!(
                     "unknown columns or too many constants to fit: {}",
@@ -658,13 +699,27 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             to_value(&DerivedJson::new(table, &check))
         }
         "check_report" => {
+            let report_path = optional_string(args, "report_path")?;
+            if let Some(report) = args.get("report") {
+                if !report.is_object() && !report.is_null() {
+                    return Err(
+                        "\"report\" must be an object: the JSON a scan_dataset call returned"
+                            .to_string()
+                            .into(),
+                    );
+                }
+            }
             let (path, opened) = load(args, access)?;
-            let report = match (
-                args.get("report"),
-                args.get("report_path").and_then(Value::as_str),
-            ) {
+            let report = match (args.get("report"), report_path.as_deref()) {
                 (Some(report), _) if report.is_object() => {
                     regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
+                }
+                (Some(report), _) if !report.is_null() => {
+                    return Err(
+                        "\"report\" must be an object: the JSON a scan_dataset call returned"
+                            .to_string()
+                            .into(),
+                    )
                 }
                 (_, Some(saved)) => {
                     let saved = access.check(Path::new(saved))?;
@@ -683,7 +738,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
     }
 }
 
-fn fit_values(args: &Value) -> Result<Value, ToolError> {
+fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
     let inputs = args
         .get("inputs")
         .and_then(Value::as_object)
@@ -709,7 +764,7 @@ fn fit_values(args: &Value) -> Result<Value, ToolError> {
         max_results: size(args, "results", 10, 50)?,
         ..SearchConfig::default()
     };
-    if let Some(target_unit) = args.get("target_unit").and_then(Value::as_str) {
+    if let Some(target_unit) = optional_string(args, "target_unit")? {
         let units = unit_map(args)?;
         let dims = names
             .iter()
@@ -717,10 +772,17 @@ fn fit_values(args: &Value) -> Result<Value, ToolError> {
             .collect::<Option<Vec<Dim>>>()
             .ok_or_else(|| "with target_unit, every input needs a unit".to_string())?;
         config.input_dims = Some(dims);
-        config.target_dim = Some(parse_unit(target_unit).map_err(|e| e.to_string())?.dim);
+        config.target_dim = Some(parse_unit(&target_unit).map_err(|e| e.to_string())?.dim);
     }
     config.relative = regrex_core::spans_orders_of_magnitude(&target);
+    // Cancellation reaches this search too: without the stop switch, a
+    // cancelled fit_values kept the single worker busy and every call
+    // queued behind it waited for a result nobody wanted any more.
+    config.stop = call.stop.clone();
     let found = search(&columns, &target, &config).map_err(|e| e.to_string())?;
+    if call.stop.is_stopped() {
+        return Err("cancelled".to_string().into());
+    }
     to_value(&FitReport::new("y", &names, target.len(), &found).ranked_within_1pct(config.relative))
 }
 
@@ -739,8 +801,8 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
             "message": "the formula adds or compares quantities with different units",
         }),
     };
-    if let Some(expected) = args.get("expected").and_then(Value::as_str) {
-        let want = parse_unit(expected).map_err(|e| e.to_string())?.dim;
+    if let Some(expected) = optional_string(args, "expected")? {
+        let want = parse_unit(&expected).map_err(|e| e.to_string())?.dim;
         let matches = match dimension {
             Dimension::Known(d) => d == want,
             Dimension::Any => true,
@@ -754,17 +816,22 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
 
 fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), ToolError> {
     let path = PathBuf::from(string(args, "path")?);
-    let sheet = args.get("sheet").and_then(Value::as_str);
+    let sheet = optional_string(args, "sheet")?;
+    let with = optional_string(args, "with")?;
     let resolved = access.check(&path)?;
-    let with = match args.get("with").and_then(Value::as_str) {
-        Some(other) => {
-            let other = PathBuf::from(other);
-            access.check(&other)?;
-            Some(other)
-        }
+    // Open the resolved path of the second file too, as for the first:
+    // checking one path and opening another leaves a window in which a
+    // symbolic link can be swapped for one that leads outside.
+    let with = match with {
+        Some(other) => Some(access.check(&PathBuf::from(other))?),
         None => None,
     };
-    let opened = regrex_io::open(&resolved, sheet, with.as_deref(), &strings(args, "ignore")?)?;
+    let opened = regrex_io::open(
+        &resolved,
+        sheet.as_deref(),
+        with.as_deref(),
+        &strings(args, "ignore")?,
+    )?;
     Ok((path.display().to_string(), opened))
 }
 
@@ -777,6 +844,32 @@ fn string(args: &Value, key: &str) -> Result<String, ToolError> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| ToolError::Failed(format!("missing string argument {key:?}")))
+}
+
+/// An optional string argument. A value of the wrong type is an error, not
+/// an absent argument: silently ignoring `{"sheet": 123}` would scan the
+/// default sheet and return results for a table the caller did not ask
+/// about, with nothing in the answer saying so.
+fn optional_string(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| ToolError::Failed(format!("{key:?} must be a string"))),
+    }
+}
+
+/// An optional boolean argument, strict about its type like
+/// [`optional_string`].
+fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| ToolError::Failed(format!("{key:?} must be a boolean"))),
+    }
 }
 
 fn strings(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
@@ -822,8 +915,11 @@ fn numbers(value: &Value) -> Option<Vec<f64>> {
 }
 
 fn unit_map(args: &Value) -> Result<Vec<(String, Dim)>, ToolError> {
-    let Some(units) = args.get("units").and_then(Value::as_object) else {
-        return Ok(Vec::new());
+    let units = match args.get("units") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v
+            .as_object()
+            .ok_or_else(|| ToolError::Failed("\"units\" must be an object".to_string()))?,
     };
     units
         .iter()
@@ -1088,6 +1184,122 @@ mod tests {
             json!({ "formula": "m + v", "units": { "m": "kg", "v": "m/s" } }),
         );
         assert_eq!(r["structuredContent"]["consistent"], false);
+    }
+
+    #[test]
+    fn a_panicking_tool_is_an_error_result_not_a_dead_server() {
+        let r = guard_tool_call(json!(7), || panic!("boom: secret file contents"));
+        assert_eq!(r["id"], 7);
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("still running"), "{text}");
+        assert!(!text.contains("boom"), "panic details stay private: {text}");
+        // The next call is answered normally.
+        let r = guard_tool_call(json!(8), || success(json!(8), json!({ "ok": true })));
+        assert_eq!(r["result"]["ok"], true);
+    }
+
+    #[test]
+    fn arguments_of_the_wrong_type_are_errors_not_absent() {
+        for (name, arguments, expected) in [
+            (
+                "scan_dataset",
+                json!({ "path": "x.csv", "sheet": 123 }),
+                "\"sheet\" must be a string",
+            ),
+            (
+                "scan_dataset",
+                json!({ "path": "x.csv", "with": 123 }),
+                "\"with\" must be a string",
+            ),
+            (
+                "scan_dataset",
+                json!({ "path": "x.csv", "quick": "yes" }),
+                "\"quick\" must be a boolean",
+            ),
+            (
+                "scan_dataset",
+                json!({ "path": "x.csv", "format": 3 }),
+                "\"format\" must be a string",
+            ),
+            (
+                "check_units",
+                json!({ "formula": "m", "units": [] }),
+                "\"units\" must be an object",
+            ),
+            (
+                "check_units",
+                json!({ "formula": "m", "units": { "m": "kg" }, "expected": 3 }),
+                "\"expected\" must be a string",
+            ),
+            (
+                "fit_values",
+                json!({ "inputs": { "x": [1, 2] }, "target": [2, 4], "target_unit": 3 }),
+                "\"target_unit\" must be a string",
+            ),
+            (
+                "check_report",
+                json!({ "path": "x.csv", "report": [] }),
+                "\"report\" must be an object",
+            ),
+            (
+                "check_report",
+                json!({ "path": "x.csv", "report_path": 3 }),
+                "\"report_path\" must be a string",
+            ),
+        ] {
+            let r = call(name, arguments);
+            assert_eq!(r["isError"], true, "{name}: {r}");
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(expected), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_column_cannot_explain_itself() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invoices.csv");
+        let mut csv = String::from("net,vat,total\n");
+        for i in 1..=20 {
+            let net = f64::from(i) * 10.0;
+            csv.push_str(&format!("{net},{:.2},{:.2}\n", 0.21 * net, 1.21 * net));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let path = path.to_str().unwrap();
+
+        for formula in ["total", "total - vat", "2 * total - net"] {
+            let r = call(
+                "check_formula",
+                json!({ "path": path, "target": "total", "formula": formula }),
+            );
+            assert_eq!(r["isError"], true, "{formula}: {r}");
+            let text = r["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("uses total itself"), "{formula}: {text}");
+        }
+        let r = call(
+            "fit_formula",
+            json!({ "path": path, "target": "total", "inputs": ["total", "net"] }),
+        );
+        assert_eq!(r["isError"], true, "{r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("cannot be one of its own inputs"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_fit_says_so_instead_of_answering() {
+        let stop = Stop::new();
+        stop.stop();
+        let call = Call::new(stop, &|_, _, _| {});
+        let r = fit_values(
+            &json!({ "inputs": { "x": [1, 2, 3] }, "target": [2, 4, 6] }),
+            &call,
+        );
+        match r {
+            Err(ToolError::Failed(message)) => assert_eq!(message, "cancelled"),
+            _ => panic!("expected a cancellation error"),
+        }
     }
 
     #[test]

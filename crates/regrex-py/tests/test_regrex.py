@@ -251,6 +251,34 @@ def test_check_rejects_unknown_columns():
         regrex.check({"x": [1.0, 2.0], "y": [2.0, 4.0]}, "y", "a * b * c * d * e * x")
 
 
+def test_check_refuses_the_column_itself():
+    data = {"net": [10.0, 20.0, 30.0], "vat": [2.1, 4.2, 6.3], "total": [12.1, 24.2, 36.3]}
+    for formula in ("total", "total - vat", "2 * total - net"):
+        with pytest.raises(ValueError, match="uses total itself"):
+            regrex.check(data, "total", formula)
+
+
+def test_out_of_range_options_are_value_errors():
+    data = {"x": [1.0, 2.0, 3.0], "y": [2.0, 4.0, 6.0]}
+    with pytest.raises(ValueError, match="max_size must be from 1 to 9"):
+        regrex.search({"x": data["x"]}, data["y"], max_size=10**9)
+    with pytest.raises(ValueError, match="max_size must be from 1 to 9"):
+        regrex.search({"x": data["x"]}, data["y"], max_size=0)
+    with pytest.raises(ValueError, match="max_params must be from 0 to 3"):
+        regrex.search({"x": data["x"]}, data["y"], max_params=4)
+    with pytest.raises(ValueError, match="max_results must be from 1 to 50"):
+        regrex.search({"x": data["x"]}, data["y"], max_results=0)
+    with pytest.raises(ValueError, match="min_match must be from 0 to 1"):
+        regrex.scan(data, min_match=math.nan)
+    with pytest.raises(ValueError, match="min_match must be from 0 to 1"):
+        regrex.scan(data, min_match=1.5)
+    with pytest.raises(ValueError, match="max_size must be from 1 to 9"):
+        regrex.scan(data, max_size=10**9)
+    # Bad options fail before the file is read: this file does not exist.
+    with pytest.raises(ValueError, match="max_size must be from 1 to 9"):
+        regrex.scan_file("does-not-exist.csv", max_size=0)
+
+
 def test_evaluate():
     assert regrex.evaluate({"m": [2.0, 4.0], "v": [3.0, 1.0]}, "0.5 * m * v^2") == [9.0, 2.0]
 

@@ -125,6 +125,90 @@ fn helpful_errors() {
 }
 
 #[test]
+fn out_of_range_options_fail_before_reading_the_file() {
+    // The file does not exist: the option error must come first, so these
+    // never reach the reader.
+    for (args, expected) in [
+        (
+            vec!["scan", "tests/missing.csv", "--max-size", "0"],
+            "max size must be from 1 to 9, got 0",
+        ),
+        (
+            vec!["scan", "tests/missing.csv", "--max-size", "1000000000"],
+            "max size must be from 1 to 9, got 1000000000",
+        ),
+        (
+            vec!["scan", "tests/missing.csv", "--min-match", "nan"],
+            "min match must be from 0 to 1, got NaN",
+        ),
+        (
+            vec!["scan", "tests/missing.csv", "--min-match", "1.5"],
+            "min match must be from 0 to 1, got 1.5",
+        ),
+        (
+            vec![
+                "fit",
+                "tests/missing.csv",
+                "--target",
+                "vat",
+                "--results",
+                "0",
+            ],
+            "results must be from 1 to 50, got 0",
+        ),
+        (
+            vec![
+                "fit",
+                "tests/missing.csv",
+                "--target",
+                "vat",
+                "--max-size",
+                "10",
+            ],
+            "max size must be from 1 to 9, got 10",
+        ),
+    ] {
+        let (ok, _, stderr) = regrex(&args);
+        assert!(!ok, "{args:?} unexpectedly succeeded");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!stderr.contains("cannot read"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn fit_refuses_the_target_as_its_own_input() {
+    let (ok, _, stderr) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "--target",
+        "vat",
+        "--inputs",
+        "vat,net",
+    ]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("cannot be one of its own inputs"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn fit_drops_repeated_inputs() {
+    let (ok, stdout, stderr) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "--target",
+        "subtotal",
+        "--inputs",
+        "price,price,quantity",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["candidates"][0]["formula"], "price * quantity");
+}
+
+#[test]
 fn scan_mermaid_diagram() {
     let (ok, stdout, _) = regrex(&[
         "scan",

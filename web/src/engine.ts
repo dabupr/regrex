@@ -40,9 +40,13 @@ class Slot {
   readonly worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   private next = 0;
   private pending = new Map<number, Pending>();
-  /** The file this worker holds, or is loading. */
+  /** The file this worker holds. It only changes after a successful load. */
   file?: LoadedFile;
   loading?: Promise<unknown>;
+  /** The file `loading` is trying to load, when it is not `file` yet. */
+  private loadingFile?: LoadedFile;
+  /** Loads started so far; a slow earlier load must not win over a newer one. */
+  private loadGeneration = 0;
 
   constructor() {
     this.worker.onmessage = (event: MessageEvent<Response>) => {
@@ -77,18 +81,35 @@ class Slot {
     // again (other workers, switching sheets).
     const copy = file.bytes.slice(0);
     const other = file.with ? { name: file.with.name, bytes: file.with.bytes.slice(0) } : undefined;
-    this.file = file;
+    const generation = ++this.loadGeneration;
     const loading = this.call<T>(
       { kind: "load", name: file.name, bytes: copy, sheet: file.sheet, with: other },
       other ? [copy, other.bytes] : [copy],
+    ).then(
+      (info) => {
+        // Only a successful load replaces the file this worker holds. A
+        // failed one leaves the previous dataset usable, and a load that
+        // was overtaken by a newer one does not move the state backwards.
+        if (generation === this.loadGeneration) this.file = file;
+        return info;
+      },
+      (e: unknown) => {
+        if (generation === this.loadGeneration) {
+          this.loading = undefined;
+          this.loadingFile = undefined;
+        }
+        throw e;
+      },
     );
     this.loading = loading;
+    this.loadingFile = file;
     return loading;
   }
 
   /** Waits until this worker holds `file`, loading it if needed. */
   async ensure(file: LoadedFile): Promise<void> {
-    if (this.file !== file) this.load(file);
+    if (this.file === file) return;
+    if (this.loadingFile !== file || !this.loading) this.load(file);
     await this.loading;
   }
 
@@ -109,6 +130,8 @@ export class Engine {
   /** `slots[0]` answers everything; the others only `explain`. */
   private slots: Slot[] = [new Slot()];
   private file?: LoadedFile;
+  /** Loads started so far; see `Slot.loadGeneration`. */
+  private loadGeneration = 0;
 
   constructor(private readonly size = poolSize()) {}
 
@@ -123,6 +146,7 @@ export class Engine {
    * must be loaded again.
    */
   restart() {
+    this.loadGeneration++;
     for (const slot of this.slots) slot.stop();
     this.slots = [new Slot()];
     this.file = undefined;
@@ -132,7 +156,7 @@ export class Engine {
     return this.slots[0];
   }
 
-  load(
+  async load(
     name: string,
     bytes: ArrayBuffer,
     sheet?: string,
@@ -140,9 +164,14 @@ export class Engine {
   ): Promise<DatasetInfo> {
     // Keep a copy: the caller's buffer may be detached later.
     const withCopy = other ? { name: other.name, bytes: other.bytes.slice(0) } : undefined;
-    this.file = { name, bytes: bytes.slice(0), sheet, with: withCopy };
-    // Pool workers load the new file when they are next needed.
-    return this.main.load<DatasetInfo>(this.file);
+    const file: LoadedFile = { name, bytes: bytes.slice(0), sheet, with: withCopy };
+    const generation = ++this.loadGeneration;
+    // Pool workers load the new file when they are next needed. The engine
+    // only points at it once the main worker has read it, so a file that
+    // cannot be opened does not replace the one already on screen.
+    const info = await this.main.load<DatasetInfo>(file);
+    if (generation === this.loadGeneration) this.file = file;
+    return info;
   }
 
   /**

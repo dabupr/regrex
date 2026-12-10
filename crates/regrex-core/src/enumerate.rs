@@ -31,6 +31,13 @@ pub struct Grammar {
 /// irrational-looking numbers so that different families rarely collide.
 const PROBE: [f64; 4] = [1.234_567_8, 0.765_432_1, 2.345_678_9, 0.456_789_1];
 
+/// The largest formula size the enumerator will build levels for, whatever
+/// a caller asks for. The public boundaries accept at most 9; this is a
+/// second line of defence so that a stray `max_size` (a typo, a hostile
+/// argument) cannot make `enumerate` allocate a vector with one entry per
+/// requested node before it has done any work.
+pub(crate) const MAX_ENUMERATED_SIZE: usize = 32;
+
 /// Enumerates distinct expressions in order of increasing size.
 ///
 /// Two expressions are considered the same when their canonical forms match
@@ -38,10 +45,11 @@ const PROBE: [f64; 4] = [1.234_567_8, 0.765_432_1, 2.345_678_9, 0.456_789_1];
 /// a few rows of the real inputs.
 pub fn enumerate(grammar: &Grammar, sample: &[Vec<f64>]) -> Vec<Expr> {
     let n_rows = sample.first().map_or(0, Vec::len);
+    let max_size = grammar.max_size.min(MAX_ENUMERATED_SIZE);
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut seen_values: HashSet<u64> = HashSet::new();
     // levels[s] = expressions of size s
-    let mut levels: Vec<Vec<Expr>> = vec![Vec::new(); grammar.max_size + 1];
+    let mut levels: Vec<Vec<Expr>> = vec![Vec::new(); max_size + 1];
     let mut total = 0usize;
 
     let mut accept = |e: Expr, size: usize, levels: &mut Vec<Vec<Expr>>, total: &mut usize| {
@@ -72,7 +80,7 @@ pub fn enumerate(grammar: &Grammar, sample: &[Vec<f64>]) -> Vec<Expr> {
         *total += 1;
     };
 
-    if grammar.max_size >= 1 {
+    if max_size >= 1 {
         for i in 0..grammar.n_vars {
             accept(Expr::Var(i), 1, &mut levels, &mut total);
         }
@@ -81,7 +89,7 @@ pub fn enumerate(grammar: &Grammar, sample: &[Vec<f64>]) -> Vec<Expr> {
         }
     }
 
-    for size in 2..=grammar.max_size {
+    for size in 2..=max_size {
         for &op in &grammar.unary {
             for i in 0..levels[size - 1].len() {
                 let child = &levels[size - 1][i];
@@ -234,6 +242,20 @@ mod tests {
         assert!(typed.len() < free.len());
         assert!(!typed.iter().any(|e| e.to_string() == "x0 + x1"));
         assert!(typed.iter().any(|e| e.to_string() == "x0 / x1"));
+    }
+
+    #[test]
+    fn an_absurd_max_size_is_capped_not_allocated() {
+        // A stray huge size must not become a level vector with one entry
+        // per requested node (or overflow computing its length).
+        let g = Grammar {
+            max_expressions: 10,
+            ..grammar(usize::MAX)
+        };
+        let exprs = enumerate(&g, &sample());
+        assert!(!exprs.is_empty());
+        assert!(exprs.len() <= 10);
+        assert!(exprs.iter().all(|e| e.size() <= MAX_ENUMERATED_SIZE));
     }
 
     #[test]

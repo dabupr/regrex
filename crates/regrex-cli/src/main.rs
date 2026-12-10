@@ -3,7 +3,7 @@
 use clap::{Args, Parser, Subcommand};
 use regrex_core::{
     explain_column_detailed, find_copies, scan_detailed, search, ScanConfig, ScanEvent, ScanResult,
-    SearchConfig, Table,
+    SearchConfig, Stop, Table,
 };
 use regrex_io::report as output;
 use std::path::PathBuf;
@@ -27,10 +27,11 @@ enum Command {
         /// Only check these columns (comma separated).
         #[arg(long, value_delimiter = ',')]
         columns: Vec<String>,
-        /// Report a column when its formula matches at least this fraction of rows.
+        /// Report a column when its formula matches at least this fraction
+        /// of rows (0 to 1).
         #[arg(long, default_value_t = 0.9)]
         min_match: f64,
-        /// Maximum formula size; larger finds more but is slower.
+        /// Maximum formula size (1 to 9); larger finds more but is slower.
         #[arg(long, default_value_t = 5)]
         max_size: usize,
         /// For measured data: a row matches when the formula is within this
@@ -76,10 +77,10 @@ enum Command {
         /// Columns to use as inputs (comma separated; default: all others).
         #[arg(long, value_delimiter = ',')]
         inputs: Vec<String>,
-        /// Maximum formula size; larger finds more but is slower.
+        /// Maximum formula size (1 to 9); larger finds more but is slower.
         #[arg(long, default_value_t = 7)]
         max_size: usize,
-        /// Number of formulas to show.
+        /// Number of formulas to show (1 to 50).
         #[arg(long, default_value_t = 10)]
         results: usize,
     },
@@ -179,6 +180,38 @@ pub(crate) fn check_report(
 /// The most formulas per column a scan may look for.
 pub(crate) const MAX_FORMULAS: usize = 5;
 
+/// The largest formula size any boundary accepts. The enumerator's work
+/// grows fast with size, and every schema (MCP, Python, WASM) already
+/// promises this bound; the CLI now keeps the same promise instead of
+/// accepting a size that would hang or exhaust memory.
+pub(crate) const MAX_FORMULA_SIZE: usize = 9;
+
+/// The most candidate formulas a fit may return.
+pub(crate) const MAX_FIT_RESULTS: usize = 50;
+
+/// Checks a formula-size argument, with the error every boundary shares.
+pub(crate) fn check_max_size(max_size: usize) -> Result<(), String> {
+    if (1..=MAX_FORMULA_SIZE).contains(&max_size) {
+        Ok(())
+    } else {
+        Err(format!(
+            "max size must be from 1 to {MAX_FORMULA_SIZE}, got {max_size}"
+        ))
+    }
+}
+
+/// Checks the options of a fit before any file is read.
+pub(crate) fn check_fit_options(max_size: usize, results: usize) -> Result<(), String> {
+    check_max_size(max_size)?;
+    if (1..=MAX_FIT_RESULTS).contains(&results) {
+        Ok(())
+    } else {
+        Err(format!(
+            "results must be from 1 to {MAX_FIT_RESULTS}, got {results}"
+        ))
+    }
+}
+
 /// Scan settings from the options of `regrex scan` and the MCP tool.
 pub(crate) fn scan_config(
     min_match: f64,
@@ -191,6 +224,10 @@ pub(crate) fn scan_config(
             "max formulas must be from 1 to {MAX_FORMULAS}, got {max_formulas}"
         ));
     }
+    if !(min_match.is_finite() && (0.0..=1.0).contains(&min_match)) {
+        return Err(format!("min match must be from 0 to 1, got {min_match}"));
+    }
+    check_max_size(max_size)?;
     let mut config = ScanConfig {
         min_match,
         max_formulas,
@@ -282,16 +319,24 @@ fn print_event(table: &Table, event: &ScanEvent) {
 }
 
 /// Searches formulas for one column, using the rows with no missing values.
+///
+/// The target may not be one of its own inputs: `total = total` is a
+/// perfect fit and a useless answer, and an agent reading the report could
+/// mistake it for a discovered rule. Repeated inputs are dropped.
+/// `stop` lets the MCP server cancel the search; the CLI passes a switch
+/// nobody flips.
 pub(crate) fn fit_column(
     loaded: &regrex_io::Loaded,
     target: &str,
     inputs: &[String],
     max_size: usize,
     results: usize,
+    stop: &Stop,
 ) -> Result<output::FitReport, String> {
+    check_fit_options(max_size, results)?;
     let table = &loaded.table;
     let t = column_index(table, target)?;
-    let input_cols: Vec<usize> = if inputs.is_empty() {
+    let mut input_cols: Vec<usize> = if inputs.is_empty() {
         (0..table.columns.len()).filter(|&c| c != t).collect()
     } else {
         inputs
@@ -299,6 +344,21 @@ pub(crate) fn fit_column(
             .map(|n| column_index(table, n))
             .collect::<Result<_, _>>()?
     };
+    if input_cols.contains(&t) {
+        return Err(format!(
+            "the target column {target:?} cannot be one of its own inputs"
+        ));
+    }
+    // Drop repeats, keeping the order the caller asked for.
+    let mut seen: Vec<usize> = Vec::new();
+    input_cols.retain(|c| {
+        if seen.contains(c) {
+            false
+        } else {
+            seen.push(*c);
+            true
+        }
+    });
     if input_cols.is_empty() {
         return Err("at least one input column is needed".into());
     }
@@ -328,7 +388,13 @@ pub(crate) fn fit_column(
         config.target_dim = Some(unit.dim);
     }
     config.relative = regrex_core::spans_orders_of_magnitude(&y);
+    config.stop = stop.clone();
     let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
+    if stop.is_stopped() {
+        // A cancelled search returns what it had found so far, which for a
+        // fit would look like a finished answer. Say so instead.
+        return Err("cancelled".into());
+    }
     let names: Vec<String> = input_cols.iter().map(|&c| table.names[c].clone()).collect();
     Ok(
         output::FitReport::new(&table.names[t], &names, rows.len(), &found)
@@ -351,11 +417,12 @@ fn run(cli: Cli) -> Result<(), String> {
             agent,
             verbose,
         } => {
+            // Bad options fail before the file is read, not after.
+            let config = scan_config(min_match, max_size, tolerance, max_formulas)?;
             let opened = load(&file)?;
             let loaded = &opened.loaded;
             let table = &loaded.table;
             let name = file.file.display().to_string();
-            let config = scan_config(min_match, max_size, tolerance, max_formulas)?;
             let mut report = if quick {
                 let size = sample.unwrap_or(regrex_io::open::default_sample(table.n_rows()));
                 let q = regrex_core::scan_quick(table, &config, size, |d, confirmed| {
@@ -422,8 +489,16 @@ fn run(cli: Cli) -> Result<(), String> {
             max_size,
             results,
         } => {
+            check_fit_options(max_size, results)?;
             let opened = load(&file)?;
-            let report = fit_column(&opened.loaded, &target, &inputs, max_size, results)?;
+            let report = fit_column(
+                &opened.loaded,
+                &target,
+                &inputs,
+                max_size,
+                results,
+                &Stop::new(),
+            )?;
             if file.json {
                 println!("{}", report.to_json());
             } else {
