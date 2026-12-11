@@ -100,16 +100,20 @@ where
     let n = r.len();
     let mut cost: f64 = r.iter().map(|x| x * x).sum();
     let mut lambda = 1e-3;
+    // Buffers kept across iterations.
+    let mut jac = vec![vec![0.0; n]; m];
+    let mut a = vec![vec![0.0; m]; m];
+    let mut g = vec![0.0; m];
+    let mut q = p.clone();
 
     for _ in 0..max_iterations {
         if cost == 0.0 {
             break;
         }
         // Jacobian, column by column.
-        let mut jac = vec![vec![0.0; n]; m];
         for j in 0..m {
             let h = 1e-7 * p[j].abs().max(1.0);
-            let mut q = p.clone();
+            q.copy_from_slice(&p);
             q[j] += h;
             let rq = residuals(&q)?;
             for i in 0..n {
@@ -117,8 +121,6 @@ where
             }
         }
         // Normal equations: (JᵀJ + λ·diag) δ = -Jᵀr.
-        let mut a = vec![vec![0.0; m]; m];
-        let mut g = vec![0.0; m];
         for j in 0..m {
             for k in 0..=j {
                 let s: f64 = jac[j].iter().zip(&jac[k]).map(|(x, y)| x * y).sum();
@@ -136,12 +138,14 @@ where
             }
             let rhs: Vec<f64> = g.iter().map(|x| -x).collect();
             if let Some(delta) = solve(damped, rhs) {
-                let q: Vec<f64> = p.iter().zip(&delta).map(|(x, d)| x + d).collect();
+                for ((x, p), d) in q.iter_mut().zip(&p).zip(&delta) {
+                    *x = p + d;
+                }
                 if let Some(rq) = residuals(&q) {
                     let new_cost: f64 = rq.iter().map(|x| x * x).sum();
                     if new_cost < cost {
                         let gain = (cost - new_cost) / cost;
-                        p = q;
+                        std::mem::swap(&mut p, &mut q);
                         r = rq;
                         cost = new_cost;
                         lambda = (lambda / 10.0).max(1e-12);

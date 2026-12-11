@@ -843,7 +843,23 @@ impl Normal {
             if beam.is_empty() {
                 return None;
             }
-            beam.sort_by(|p, q| p.0.total_cmp(&q.0));
+            // Only the best `width` distinct sets are kept, and a set comes
+            // from at most `MAX_TERMS` parents: the best `width *
+            // MAX_TERMS` are picked out first, then sorted (by error, then
+            // by the order they came in, as a stable sort would).
+            let keep = beam.len().min(width * MAX_TERMS);
+            if keep < beam.len() {
+                let by =
+                    |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+                let mut order: Vec<(f64, usize)> =
+                    beam.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
+                order.select_nth_unstable_by(keep - 1, by);
+                order.truncate(keep);
+                order.sort_unstable_by(by);
+                beam = order.iter().map(|&(_, i)| beam[i]).collect();
+            } else {
+                beam.sort_by(|p, q| p.0.total_cmp(&q.0));
+            }
             beam.dedup_by(|p, q| p.1 == q.1);
             beam.truncate(width);
             for (_, (set, len)) in beam.iter().take(CHECKED) {
