@@ -671,6 +671,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 size(args, "max_size", 7, 9)?,
                 size(args, "results", 10, 50)?,
                 &call.stop,
+                false,
             )?;
             to_value(&report)
         }

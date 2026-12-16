@@ -114,7 +114,8 @@ Options of `regrex scan`:
 | `--json` | A stable, versioned JSON report ([format](docs/json-output.md)). |
 | `--agent` | A compact JSON report for AI agents to judge the results ([format](docs/json-output.md#agent-report)). |
 | `--mermaid` | The dependencies between columns as a diagram. |
-| `--verbose` | Tell on stderr what the search does for each column. |
+| `--time-limit 30` | Stop starting new searches after 30 seconds and report what was found; the columns not searched to the end are listed (`partial` in JSON). Also for `fit`. |
+| `--verbose` | Tell on stderr what the search does for each column. Without it, a one-line progress display is shown when stderr is a terminal. |
 
 For example, on the exoplanets, `regrex scan exoplanets.csv --tolerance 0.05 --min-match 0.8` finds `period = 366.5 * semimajoraxis^1.5 / sqrt(hoststar_mass)` on 90% of the rows despite catalogue errors.
 
