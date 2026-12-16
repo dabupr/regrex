@@ -889,6 +889,20 @@ fn explain_column_inner(
             }
         }
     }
+    // Cosines and sines of an input, a product or a difference in such a
+    // sum (`2 * U - 2 * U * cos(k * d)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+        if let Some((waves, waves_rows)) =
+            crate::sums::sparse_waves(table, &candidates_cols, target, &rows, config)
+        {
+            if waves_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &waves, &rows, waves_rows.len())
+            {
+                formula = waves;
+                matched = waves_rows;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),
