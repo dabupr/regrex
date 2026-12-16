@@ -106,7 +106,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install sympy
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: benchmarks/srbench/.cache
           key: srbench-data-${{ matrix.shard }}-${{ env.SHARDS }}
