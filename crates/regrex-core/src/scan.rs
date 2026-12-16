@@ -6,7 +6,7 @@
 //! scan is robust: it searches on several subsets of rows, keeps the formula
 //! that matches the most rows, and reports the rows that break it.
 
-use crate::expr::{BinaryOp, Expr};
+use crate::expr::{BinaryOp, Expr, UnaryOp};
 use crate::progress::{Explanation, NearMiss, Rejection, ScanEvent};
 use crate::search::{search, SearchConfig};
 use crate::units::Unit;
@@ -1144,6 +1144,7 @@ fn near_miss(
     reason: Rejection,
 ) -> Option<NearMiss> {
     if !formula.has_vars()
+        || nests_transcendentals(formula)
         || matched.len() <= formula.complexity().max(MIN_UNUSUAL_ROWS)
         || (matched.len() as f64) < NEAR_MISS_SHARE * rows.len() as f64
     {
@@ -1192,6 +1193,27 @@ fn near_miss(
         holds_when,
         reason,
     })
+}
+
+/// Whether a transcendental function (exp, log, sin, cos) is applied to the
+/// result of another one, as in `sin(log(x))`. Such wiggly shapes can follow
+/// almost any partial pattern, so as near misses they are curve fitting, not
+/// leads (#196).
+fn nests_transcendentals(formula: &Expr) -> bool {
+    fn walk(e: &Expr, inside: bool) -> bool {
+        match e {
+            Expr::Unary(op, a) => {
+                let t = matches!(
+                    op,
+                    UnaryOp::Exp | UnaryOp::Log | UnaryOp::Sin | UnaryOp::Cos
+                );
+                (t && inside) || walk(a, inside || t)
+            }
+            Expr::Binary(_, a, b) => walk(a, inside) || walk(b, inside),
+            _ => false,
+        }
+    }
+    walk(formula, false)
 }
 
 /// Whether the formula is right on the rows that differ from the column's
@@ -3692,6 +3714,26 @@ mod tests {
         };
         let d = explain_column(&table, 2, &ScanConfig::default()).unwrap();
         assert_eq!(d.formula_text, "0.5 * m * v^2");
+    }
+
+    #[test]
+    fn nested_transcendentals_are_not_near_misses() {
+        let parse = |t: &str| crate::parse::parse_template(t, &["x", "y"]).unwrap().0;
+        for t in [
+            "a - b * sin(log(x))^2",
+            "a * x * cos(sin(y)) - 1",
+            "exp(cos(x))",
+        ] {
+            assert!(nests_transcendentals(&parse(t)), "{t}");
+        }
+        for t in [
+            "a * exp(-x^2)",
+            "sin(x) * cos(y)",
+            "log(x) + sqrt(y)",
+            "a * x / y",
+        ] {
+            assert!(!nests_transcendentals(&parse(t)), "{t}");
+        }
     }
 
     #[test]
