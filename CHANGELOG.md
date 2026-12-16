@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Columns with no formula are searched less: the rows that break a formula are no longer searched for a second one when the first holds on too few rows (under 10%) for the two to be accepted together, and the values around a usual value are only searched when that value holds on at least 30% of the rows. The reports are byte-identical on every benchmark file; `mpg.csv` takes 15 s instead of 21 s and `car_crashes.csv` 4 s instead of 5 s.
 - Scans spend less time allocating: Levenberg–Marquardt keeps its buffers between iterations, the residuals of a formula reuse one buffer, and the sparse searches pick their best sets without sorting every candidate. Results are unchanged; a single-threaded scan is about 13% faster, the benchmark on 4 cores about 3% ([#75](https://github.com/dabupr/regrex/issues/75)).
 - `regrex describe` and the scan read relations hidden in parts of codes (#148) much faster: each column is read once on the sample rows instead of once per pair, and most pairs are ruled out on 200 rows. On a 550-column train export, describe takes 14 s instead of 172 s, with the same relations.
 - Web app: the engine is built with WebAssembly 128-bit SIMD, which every current browser supports. On four Feynman fits in Node it is about 3% faster; the evaluation loops gain little from it today ([#76](https://github.com/dabupr/regrex/issues/76)).

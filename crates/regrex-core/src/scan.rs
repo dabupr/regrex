@@ -911,7 +911,10 @@ fn explain_column_inner(
     });
     let ratio = matched.len() as f64 / rows.len() as f64;
     let enough = |f: &Expr, m: &[usize]| f.has_vars() && m.len() > f.complexity();
-    if !formula.has_vars() && !matched.is_empty() {
+    // Only when that value holds on a fair share of the rows: otherwise it
+    // is just the commonest of many values (18 mpg on 6% of the cars), and
+    // searching the rest is a second scan of the column for nothing.
+    if !formula.has_vars() && matched.len() as f64 >= MIN_USUAL_SHARE * rows.len() as f64 {
         // The column mostly holds one value (0 on the straight parts of a
         // track, where a curve's cant is undefined): what do the others
         // follow?
@@ -968,7 +971,11 @@ fn explain_column_inner(
         .collect();
     // Rows that break the formula may follow another one: a second tax rate,
     // another product. Look for it when there are enough of them.
-    if found.exceptions.len() >= MIN_OTHER_ROWS && config.max_formulas >= 2 {
+    // When the main formula holds on too few rows to share the column with
+    // another (see `mixed` and `segmented` below), no second formula can
+    // make it accepted: the search would only cost a second scan.
+    let can_share = ratio >= MIN_PIECE_SHARE.min(MIN_SEGMENT_SHARE);
+    if found.exceptions.len() >= MIN_OTHER_ROWS && config.max_formulas >= 2 && can_share {
         on_event(ScanEvent::SecondFormula {
             target,
             rows: found.exceptions.len(),
@@ -1385,6 +1392,10 @@ fn plausible_constants(e: &Expr) -> bool {
         Expr::Binary(_, a, b) => plausible_constants(a) && plausible_constants(b),
     }
 }
+
+/// Share of the rows one value must hold before the others are searched
+/// for what they follow.
+const MIN_USUAL_SHARE: f64 = 0.3;
 
 /// Rows needed to look for a second formula among the rows that break the
 /// first one.
