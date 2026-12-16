@@ -421,6 +421,7 @@ fn tools() -> Value {
                     "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data (physics, astronomy, sensors): a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding. Without it, only formulas exact up to rounding are found." },
                     "max_formulas": { "type": "integer", "minimum": 1, "maximum": 5, "description": "At most this many formulas per column, the main one included (default 2): rows that break it may follow a second formula (another tax rate), a third, and so on. Raise it when a column mixes more kinds of rows." },
                     "format": { "type": "string", "enum": ["report", "agent"], "description": "report (default): the scan report, as regrex scan --json. agent: a compact report for judging the results: every column (text or number, distinct values, range, whether searched and why not), the table structure, text relations and the rules that set flags and categories, each formula with its largest and median error, near misses with their reason, and the inputs tried for unexplained columns." },
+                    "export": { "type": "string", "enum": ["sql", "python", "excel"], "description": "Also write the formulas found as code, in export: language, code (an SQL SELECT adding one <column>_regrex column per formula, a pandas function, or Excel formulas for row 2 with the file's column letters) and columns (each column's code, or a note on why it cannot be exported). Use it to apply a formula elsewhere instead of rewriting it by hand." },
                     "time_limit_s": { "type": "number", "exclusiveMinimum": 0, "description": "Optional time limit in seconds: columns not started by then are not searched, and the result says so in partial (reason time_limit, not_searched). The columns being searched when it passes finish first." },
                     "quick": { "type": "boolean", "description": "Search every column on a sample of rows first and confirm on all rows only the formulas found there. Several times faster on large files (a third of the time on 250,000 rows) with the same formulas in practice; columns without a formula on the sample are not searched again (listed in quick.not_searched), and near misses are not looked for. Cannot be combined with columns." },
                     "sample": { "type": "integer", "minimum": 1, "description": "Rows in the sample of a quick scan (default: 5% of the rows, at least 2000)." },
@@ -556,7 +557,23 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 return Err("quick cannot be combined with columns".to_string().into());
             }
             let time_limit = number(args, "time_limit_s")?;
+            let export = optional_string(args, "export")?
+                .map(|t| regrex_io::export::Target::parse(&t))
+                .transpose()?;
             let (path, opened) = load(args, access)?;
+            let table_name = match optional_string(args, "sheet")? {
+                Some(sheet) => sheet,
+                None => PathBuf::from(&path)
+                    .file_stem()
+                    .map_or("data".to_string(), |s| s.to_string_lossy().into_owned()),
+            };
+            let with_export = |derived: &[regrex_core::DerivedColumn], mut value: Value| -> Value {
+                if let Some(target) = export {
+                    value["export"] =
+                        regrex_io::export::to_json(&opened.loaded, derived, target, &table_name);
+                }
+                value
+            };
             let loaded = &opened.loaded;
             let table = &loaded.table;
             config.search.stop = match time_limit {
@@ -610,7 +627,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                             .with_tolerance(tolerance),
                     )
                 }?;
-                return Ok(partial(&q.stopped, value));
+                return Ok(partial(&q.stopped, with_export(&q.derived, value)));
             }
             let total = if columns.is_empty() {
                 table.columns.len()
@@ -651,7 +668,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
                 to_value(&report)
             }?;
-            Ok(partial(&found.stopped, value))
+            Ok(partial(&found.stopped, with_export(&found.derived, value)))
         }
         "describe_table" => {
             let (path, opened) = load(args, access)?;
@@ -671,6 +688,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 size(args, "max_size", 7, 9)?,
                 size(args, "results", 10, 50)?,
                 &call.stop,
+                false,
             )?;
             to_value(&report)
         }
@@ -1505,6 +1523,41 @@ mod tests {
         let r = call(
             "scan_dataset",
             json!({ "path": path.to_str().unwrap(), "time_limit_s": 0 }),
+        );
+        assert_eq!(r["isError"], true);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn scan_writes_the_formulas_as_code_on_request() {
+        let path =
+            std::env::temp_dir().join(format!("regrex-mcp-export-{}.csv", std::process::id()));
+        let mut csv = String::from("net,vat\n");
+        for r in 1..=40 {
+            let net = f64::from(r) * 3.7;
+            csv.push_str(&format!(
+                "{net:.2},{:.2}\n",
+                (0.21 * net * 100.0).round() / 100.0
+            ));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path.to_str().unwrap(), "columns": ["vat"], "export": "sql" }),
+        );
+        let export = &r["structuredContent"]["export"];
+        assert_eq!(export["language"], "sql", "{r}");
+        assert!(
+            export["code"]
+                .as_str()
+                .unwrap()
+                .contains("AS \"vat_regrex\""),
+            "{r}"
+        );
+        assert_eq!(export["columns"][0]["column"], "vat");
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path.to_str().unwrap(), "export": "cobol" }),
         );
         assert_eq!(r["isError"], true);
         std::fs::remove_file(path).unwrap();

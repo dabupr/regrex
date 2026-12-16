@@ -365,3 +365,29 @@ def test_regressor_in_a_scikit_learn_pipeline():
     scores = cross_val_score(regrex.Regressor(max_size=5), X, y, cv=3)
     assert min(scores) > 0.999
     assert sklearn
+
+
+def test_scan_file_exports_formulas_that_compute_the_column():
+    pd = pytest.importorskip("pandas")
+    path = DATA / "invoices.csv"
+    report = regrex.scan_file(path, ignore=["invoice"], export="python")
+    export = report["export"]
+    assert export["language"] == "python"
+    namespace = {}
+    exec(export["code"], namespace)
+    df = namespace["add_regrex_columns"](pd.read_csv(path))
+    # The file has a few deliberate mistakes; every other row matches.
+    for column in ["vat", "total"]:
+        d = next(d for d in report["derived"] if d["column"] == column)
+        same = ((df[column + "_regrex"] - df[column]).abs() < 1e-9).sum()
+        assert same == d["matched_rows"]
+
+
+def test_scan_export_sql_and_bad_language():
+    net = [1.5 * i for i in range(1, 41)]
+    vat = [round(0.21 * n, 2) for n in net]
+    report = regrex.scan({"net": net, "vat": vat}, export="sql")
+    assert 'AS "vat_regrex"' in report["export"]["code"]
+    assert 'FROM "data"' in report["export"]["code"]
+    with pytest.raises(ValueError):
+        regrex.scan({"net": net, "vat": vat}, export="cobol")

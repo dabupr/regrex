@@ -21,6 +21,9 @@ report = regrex.scan_file("invoices.csv", ignore=["invoice"])
 for d in report["derived"]:
     print(d["column"], "=", d["formula"], d["exception_rows"])
 
+# The formulas as code: "python" gives add_regrex_columns(df), also "sql" or "excel".
+code = regrex.scan_file("invoices.csv", ignore=["invoice"], export="python")["export"]["code"]
+
 # Also works with pandas DataFrames or dicts of columns:
 report = regrex.scan(df, units={"time": "s", "distance": "m"})
 

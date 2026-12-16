@@ -695,3 +695,61 @@ fn products_with_an_on_off_column_are_said_as_conditions() {
     let invoices = scan_json("tests/invoices.csv");
     assert!(derived(&invoices, "vat").get("when").is_none());
 }
+
+#[test]
+fn time_limit_reports_the_columns_not_searched_to_the_end() {
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/trains.csv",
+        "--json",
+        "--time-limit",
+        "0.001",
+    ]);
+    assert!(ok, "a partial scan still succeeds: {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(report["partial"]["reason"], "time_limit");
+    assert!(!report["partial"]["not_searched"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let (ok, stdout, _) = regrex(&[
+        "scan",
+        "tests/trains.csv",
+        "--agent",
+        "--time-limit",
+        "0.001",
+    ]);
+    assert!(ok);
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(report["partial"]["reason"], "time_limit");
+
+    let (ok, stdout, _) = regrex(&["scan", "tests/trains.csv", "--time-limit", "0.001"]);
+    assert!(ok);
+    assert!(stdout.contains("Time limit reached"), "{stdout}");
+
+    let (ok, stdout, _) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "-t",
+        "total",
+        "--time-limit",
+        "0.001",
+    ]);
+    assert!(ok);
+    assert!(stdout.contains("Time limit reached"), "{stdout}");
+}
+
+#[test]
+fn a_finished_scan_has_no_partial_note_and_no_progress_when_piped() {
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/invoices.csv", "--ignore", "invoice"]);
+    assert!(ok, "{stderr}");
+    assert!(!stdout.contains("Time limit"), "{stdout}");
+    assert!(!stderr.contains("columns done"), "{stderr}");
+    assert!(scan_json("tests/invoices.csv").get("partial").is_none());
+
+    for bad in ["0", "-1", "soon"] {
+        let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--time-limit", bad]);
+        assert!(!ok, "--time-limit {bad} must fail: {stderr}");
+    }
+}

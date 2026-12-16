@@ -47,6 +47,13 @@ enum Command {
         /// Print the column dependencies as a Mermaid diagram (renders on GitHub).
         #[arg(long, conflicts_with = "json")]
         mermaid: bool,
+        /// Print the formulas found as code to use them elsewhere: `sql` (a
+        /// SELECT that adds one `<column>_regrex` column per formula, for
+        /// SQLite, PostgreSQL or DuckDB), `python` (a pandas function) or
+        /// `excel` (formulas for row 2, with the file's column letters).
+        /// With `--json` or `--agent`, the code is in the report's `export`.
+        #[arg(long, value_name = "LANGUAGE", value_parser = regrex_io::export::Target::parse, conflicts_with_all = ["mermaid"])]
+        export: Option<regrex_io::export::Target>,
         /// Search a sample of rows first (blocks spread over the file), then
         /// confirm on all rows only the formulas found there. Much faster on
         /// large files; columns without a formula on the sample are not
@@ -64,8 +71,15 @@ enum Command {
         agent: bool,
         /// Tell on stderr what the search is doing, column by column: the
         /// inputs it tries, the best formula so far and how it ended.
+        /// Without it, a one-line progress display is shown on stderr when
+        /// it is a terminal.
         #[arg(long, short)]
         verbose: bool,
+        /// Stop starting new searches after this many seconds and report
+        /// what was found so far. The columns being searched then finish
+        /// first; the ones not searched are listed (`partial` in JSON).
+        #[arg(long, value_name = "SECONDS", value_parser = parse_time_limit)]
+        time_limit: Option<f64>,
     },
     /// Find formulas for one column.
     Fit {
@@ -83,6 +97,10 @@ enum Command {
         /// Number of formulas to show (1 to 50).
         #[arg(long, default_value_t = 10)]
         results: usize,
+        /// Stop the search after this many seconds and show the best
+        /// formulas found so far.
+        #[arg(long, value_name = "SECONDS", value_parser = parse_time_limit)]
+        time_limit: Option<f64>,
     },
     /// Check the formulas of a saved report (`regrex scan --json` or
     /// `--agent`) on a file, such as next month's export, without searching:
@@ -332,6 +350,7 @@ pub(crate) fn fit_column(
     max_size: usize,
     results: usize,
     stop: &Stop,
+    allow_partial: bool,
 ) -> Result<output::FitReport, String> {
     check_fit_options(max_size, results)?;
     let table = &loaded.table;
@@ -390,7 +409,7 @@ pub(crate) fn fit_column(
     config.relative = regrex_core::spans_orders_of_magnitude(&y);
     config.stop = stop.clone();
     let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
-    if stop.is_stopped() {
+    if stop.is_stopped() && !allow_partial {
         // A cancelled search returns what it had found so far, which for a
         // fit would look like a finished answer. Say so instead.
         return Err("cancelled".into());
@@ -400,6 +419,152 @@ pub(crate) fn fit_column(
         output::FitReport::new(&table.names[t], &names, rows.len(), &found)
             .ranked_within_1pct(config.relative),
     )
+}
+
+/// The table an exported SQL query reads: the sheet or SQLite table, else
+/// the file name without its extension.
+fn table_name(file: &FileArgs) -> String {
+    file.sheet
+        .clone()
+        .or_else(|| {
+            file.file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "data".to_string())
+}
+
+/// Prints the formulas found as code (`--export`).
+fn print_export(
+    file: &FileArgs,
+    loaded: &regrex_io::Loaded,
+    derived: &[regrex_core::DerivedColumn],
+    target: regrex_io::export::Target,
+    stopped: &[usize],
+) {
+    let exported = regrex_io::export::export(loaded, derived, target);
+    print!(
+        "{}",
+        regrex_io::export::render(&exported, target, &table_name(file))
+    );
+    if exported.is_empty() {
+        eprintln!("No formulas found to export.");
+    }
+    let note = partial_text(&loaded.table, stopped);
+    if !note.is_empty() {
+        eprint!("{note}");
+    }
+}
+
+/// Parses `--time-limit`: a number of seconds above 0.
+fn parse_time_limit(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(t) if t > 0.0 && t.is_finite() => Ok(t),
+        _ => Err(format!("must be a number of seconds above 0, got {text:?}")),
+    }
+}
+
+/// A switch that turns itself on after `time_limit` seconds, if given.
+fn stop_after(time_limit: Option<f64>) -> Stop {
+    match time_limit {
+        Some(t) => Stop::new().with_time_limit(std::time::Duration::from_secs_f64(t)),
+        None => Stop::new(),
+    }
+}
+
+/// The `partial` note of a scan stopped by `--time-limit`: the columns it
+/// did not search. `None` when every column was searched.
+fn partial_note(table: &Table, stopped: &[usize]) -> Option<serde_json::Value> {
+    if stopped.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = stopped.iter().map(|&c| table.names[c].as_str()).collect();
+    Some(serde_json::json!({ "reason": "time_limit", "not_searched": names }))
+}
+
+/// Adds the `partial` note to a JSON report, as the MCP server does.
+fn with_partial(json: String, partial: Option<&serde_json::Value>) -> String {
+    with_fields(json, &[("partial", partial)])
+}
+
+/// Adds fields to a JSON report, leaving out those that are `None`.
+fn with_fields(json: String, fields: &[(&str, Option<&serde_json::Value>)]) -> String {
+    if fields.iter().all(|(_, v)| v.is_none()) {
+        return json;
+    }
+    match serde_json::from_str::<serde_json::Value>(&json) {
+        Ok(mut value) if value.is_object() => {
+            for (key, v) in fields {
+                if let Some(v) = v {
+                    value[*key] = (*v).clone();
+                }
+            }
+            serde_json::to_string_pretty(&value).unwrap_or(json)
+        }
+        _ => json,
+    }
+}
+
+/// The line the text report ends with when `--time-limit` cut the scan.
+fn partial_text(table: &Table, stopped: &[usize]) -> String {
+    if stopped.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = stopped.iter().map(|&c| table.names[c].as_str()).collect();
+    format!(
+        "\nTime limit reached: not searched to the end: {}\n",
+        names.join(", ")
+    )
+}
+
+/// A one-line progress display on stderr (`3/7 columns done · searching
+/// weight · 12 s`),
+/// rewritten in place. Shown only when stderr is a terminal, so logs and
+/// pipes stay clean.
+struct Progress {
+    shown: bool,
+    total: usize,
+    started: std::time::Instant,
+    state: std::sync::Mutex<(usize, String)>,
+}
+
+impl Progress {
+    fn new(enabled: bool, total: usize) -> Self {
+        use std::io::IsTerminal;
+        Progress {
+            shown: enabled && std::io::stderr().is_terminal(),
+            total,
+            started: std::time::Instant::now(),
+            state: std::sync::Mutex::new((0, String::new())),
+        }
+    }
+
+    fn event(&self, table: &Table, event: &ScanEvent) {
+        if !self.shown {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        match event {
+            ScanEvent::Started { target, .. } => state.1 = table.names[*target].clone(),
+            ScanEvent::Done { .. } => state.0 += 1,
+            _ => return,
+        }
+        eprint!(
+            "\r\x1b[2K{}/{} columns done · searching {} · {} s",
+            state.0,
+            self.total,
+            state.1,
+            self.started.elapsed().as_secs()
+        );
+    }
+
+    fn finish(&self) {
+        if self.shown {
+            eprint!("\r\x1b[2K");
+        }
+    }
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -412,17 +577,22 @@ fn run(cli: Cli) -> Result<(), String> {
             tolerance,
             max_formulas,
             mermaid,
+            export,
             quick,
             sample,
             agent,
             verbose,
+            time_limit,
         } => {
             // Bad options fail before the file is read, not after.
-            let config = scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let mut config = scan_config(min_match, max_size, tolerance, max_formulas)?;
+            config.search.stop = stop_after(time_limit);
             let opened = load(&file)?;
             let loaded = &opened.loaded;
             let table = &loaded.table;
             let name = file.file.display().to_string();
+            let stopped: Vec<usize>;
+            let export_json: Option<serde_json::Value>;
             let mut report = if quick {
                 let size = sample.unwrap_or(regrex_io::open::default_sample(table.n_rows()));
                 let q = regrex_core::scan_quick(table, &config, size, |d, confirmed| {
@@ -433,25 +603,59 @@ fn run(cli: Cli) -> Result<(), String> {
                     };
                     eprintln!("{stage}: {} = {}", table.names[d.target], d.formula_text);
                 });
+                stopped = q.stopped.clone();
+                export_json = export
+                    .map(|t| regrex_io::export::to_json(loaded, &q.derived, t, &table_name(&file)));
+                if let (Some(target), false, false) = (export, agent, file.json) {
+                    print_export(&file, loaded, &q.derived, target, &stopped);
+                    return Ok(());
+                }
                 if agent {
                     let report =
                         regrex_io::agent::AgentReport::new(&name, loaded, &q.derived, &[], &[])
                             .with_join(opened.joined.as_ref())
                             .with_quick(table, &q)
                             .with_tolerance(tolerance);
-                    println!("{}", report.to_json());
+                    let partial = partial_note(table, &stopped);
+                    println!(
+                        "{}",
+                        with_fields(
+                            report.to_json(),
+                            &[
+                                ("partial", partial.as_ref()),
+                                ("export", export_json.as_ref())
+                            ]
+                        )
+                    );
                     return Ok(());
                 }
                 output::ScanReport::new(&name, loaded, &q.derived)
                     .with_quick(table, &q)
                     .with_tolerance(tolerance)
             } else {
+                let total = if columns.is_empty() {
+                    table.columns.len()
+                } else {
+                    columns.len()
+                };
+                let progress = Progress::new(!verbose && !agent && !file.json, total);
                 let on_event = |e: ScanEvent| {
                     if verbose {
                         print_event(table, &e);
                     }
+                    progress.event(table, &e);
                 };
-                let found = scan_columns(loaded, &columns, &config, &on_event)?;
+                let found = scan_columns(loaded, &columns, &config, &on_event);
+                progress.finish();
+                let found = found?;
+                stopped = found.stopped.clone();
+                export_json = export.map(|t| {
+                    regrex_io::export::to_json(loaded, &found.derived, t, &table_name(&file))
+                });
+                if let (Some(target), false, false) = (export, agent, file.json) {
+                    print_export(&file, loaded, &found.derived, target, &stopped);
+                    return Ok(());
+                }
                 if agent {
                     let report = regrex_io::agent::AgentReport::new(
                         &name,
@@ -462,7 +666,17 @@ fn run(cli: Cli) -> Result<(), String> {
                     )
                     .with_join(opened.joined.as_ref())
                     .with_tolerance(tolerance);
-                    println!("{}", report.to_json());
+                    let partial = partial_note(table, &stopped);
+                    println!(
+                        "{}",
+                        with_fields(
+                            report.to_json(),
+                            &[
+                                ("partial", partial.as_ref()),
+                                ("export", export_json.as_ref())
+                            ]
+                        )
+                    );
                     return Ok(());
                 }
                 output::ScanReport::new(&name, loaded, &found.derived)
@@ -474,11 +688,22 @@ fn run(cli: Cli) -> Result<(), String> {
                 report = report.only_columns(&columns);
             }
             if file.json {
-                println!("{}", report.to_json());
+                let partial = partial_note(table, &stopped);
+                println!(
+                    "{}",
+                    with_fields(
+                        report.to_json(),
+                        &[
+                            ("partial", partial.as_ref()),
+                            ("export", export_json.as_ref())
+                        ]
+                    )
+                );
             } else if mermaid {
                 print!("{}", report.to_mermaid());
             } else {
                 print!("{}", report.to_text());
+                print!("{}", partial_text(table, &stopped));
             }
             Ok(())
         }
@@ -488,21 +713,30 @@ fn run(cli: Cli) -> Result<(), String> {
             inputs,
             max_size,
             results,
+            time_limit,
         } => {
             check_fit_options(max_size, results)?;
             let opened = load(&file)?;
+            let stop = stop_after(time_limit);
             let report = fit_column(
                 &opened.loaded,
                 &target,
                 &inputs,
                 max_size,
                 results,
-                &Stop::new(),
+                &stop,
+                true,
             )?;
+            let partial = stop
+                .is_stopped()
+                .then(|| serde_json::json!({ "reason": "time_limit" }));
             if file.json {
-                println!("{}", report.to_json());
+                println!("{}", with_partial(report.to_json(), partial.as_ref()));
             } else {
                 print!("{}", report.to_text());
+                if partial.is_some() {
+                    println!("\nTime limit reached: these are the best formulas found so far.");
+                }
             }
             Ok(())
         }

@@ -107,6 +107,7 @@ struct Options {
     operators: Option<Vec<String>>,
     library_only: Option<bool>,
     domain: Option<String>,
+    export: Option<String>,
 }
 
 /// A table from columns given by Python, with the decimals of each column
@@ -165,11 +166,12 @@ fn scan_json(
     options: Option<Options>,
 ) -> PyResult<String> {
     let options = options.unwrap_or_default();
+    let target = export_target(&options)?;
     let loaded = loaded_from(table_from(names, columns, units, decimals)?);
     let config = scan_config(&options)?;
-    Ok(run_scan(py, &loaded, &source, &config, &options)?
-        .with_tolerance(options.tolerance)
-        .to_json())
+    let (report, derived) = run_scan(py, &loaded, &source, &config, &options)?;
+    let json = report.with_tolerance(options.tolerance).to_json();
+    with_export(json, &loaded, &derived, target, "data")
 }
 
 /// check(names, columns, target, formula, decimals, tolerance) -> JSON
@@ -324,26 +326,33 @@ fn scan_file_json(
     let options = options.unwrap_or_default();
     // Bad options fail before the file is read, not after.
     let config = scan_config(&options)?;
+    let target = export_target(&options)?;
+    let table_name = sheet.clone().unwrap_or_else(|| {
+        path.file_stem()
+            .map_or("data".to_string(), |s| s.to_string_lossy().into_owned())
+    });
     let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
         .map_err(value_error)?;
     let loaded = &opened.loaded;
     let source = path.display().to_string();
     let tolerance = options.tolerance;
     if !quick || options.library_only == Some(true) {
-        let report = run_scan(py, loaded, &source, &config, &options)?;
-        return Ok(report
+        let (report, derived) = run_scan(py, loaded, &source, &config, &options)?;
+        let json = report
             .with_join(opened.joined.as_ref())
             .with_tolerance(tolerance)
-            .to_json());
+            .to_json();
+        return with_export(json, loaded, &derived, target, &table_name);
     }
     let table = &loaded.table;
     let sample = sample.unwrap_or_else(|| regrex_io::open::default_sample(table.n_rows()));
     let q = py.detach(|| regrex_core::scan_quick(table, &config, sample, |_, _| {}));
-    Ok(ScanReport::new(&source, loaded, &q.derived)
+    let json = ScanReport::new(&source, loaded, &q.derived)
         .with_quick(table, &q)
         .with_join(opened.joined.as_ref())
         .with_tolerance(tolerance)
-        .to_json())
+        .to_json();
+    with_export(json, loaded, &q.derived, target, &table_name)
 }
 
 /// check_report(path, report, report_name, sheet, with_path) -> JSON
@@ -437,7 +446,7 @@ fn run_scan(
     source: &str,
     config: &ScanConfig,
     options: &Options,
-) -> PyResult<ScanReport> {
+) -> PyResult<(ScanReport, Vec<DerivedColumn>)> {
     let table = &loaded.table;
     if options.library_only == Some(true) {
         let domain = options.domain.as_deref().filter(|d| !d.is_empty());
@@ -478,13 +487,41 @@ fn run_scan(
             found.sort_by_key(|d| d.target);
             found
         });
-        return Ok(ScanReport::new(source, loaded, &derived));
+        return Ok((ScanReport::new(source, loaded, &derived), derived));
     }
     if options.domain.is_some() {
         return Err(value_error("domain only applies with library_only=True"));
     }
     let found = py.detach(|| scan_detailed(table, config, &|_| {}));
-    Ok(ScanReport::new(source, loaded, &found.derived).with_near_misses(table, &found.near_misses))
+    let report =
+        ScanReport::new(source, loaded, &found.derived).with_near_misses(table, &found.near_misses);
+    Ok((report, found.derived))
+}
+
+/// The export language of the options, checked before any work.
+fn export_target(options: &Options) -> PyResult<Option<regrex_io::export::Target>> {
+    options
+        .export
+        .as_deref()
+        .map(regrex_io::export::Target::parse)
+        .transpose()
+        .map_err(value_error)
+}
+
+/// Adds the formulas as code (`export`) to a JSON report, when asked for.
+fn with_export(
+    json: String,
+    loaded: &regrex_io::Loaded,
+    derived: &[DerivedColumn],
+    target: Option<regrex_io::export::Target>,
+    table_name: &str,
+) -> PyResult<String> {
+    let Some(target) = target else {
+        return Ok(json);
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(value_error)?;
+    value["export"] = regrex_io::export::to_json(loaded, derived, target, table_name);
+    serde_json::to_string_pretty(&value).map_err(value_error)
 }
 
 #[pymodule]

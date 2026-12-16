@@ -39,8 +39,10 @@ sqlite = ["dep:rusqlite"]
 all-formats = ["parquet", "arrow", "sqlite"]
 
 [dev-dependencies]
-# Used by tests/formats.rs to write files in each optional format.
+# Used by tests/formats.rs to write files in each optional format, and by
+# tests/export.rs to run the exported SQL (with the math functions that the
+# bundled SQLite leaves out and the sqlite3 shell has).
 arrow-array = "60"
 arrow-ipc = "60"
 parquet = "60"
-rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
+rusqlite = { version = "0.44", features = ["bundled", "serialize", "functions"] }
