@@ -100,6 +100,24 @@ impl Program {
         out
     }
 
+    /// [`Program::eval`] into `out`, which is resized to the number of
+    /// rows: a buffer kept between calls saves an allocation each time.
+    pub(crate) fn eval_reusing(
+        &self,
+        columns: &[Vec<f64>],
+        params: &[f64],
+        n_rows: usize,
+        out: &mut Vec<f64>,
+    ) {
+        if let Some(i) = self.bare_var {
+            out.clear();
+            out.extend_from_slice(&columns[i]);
+            return;
+        }
+        out.resize(self.len(columns, n_rows), 0.0);
+        self.eval_into(columns, params, out);
+    }
+
     /// Evaluates the formula on the first `out.len()` rows, writing the
     /// values to `out`.
     pub fn eval_into(&self, columns: &[Vec<f64>], params: &[f64], out: &mut [f64]) {
