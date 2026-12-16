@@ -71,6 +71,11 @@ pub struct AgentReport {
     pub near_misses: Vec<AgentNearMiss>,
     /// Columns searched without a formula, with the inputs tried.
     pub unexplained: Vec<AgentUnexplained>,
+    /// For measurement columns with no formula, the best simple
+    /// approximate relation, when it explains much of the column on
+    /// held-out rows. Not a formula.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trends: Vec<crate::report::TrendJson>,
     /// How to read this report, in a few sentences.
     pub notes: Vec<&'static str>,
 }
@@ -312,6 +317,10 @@ impl AgentReport {
             found,
             near_misses: misses,
             unexplained,
+            trends: crate::report::TrendJson::all(table, derived)
+                .into_iter()
+                .filter(|t| requested(&t.column))
+                .collect(),
             notes: NOTES.to_vec(),
         }
     }
@@ -444,11 +453,12 @@ pub(crate) fn agent_columns(
 const TOLERANCE_NOTE: &str = "tolerance is set: a row matches when the formula is within that share of its value, not only within the column's rounding. Formulas found this way are approximate laws of measured data; exceptions may be measurement or catalogue errors.";
 
 /// [`AgentReport::notes`].
-const NOTES: [&str; 4] = [
+const NOTES: [&str; 5] = [
     "Rows are numbered from 1, the first row after the header. Row lists show the first 10; the *_count fields give how many there are.",
     "A formula is reported when it matches at least 90% of the checked rows within the column's rounding. near_misses are formulas that matched fewer rows, or only rows picked out by a rule on another column: they may be real rules of part of the data, or coincidences. Judge them by what the columns mean.",
     "Text columns are not searched. A text column with few distinct values may be the category that decides which formula a row follows.",
     "unexplained lists the inputs tried for each column: a formula using other columns cannot have been found, so it may exist.",
+    "trends are approximate relations of measured columns with no formula (r2_holdout: share of the variation explained on held-out rows; typical_error: median error, in the column's units). They are correlations, not rules: never treat them as formulas.",
 ];
 
 /// Different values among `finite`, counting up to [`MAX_DISTINCT`].

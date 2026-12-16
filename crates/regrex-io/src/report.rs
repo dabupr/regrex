@@ -68,6 +68,67 @@ pub struct ScanReport {
     /// few rows or only within a group: where to look next. Most rows
     /// matched first.
     pub near_misses: Vec<NearMissJson>,
+    /// For measurement columns with no formula, the best simple approximate
+    /// relation, when it explains much of the column on held-out rows (see
+    /// [`regrex_core::trends`]). Never a formula.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trends: Vec<TrendJson>,
+}
+
+/// An approximate trend of a column with no formula.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrendJson {
+    /// The column.
+    pub column: String,
+    /// The trend, such as `49.7 * flipper_length_mm - 5780`, with 3
+    /// significant digits.
+    pub formula: String,
+    /// The columns it follows.
+    pub inputs: Vec<String>,
+    /// Share of the column's variation it explains on held-out rows (R²).
+    pub r2_holdout: f64,
+    /// Median absolute error on held-out rows, in the column's units.
+    pub typical_error: f64,
+    /// Rows it was fitted and judged on.
+    pub rows: usize,
+}
+
+impl TrendJson {
+    /// The trends of the columns of `table` that `derived` does not explain.
+    pub fn all(table: &Table, derived: &[DerivedColumn]) -> Vec<TrendJson> {
+        regrex_core::trends::trends(table, derived)
+            .iter()
+            .map(|t| TrendJson {
+                column: table.names[t.target].clone(),
+                formula: t.formula(&table.names),
+                inputs: t.inputs.iter().map(|&i| table.names[i].clone()).collect(),
+                r2_holdout: (t.r2 * 1000.0).round() / 1000.0,
+                typical_error: crate::report::significant(t.typical_error, 3),
+                rows: t.rows,
+            })
+            .collect()
+    }
+
+    /// `body_mass_g ≈ 49.7 * flipper_length_mm - 5780   explains 76%,
+    /// typical error ±390`.
+    pub fn text(&self) -> String {
+        format!(
+            "{} ≈ {}   explains {:.0}%, typical error ±{}",
+            self.column,
+            self.formula,
+            100.0 * self.r2_holdout,
+            regrex_core::expr::format_number(self.typical_error)
+        )
+    }
+}
+
+/// `v` rounded to `digits` significant digits.
+pub(crate) fn significant(v: f64, digits: i32) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let scale = 10f64.powi(digits - 1 - v.abs().log10().floor() as i32);
+    (v * scale).round() / scale
 }
 
 /// Rows of a column holding a value written for a missing one (see
@@ -1146,6 +1207,7 @@ impl ScanReport {
             tolerance: None,
             joined: None,
             near_misses: Vec::new(),
+            trends: TrendJson::all(&loaded.table, derived),
         }
     }
 
@@ -1188,6 +1250,7 @@ impl ScanReport {
     pub fn only_columns(mut self, columns: &[String]) -> Self {
         self.not_found.retain(|m| columns.contains(&m.column));
         self.near_misses.retain(|m| columns.contains(&m.column));
+        self.trends.retain(|t| columns.contains(&t.column));
         self
     }
 
@@ -1285,6 +1348,7 @@ impl ScanReport {
         if self.derived.is_empty() {
             let _ = writeln!(s, "No derived columns found.");
             s += &self.near_misses_text();
+            s += &self.trends_text();
             return s;
         }
         let (copies, main): (Vec<&DerivedJson>, Vec<&DerivedJson>) =
@@ -1443,6 +1507,19 @@ impl ScanReport {
             }
         }
         s += &self.near_misses_text();
+        s += &self.trends_text();
+        s
+    }
+
+    /// The trends, one per line, or nothing when there are none.
+    fn trends_text(&self) -> String {
+        if self.trends.is_empty() {
+            return String::new();
+        }
+        let mut s = String::from("\nTrends (approximate, not formulas):\n");
+        for t in &self.trends {
+            let _ = writeln!(s, "  {}", t.text());
+        }
         s
     }
 
