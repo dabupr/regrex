@@ -2343,6 +2343,12 @@ fn select_inputs(table: &Table, target: usize, max_inputs: usize, skip: &[bool])
         cols.push(ranked[max_inputs]);
     } else if let Some(extra) = second_factor(table, target, &ranked, max_inputs) {
         cols.push(extra);
+    } else if let Some((a, b)) = second_pair(table, target, &ranked, max_inputs) {
+        for c in [a, b] {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
     }
     // A rate is barely correlated with the counts it is made of: add the
     // two columns whose ratio it follows.
@@ -2505,6 +2511,78 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
         .filter(|&(score, _)| score >= SECOND_FACTOR_SCORE)
         .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
         .map(|(_, c)| c)
+}
+
+/// Two columns, at least one left out of the first `taken` of `ranked`,
+/// whose product or ratio explains what the best input leaves (#184):
+/// `y = x1 + x2 * x3`, where neither `x2` nor `x3` alone follows `y - x1`
+/// and both rank below columns that only look like `x1`. Same bar as
+/// [`second_factor`], so only a leftover that a pair follows almost exactly
+/// adds them.
+fn second_pair(
+    table: &Table,
+    target: usize,
+    ranked: &[usize],
+    taken: usize,
+) -> Option<(usize, usize)> {
+    // Every column is an input already in a narrow table; dates are no
+    // sums of products.
+    if ranked.len() <= taken + 1 || table.is_timestamp(target) {
+        return None;
+    }
+    let &best = ranked.first()?;
+    let y = &table.columns[target];
+    let x0 = &table.columns[best];
+    // A target the best input already follows needs nothing more.
+    if input_score(x0, y) >= 0.9999 {
+        return None;
+    }
+    let ratio: Vec<f64> = y
+        .iter()
+        .zip(x0)
+        .map(|(a, b)| if *b != 0.0 { a / b } else { f64::NAN })
+        .collect();
+    let residual = linear_residual(x0, y)?;
+    let shortlist = ranked.len().min(taken * 4);
+    // Products and ratios of dates mean nothing (two dates a few minutes
+    // apart have a ratio of nearly 1).
+    let short: Vec<usize> = ranked
+        .get(1..shortlist)?
+        .iter()
+        .copied()
+        .filter(|&c| !table.is_timestamp(c))
+        .collect();
+    let mut best_pair: Option<(f64, usize, usize)> = None;
+    let mut combined = vec![0.0; y.len()];
+    for (i, &a) in short.iter().enumerate() {
+        for &b in &short[i + 1..] {
+            if ranked[..taken].contains(&a) && ranked[..taken].contains(&b) {
+                continue;
+            }
+            let (xa, xb) = (&table.columns[a], &table.columns[b]);
+            for op in 0..3 {
+                for (r, v) in combined.iter_mut().enumerate() {
+                    *v = match op {
+                        0 => xa[r] * xb[r],
+                        1 if xb[r] != 0.0 => xa[r] / xb[r],
+                        2 if xa[r] != 0.0 => xb[r] / xa[r],
+                        _ => f64::NAN,
+                    };
+                }
+                let score = [
+                    correlation(&combined, &residual, |v| v).abs(),
+                    correlation(&combined, &ratio, |v| v).abs(),
+                ]
+                .into_iter()
+                .filter(|v| v.is_finite())
+                .fold(0.0, f64::max);
+                if score >= SECOND_FACTOR_SCORE && best_pair.is_none_or(|(s, _, _)| score > s) {
+                    best_pair = Some((score, a, b));
+                }
+            }
+        }
+    }
+    best_pair.map(|(_, a, b)| (a, b))
 }
 
 /// How well column `x` predicts `y`, from 0 to 1.
@@ -3392,6 +3470,24 @@ mod tests {
         assert!(inputs.contains(&1), "rate missing from {inputs:?}");
         let found = explain_column(&table, 2, &ScanConfig::default()).expect("gross");
         assert_eq!(found.formula_text, "net * rate");
+    }
+
+    #[test]
+    fn a_product_that_explains_the_leftover_brings_both_columns() {
+        // y = x1 + x2 * x3: neither x2 nor x3 alone follows y - x1, and the
+        // look-alikes of x1 take every slot (#184).
+        let n = 80;
+        let x1: Vec<f64> = (0..n)
+            .map(|i| 50.0 + 3.0 * ((i * 13) % 37) as f64)
+            .collect();
+        let x2: Vec<f64> = (0..n).map(|i| 1.0 + ((i * 7) % 9) as f64).collect();
+        let x3: Vec<f64> = (0..n).map(|i| 2.0 + ((i * 11) % 7) as f64).collect();
+        let y: Vec<f64> = (0..n).map(|i| x1[i] + x2[i] * x3[i]).collect();
+        let table = with_lookalikes(vec!["x1", "x2", "x3", "y"], vec![x1, x2, x3, y], 0, 8);
+        let inputs = select_inputs(&table, 3, 3, &[]);
+        assert!(inputs.contains(&1) && inputs.contains(&2), "{inputs:?}");
+        let found = explain_column(&table, 3, &ScanConfig::default()).expect("y");
+        assert_eq!(found.formula_text, "x1 + x2 * x3");
     }
 
     #[test]
