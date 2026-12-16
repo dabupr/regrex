@@ -205,6 +205,25 @@ Returned by `regrex check FILE --report SAVED.json --json`, the `check_report` t
 | `checks[].outside_range` | Data rows of the new file with an input outside the `checked_range` the saved report gives for the formula: whether or not the formula holds there, it was never checked on such values. Absent when there are none, or when the saved report has no `checked_range`. |
 | `checks[].result` | The check on the new file, with the same fields as a derived column of a scan report: the rows that break the formula and their diagnosis (`used 0.23 instead of 0.21`). |
 
+## Fill summary
+
+Returned by `regrex fill FILE --json` instead of the repaired file: one entry per formula, saying what was done to its column.
+
+```json
+[
+  { "column": "total", "formula": "vat + net", "filled": 2, "breaks": 1, "breaks_rows": [31], "replaced": 0 },
+  { "column": "price", "formula": "(total - vat) / qty", "filled": 0, "breaks": 0, "replaced": 0, "skipped": "the formula is only doubtful: …" }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `filled` | Empty cells filled from the formula. |
+| `breaks`, `breaks_rows` | Cells whose value breaks the formula, and the data rows (from 1) of the first 20. |
+| `replaced` | Cells that broke the formula and were replaced (`--overwrite`). |
+| `ambiguous` | Cells that broke the formula but were left as they are with `--overwrite`: their row breaks other formulas too and the wrong cell cannot be told, or replacing it would break a formula that holds there. Absent when 0. |
+| `skipped` | Why the column was left as it is: confidence below `--min-confidence`, a formula between consecutive rows, constants fitted per run, or values read from text. |
+
 ## Formula syntax
 
 Formulas use `+ - * / ^`, parentheses, `sqrt`, `exp`, `log` (natural logarithm, also `ln`), `sin`, `cos`, the integer division `div` (also `//`, and `floor(a / b)`) and the remainder `mod` (also `%`), and the constants `pi` (`π`) and `e`. `x^2` is also written `x²`. `-x^2` means `-(x^2)`. The same syntax is accepted by `check_formula` and `check_units`.

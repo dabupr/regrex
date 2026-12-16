@@ -29,3 +29,68 @@ Rows whose inputs fall outside the values a formula was found on are listed too 
 ## A formula you already know
 
 To test a formula of your own, open **Test your own formula** in the browser, pick the column and type the formula with column names, such as `rate * net`: any other name is a constant that Regrex fits for you. Assistants do the same with the MCP tool `check_formula`.
+
+## Fill the gaps and fix the wrong cells
+
+The same formulas can repair a file. `examples/data/invoices_gaps.csv` is the invoices file with two totals left empty and one VAT typed wrong. `regrex fill` fills the empty cells from their formula, written the way the column writes its values, and lists the cells that break a formula:
+
+```console
+$ regrex fill examples/data/invoices_gaps.csv --report invoices-report.json --overwrite --json
+[
+  {
+    "column": "discount_pct",
+    "formula": "100 - 100 * net / subtotal",
+    "filled": 0,
+    "breaks": 0,
+    "replaced": 0
+  },
+  {
+    "column": "subtotal",
+    "formula": "price * quantity",
+    "filled": 0,
+    "breaks": 0,
+    "replaced": 0
+  },
+  {
+    "column": "vat",
+    "formula": "0.21 * net",
+    "filled": 0,
+    "breaks": 2,
+    "breaks_rows": [
+      10,
+      42
+    ],
+    "replaced": 1,
+    "ambiguous": 1
+  },
+  {
+    "column": "total",
+    "formula": "net + vat",
+    "filled": 2,
+    "breaks": 2,
+    "breaks_rows": [
+      10,
+      17
+    ],
+    "replaced": 1
+  }
+]
+```
+
+Both empty totals are filled. With `--overwrite`, the wrong cells are replaced too, when the row tells which cell is wrong: on row 10 the VAT breaks `vat = 0.21 * net` and also `total = net + vat`, so the VAT is the wrong cell and is replaced; on row 17 only the total breaks its formula. Row 42 is left as it is (`ambiguous`): its VAT was charged at 10%, and the total adds up with it, so replacing it would break the total. Without `--json`, the repaired file goes to `--output` (or to the screen) and this summary is written in words; `--flag` adds a `<column>_regrex` column saying `filled`, `breaks`, `replaced` or `ok` on each row, to review the changes in a spreadsheet.
+
+The repaired file follows the formulas again:
+
+```console
+$ regrex fill examples/data/invoices_gaps.csv --report invoices-report.json --overwrite > repaired.csv
+$ regrex check repaired.csv --report invoices-report.json
+repaired.csv: 60 rows, formulas of invoices-report.json
+
+  holds           discount_pct = 100 - 100 * net / subtotal   100% of rows (was 100%)
+  holds           subtotal = price * quantity   100% of rows (was 100%)
+  holds           vat = 0.21 * net   98% of rows (was 98%)
+      row 42: 29.97 instead of 62.937 (used 0.1 instead of 0.21)
+  holds           total = net + vat   100% of rows (was 98%)
+```
+
+Without `--report`, `regrex fill` scans the file first. Only formulas at least `likely` change cells (`--min-confidence sure` for the surest only), and formulas that link a row to the previous one or whose constants change from run to run are left as they are, with the reason.

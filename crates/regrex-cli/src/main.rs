@@ -112,6 +112,33 @@ enum Command {
         #[arg(long, value_name = "REPORT")]
         report: PathBuf,
     },
+    /// Fill the empty cells of the columns computed from others with their
+    /// formula, rounded the way the column is written, and find the cells
+    /// that break it. Writes the file as CSV (to `--output`, or to stdout
+    /// with the summary on stderr); with `--json`, prints the summary as
+    /// JSON instead of the file.
+    Fill {
+        #[command(flatten)]
+        file: FileArgs,
+        /// Use the formulas of this saved report (`regrex scan --json` or
+        /// `--agent`) instead of scanning.
+        #[arg(long, value_name = "REPORT")]
+        report: Option<PathBuf>,
+        /// Where to write the repaired CSV.
+        #[arg(long, short, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Add a `<column>_regrex` column per formula saying, for each row,
+        /// `filled`, `breaks`, `replaced` or `ok`.
+        #[arg(long)]
+        flag: bool,
+        /// Also replace the values that break the formula.
+        #[arg(long)]
+        overwrite: bool,
+        /// The least confidence a formula needs to change cells: `sure`,
+        /// `likely` (default) or `doubtful`.
+        #[arg(long, value_name = "LEVEL", default_value = "likely", value_parser = parse_confidence)]
+        min_confidence: regrex_core::confidence::Confidence,
+    },
     /// Tell what a table holds without searching for formulas: every
     /// column with its role (group key, order, category, code, measurement),
     /// values and range, and the relations between text columns.
@@ -456,6 +483,17 @@ fn print_export(
     }
 }
 
+/// Parses `--min-confidence`.
+fn parse_confidence(text: &str) -> Result<regrex_core::confidence::Confidence, String> {
+    use regrex_core::confidence::Confidence;
+    match text {
+        "sure" => Ok(Confidence::Sure),
+        "likely" => Ok(Confidence::Likely),
+        "doubtful" => Ok(Confidence::Doubtful),
+        other => Err(format!("expected sure, likely or doubtful, got {other:?}")),
+    }
+}
+
 /// Parses `--time-limit`: a number of seconds above 0.
 fn parse_time_limit(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
@@ -747,6 +785,56 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{}", r.to_json());
             } else {
                 print!("{}", r.to_text());
+            }
+            Ok(())
+        }
+        Command::Fill {
+            file,
+            report,
+            output,
+            flag,
+            overwrite,
+            min_confidence,
+        } => {
+            if file.with.is_some() {
+                return Err("fill works on one file: --with is not supported".into());
+            }
+            let opened = load(&file)?;
+            let loaded = &opened.loaded;
+            let derived = match &report {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path)
+                        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                    let saved: serde_json::Value = serde_json::from_str(&text)
+                        .map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
+                    regrex_io::recheck::saved_derived(loaded, &saved)?
+                }
+                None => scan_columns(loaded, &[], &ScanConfig::default(), &|_| {})?.derived,
+            };
+            let options = regrex_io::fill::FillOptions {
+                flag,
+                overwrite,
+                min_confidence,
+            };
+            let filled = regrex_io::fill::fill(loaded, &derived, options);
+            if file.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&filled.columns).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            let csv = filled.to_csv()?;
+            match &output {
+                Some(path) => {
+                    std::fs::write(path, csv)
+                        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                    print!("{}", filled.summary());
+                }
+                None => {
+                    print!("{csv}");
+                    eprint!("{}", filled.summary());
+                }
             }
             Ok(())
         }
