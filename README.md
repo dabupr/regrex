@@ -114,6 +114,7 @@ Options of `regrex scan`:
 | `--json` | A stable, versioned JSON report ([format](docs/json-output.md)). |
 | `--agent` | A compact JSON report for AI agents to judge the results ([format](docs/json-output.md#agent-report)). |
 | `--mermaid` | The dependencies between columns as a diagram. |
+| `--export sql` | The formulas as code to use them elsewhere: `sql` (a `SELECT` adding one `<column>_regrex` column per formula), `python` (a pandas function) or `excel` (formulas for row 2). With `--json`, in the report's `export`. |
 | `--time-limit 30` | Stop starting new searches after 30 seconds and report what was found; the columns not searched to the end are listed (`partial` in JSON). Also for `fit`. |
 | `--verbose` | Tell on stderr what the search does for each column. Without it, a one-line progress display is shown when stderr is a terminal. |
 

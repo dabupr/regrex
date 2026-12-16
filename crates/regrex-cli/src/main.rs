@@ -47,6 +47,13 @@ enum Command {
         /// Print the column dependencies as a Mermaid diagram (renders on GitHub).
         #[arg(long, conflicts_with = "json")]
         mermaid: bool,
+        /// Print the formulas found as code to use them elsewhere: `sql` (a
+        /// SELECT that adds one `<column>_regrex` column per formula, for
+        /// SQLite, PostgreSQL or DuckDB), `python` (a pandas function) or
+        /// `excel` (formulas for row 2, with the file's column letters).
+        /// With `--json` or `--agent`, the code is in the report's `export`.
+        #[arg(long, value_name = "LANGUAGE", value_parser = regrex_io::export::Target::parse, conflicts_with_all = ["mermaid"])]
+        export: Option<regrex_io::export::Target>,
         /// Search a sample of rows first (blocks spread over the file), then
         /// confirm on all rows only the formulas found there. Much faster on
         /// large files; columns without a formula on the sample are not
@@ -414,6 +421,41 @@ pub(crate) fn fit_column(
     )
 }
 
+/// The table an exported SQL query reads: the sheet or SQLite table, else
+/// the file name without its extension.
+fn table_name(file: &FileArgs) -> String {
+    file.sheet
+        .clone()
+        .or_else(|| {
+            file.file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "data".to_string())
+}
+
+/// Prints the formulas found as code (`--export`).
+fn print_export(
+    file: &FileArgs,
+    loaded: &regrex_io::Loaded,
+    derived: &[regrex_core::DerivedColumn],
+    target: regrex_io::export::Target,
+    stopped: &[usize],
+) {
+    let exported = regrex_io::export::export(loaded, derived, target);
+    print!(
+        "{}",
+        regrex_io::export::render(&exported, target, &table_name(file))
+    );
+    if exported.is_empty() {
+        eprintln!("No formulas found to export.");
+    }
+    let note = partial_text(&loaded.table, stopped);
+    if !note.is_empty() {
+        eprint!("{note}");
+    }
+}
+
 /// Parses `--time-limit`: a number of seconds above 0.
 fn parse_time_limit(text: &str) -> Result<f64, String> {
     match text.parse::<f64>() {
@@ -442,12 +484,21 @@ fn partial_note(table: &Table, stopped: &[usize]) -> Option<serde_json::Value> {
 
 /// Adds the `partial` note to a JSON report, as the MCP server does.
 fn with_partial(json: String, partial: Option<&serde_json::Value>) -> String {
-    let Some(partial) = partial else {
+    with_fields(json, &[("partial", partial)])
+}
+
+/// Adds fields to a JSON report, leaving out those that are `None`.
+fn with_fields(json: String, fields: &[(&str, Option<&serde_json::Value>)]) -> String {
+    if fields.iter().all(|(_, v)| v.is_none()) {
         return json;
-    };
+    }
     match serde_json::from_str::<serde_json::Value>(&json) {
         Ok(mut value) if value.is_object() => {
-            value["partial"] = partial.clone();
+            for (key, v) in fields {
+                if let Some(v) = v {
+                    value[*key] = (*v).clone();
+                }
+            }
             serde_json::to_string_pretty(&value).unwrap_or(json)
         }
         _ => json,
@@ -526,6 +577,7 @@ fn run(cli: Cli) -> Result<(), String> {
             tolerance,
             max_formulas,
             mermaid,
+            export,
             quick,
             sample,
             agent,
@@ -540,6 +592,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let table = &loaded.table;
             let name = file.file.display().to_string();
             let stopped: Vec<usize>;
+            let export_json: Option<serde_json::Value>;
             let mut report = if quick {
                 let size = sample.unwrap_or(regrex_io::open::default_sample(table.n_rows()));
                 let q = regrex_core::scan_quick(table, &config, size, |d, confirmed| {
@@ -551,6 +604,12 @@ fn run(cli: Cli) -> Result<(), String> {
                     eprintln!("{stage}: {} = {}", table.names[d.target], d.formula_text);
                 });
                 stopped = q.stopped.clone();
+                export_json = export
+                    .map(|t| regrex_io::export::to_json(loaded, &q.derived, t, &table_name(&file)));
+                if let (Some(target), false, false) = (export, agent, file.json) {
+                    print_export(&file, loaded, &q.derived, target, &stopped);
+                    return Ok(());
+                }
                 if agent {
                     let report =
                         regrex_io::agent::AgentReport::new(&name, loaded, &q.derived, &[], &[])
@@ -558,7 +617,16 @@ fn run(cli: Cli) -> Result<(), String> {
                             .with_quick(table, &q)
                             .with_tolerance(tolerance);
                     let partial = partial_note(table, &stopped);
-                    println!("{}", with_partial(report.to_json(), partial.as_ref()));
+                    println!(
+                        "{}",
+                        with_fields(
+                            report.to_json(),
+                            &[
+                                ("partial", partial.as_ref()),
+                                ("export", export_json.as_ref())
+                            ]
+                        )
+                    );
                     return Ok(());
                 }
                 output::ScanReport::new(&name, loaded, &q.derived)
@@ -581,6 +649,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 progress.finish();
                 let found = found?;
                 stopped = found.stopped.clone();
+                export_json = export.map(|t| {
+                    regrex_io::export::to_json(loaded, &found.derived, t, &table_name(&file))
+                });
+                if let (Some(target), false, false) = (export, agent, file.json) {
+                    print_export(&file, loaded, &found.derived, target, &stopped);
+                    return Ok(());
+                }
                 if agent {
                     let report = regrex_io::agent::AgentReport::new(
                         &name,
@@ -592,7 +667,16 @@ fn run(cli: Cli) -> Result<(), String> {
                     .with_join(opened.joined.as_ref())
                     .with_tolerance(tolerance);
                     let partial = partial_note(table, &stopped);
-                    println!("{}", with_partial(report.to_json(), partial.as_ref()));
+                    println!(
+                        "{}",
+                        with_fields(
+                            report.to_json(),
+                            &[
+                                ("partial", partial.as_ref()),
+                                ("export", export_json.as_ref())
+                            ]
+                        )
+                    );
                     return Ok(());
                 }
                 output::ScanReport::new(&name, loaded, &found.derived)
@@ -605,7 +689,16 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             if file.json {
                 let partial = partial_note(table, &stopped);
-                println!("{}", with_partial(report.to_json(), partial.as_ref()));
+                println!(
+                    "{}",
+                    with_fields(
+                        report.to_json(),
+                        &[
+                            ("partial", partial.as_ref()),
+                            ("export", export_json.as_ref())
+                        ]
+                    )
+                );
             } else if mermaid {
                 print!("{}", report.to_mermaid());
             } else {

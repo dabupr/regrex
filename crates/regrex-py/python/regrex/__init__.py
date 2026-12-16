@@ -231,8 +231,10 @@ def _options(
     operators: Optional[Sequence[str]] = None,
     library_only: bool = False,
     domain: Optional[str] = None,
+    export: Optional[str] = None,
 ) -> Dict[str, Any]:
     return {
+        "export": export,
         "min_match": min_match,
         "max_size": max_size,
         "tolerance": tolerance,
@@ -255,6 +257,13 @@ _SCAN_OPTIONS_DOC = """
     built-in library (see :func:`library`), optionally of one ``domain``
     such as ``"finance"``, which is fast and only finds formulas with a
     name.
+
+    ``export`` (``"sql"``, ``"python"`` or ``"excel"``) also writes the
+    formulas found as code, in the report's ``export``: ``language``,
+    ``code`` (an SQL ``SELECT`` adding one ``<column>_regrex`` column per
+    formula, a function ``add_regrex_columns(df)`` for pandas, or Excel
+    formulas for row 2) and ``columns`` (each column's code, or a note on
+    why it cannot be exported).
 """
 
 
@@ -314,6 +323,7 @@ def scan(
     operators: Optional[Sequence[str]] = None,
     library_only: bool = False,
     domain: Optional[str] = None,
+    export: Optional[str] = None,
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
@@ -357,6 +367,7 @@ def scan(
             operators=operators,
             library_only=library_only,
             domain=domain,
+            export=export,
         ),
     )
     return json.loads(report)
@@ -382,6 +393,7 @@ def scan_file(
     operators: Optional[Sequence[str]] = None,
     library_only: bool = False,
     domain: Optional[str] = None,
+    export: Optional[str] = None,
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
@@ -404,7 +416,8 @@ def scan_file(
     report's ``quick`` lists what was searched on the sample only.
 
     ``tolerance``, ``max_formulas``, ``max_inputs``, ``max_params``,
-    ``operators``, ``library_only`` and ``domain`` are as in :func:`scan`.
+    ``operators``, ``library_only``, ``domain`` and ``export`` are as in
+    :func:`scan`.
     """
     report = _native.scan_file_json(
         str(path),
@@ -423,6 +436,7 @@ def scan_file(
             operators=operators,
             library_only=library_only,
             domain=domain,
+            export=export,
         ),
     )
     return json.loads(report)
