@@ -5,7 +5,6 @@
 //! describe the same family of functions).
 
 use crate::expr::{BinaryOp, Expr, UnaryOp};
-use std::fmt::Write;
 
 /// Returns a canonical version of `e`.
 ///
@@ -30,27 +29,96 @@ pub fn structural_key(e: &Expr) -> String {
 }
 
 fn write_key(e: &Expr, s: &mut String) {
+    // Written by hand rather than with `write!`: this runs for every
+    // enumerated candidate, and the formatting machinery dominated it (#74).
+    // The bytes are the same as `{:x}` and `{}` would give.
     match e {
         // The leading digit sorts terms in chains: constants, then variables,
         // then functions, then operations (`2 * m * v^2`).
         Expr::Const(c) => {
-            let _ = write!(s, "0k{:x}", c.to_bits());
+            s.push_str("0k");
+            push_hex(c.to_bits(), s);
         }
         Expr::Param(_) => s.push_str("0c"),
         Expr::Var(i) => {
-            let _ = write!(s, "1v{i}");
+            s.push_str("1v");
+            push_decimal(*i as u64, s);
         }
         Expr::Unary(op, a) => {
-            let _ = write!(s, "2u{}(", *op as u8);
+            s.push_str("2u");
+            push_decimal(*op as u8 as u64, s);
+            s.push('(');
             write_key(a, s);
             s.push(')');
         }
         Expr::Binary(op, a, b) => {
-            let _ = write!(s, "3b{}(", *op as u8);
+            s.push_str("3b");
+            push_decimal(*op as u8 as u64, s);
+            s.push('(');
             write_key(a, s);
             s.push(',');
             write_key(b, s);
             s.push(')');
+        }
+    }
+}
+
+/// Appends `v` in lower-case hexadecimal without leading zeros, as `{:x}`.
+fn push_hex(v: u64, s: &mut String) {
+    let digits = (64 - v.leading_zeros()).div_ceil(4).max(1);
+    for i in (0..digits).rev() {
+        let d = ((v >> (4 * i)) & 0xf) as u8;
+        s.push(char::from(if d < 10 { b'0' + d } else { b'a' + d - 10 }));
+    }
+}
+
+/// Appends `v` in decimal, as `{}`.
+fn push_decimal(v: u64, s: &mut String) {
+    if v >= 10 {
+        push_decimal(v / 10, s);
+    }
+    s.push(char::from(b'0' + (v % 10) as u8));
+}
+
+/// A 128-bit hash of the canonical tree, equal for two expressions when
+/// their [`structural_key`]s are equal, without building the string. Used to
+/// tell enumerated candidates apart; two lanes make a collision between
+/// different trees practically impossible.
+pub(crate) fn structural_hash(e: &Expr) -> u128 {
+    let mut h = [0x9e37_79b9_7f4a_7c15_u64, 0xc2b2_ae3d_27d4_eb4f_u64];
+    hash_tree(e, &mut h);
+    (u128::from(h[0]) << 64) | u128::from(h[1])
+}
+
+fn mix(h: &mut [u64; 2], v: u64) {
+    h[0] = (h[0] ^ v)
+        .wrapping_mul(0xff51_afd7_ed55_8ccd)
+        .rotate_left(29);
+    h[1] = (h[1].rotate_left(17) ^ v).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+}
+
+fn hash_tree(e: &Expr, h: &mut [u64; 2]) {
+    match e {
+        Expr::Const(c) => {
+            mix(h, 1);
+            mix(h, c.to_bits());
+        }
+        Expr::Param(_) => mix(h, 2),
+        Expr::Var(i) => {
+            mix(h, 3);
+            mix(h, *i as u64);
+        }
+        Expr::Unary(op, a) => {
+            mix(h, 4 | (u64::from(*op as u8) << 8));
+            hash_tree(a, h);
+            mix(h, 5);
+        }
+        Expr::Binary(op, a, b) => {
+            mix(h, 6 | (u64::from(*op as u8) << 8));
+            hash_tree(a, h);
+            mix(h, 7);
+            hash_tree(b, h);
+            mix(h, 8);
         }
     }
 }
@@ -211,6 +279,52 @@ fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hand_written_key_digits_match_format() {
+        for v in [
+            0u64,
+            1,
+            9,
+            10,
+            15,
+            16,
+            255,
+            4096,
+            u64::MAX,
+            2.5f64.to_bits(),
+        ] {
+            let (mut hex, mut dec) = (String::new(), String::new());
+            push_hex(v, &mut hex);
+            push_decimal(v, &mut dec);
+            assert_eq!(hex, format!("{v:x}"));
+            assert_eq!(dec, format!("{v}"));
+        }
+    }
+
+    #[test]
+    fn structural_hash_follows_structural_key() {
+        let exprs: Vec<Expr> = [
+            "x0 + x1", "x1 + x0", "x0 * x1", "x0 - x1", "x1 - x0", "c0 * x0", "c1 * x0", "2 * x0",
+            "3 * x0", "sqrt(x0)", "x0^2", "x0 * x0", "x10", "x1",
+        ]
+        .iter()
+        .map(|t| {
+            let vars: Vec<String> = (0..11).map(|i| format!("x{i}")).collect();
+            let vars: Vec<&str> = vars.iter().map(String::as_str).collect();
+            canonicalize(&crate::parse::parse_template(t, &vars).expect(t).0)
+        })
+        .collect();
+        for a in &exprs {
+            for b in &exprs {
+                assert_eq!(
+                    structural_key(a) == structural_key(b),
+                    structural_hash(a) == structural_hash(b),
+                    "{a} vs {b}"
+                );
+            }
+        }
+    }
 
     fn v(i: usize) -> Expr {
         Expr::Var(i)

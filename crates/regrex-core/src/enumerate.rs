@@ -1,11 +1,10 @@
 //! Bottom-up enumeration of distinct candidate expressions.
 
 use crate::expr::{BinaryOp, Expr, UnaryOp};
-use crate::simplify::{canonicalize, structural_key};
+use crate::simplify::{canonicalize, structural_hash};
 use crate::units::{dimension_of, Dim, Dimension};
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// What the enumerator may build.
 #[derive(Debug, Clone)]
@@ -46,8 +45,8 @@ pub(crate) const MAX_ENUMERATED_SIZE: usize = 32;
 pub fn enumerate(grammar: &Grammar, sample: &[Vec<f64>]) -> Vec<Expr> {
     let n_rows = sample.first().map_or(0, Vec::len);
     let max_size = grammar.max_size.min(MAX_ENUMERATED_SIZE);
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut seen_values: HashSet<u64> = HashSet::new();
+    let mut seen_keys: HashSet<u128, BuildHasherDefault<PreHashed>> = HashSet::default();
+    let mut seen_values: HashSet<u64, BuildHasherDefault<PreHashed>> = HashSet::default();
     // levels[s] = expressions of size s
     let mut levels: Vec<Vec<Expr>> = vec![Vec::new(); max_size + 1];
     let mut total = 0usize;
@@ -65,7 +64,7 @@ pub fn enumerate(grammar: &Grammar, sample: &[Vec<f64>]) -> Vec<Expr> {
                 return;
             }
         }
-        if !seen_keys.insert(structural_key(&e)) {
+        if !seen_keys.insert(structural_hash(&e)) {
             return;
         }
         if let Some(fp) = fingerprint(&e, sample, n_rows) {
@@ -154,14 +153,43 @@ fn fingerprint(e: &Expr, sample: &[Vec<f64>], n_rows: usize) -> Option<u64> {
         .map(|i| PROBE[i % PROBE.len()])
         .collect();
     let values = e.eval(sample, &params, n_rows);
-    let mut h = DefaultHasher::new();
+    let mut h = 0x243f_6a88_85a3_08d3_u64;
     for v in values {
         if !v.is_finite() {
             return None;
         }
-        quantize(v).hash(&mut h);
+        let (exp, mantissa) = quantize(v);
+        h = mix(mix(h, exp as u64), mantissa as u64);
     }
-    Some(h.finish())
+    Some(h)
+}
+
+/// One step of a fast non-cryptographic hash (the values only need to be
+/// told apart, and SipHash was a tenth of the enumeration time, #74).
+fn mix(h: u64, v: u64) -> u64 {
+    let x = (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x ^ (x >> 29)
+}
+
+/// Hasher for keys that are already well-mixed hashes: passes them through.
+#[derive(Default)]
+struct PreHashed(u64);
+
+impl Hasher for PreHashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = mix(self.0, u64::from(b));
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 ^= v;
+    }
+    fn write_u128(&mut self, v: u128) {
+        self.0 ^= (v as u64) ^ ((v >> 64) as u64).rotate_left(32);
+    }
 }
 
 /// Rounds to about 9 significant digits so that tiny floating point
@@ -178,6 +206,7 @@ fn quantize(v: f64) -> (i32, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simplify::structural_key;
 
     fn grammar(max_size: usize) -> Grammar {
         Grammar {
