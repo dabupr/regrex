@@ -820,6 +820,7 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
     let mut config = SearchConfig::default();
     config.max_size = size(args, "max_size", 7, 9)?;
     config.max_results = size(args, "results", 10, 50)?;
+    config.local_search = true;
     if let Some(target_unit) = optional_string(args, "target_unit")? {
         let units = unit_map(args)?;
         let dims = names
