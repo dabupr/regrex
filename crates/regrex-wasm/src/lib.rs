@@ -312,27 +312,14 @@ impl ReviewItem {
             .iter()
             .map(other_formula)
             .collect::<Option<Vec<_>>>()?;
-        let mut inputs = formula.vars();
-        inputs.sort_unstable();
-        inputs.dedup();
-        Some(DerivedColumn {
-            target,
-            formula_text: self.formula.clone(),
-            complexity: formula.complexity(),
-            formula,
-            inputs,
-            matched: self.matched_rows,
-            checked: self.checked_rows,
-            exceptions: rows(&self.exception_rows),
-            other,
-            more,
-            copy: self.copy_of.is_some(),
-            regime: None,
-            steps: false,
-            within: None,
-            rounding: None,
-            near_constant: Vec::new(),
-        })
+        let mut d = DerivedColumn::new(target, formula, &[], self.matched_rows, self.checked_rows);
+        // As saved, not as written again.
+        d.formula_text = self.formula.clone();
+        d.exceptions = rows(&self.exception_rows);
+        d.other = other;
+        d.more = more;
+        d.copy = self.copy_of.is_some();
+        Some(d)
     }
 }
 
@@ -532,7 +519,11 @@ impl Dataset {
         let table = part.as_ref().unwrap_or(&full);
         let target = index_of(table, column)?;
         let names = &table.names;
-        let event = |e: ScanEvent| on_event(EventJson::new(names, &e).to_json());
+        let event = |e: ScanEvent| {
+            if let Some(json) = EventJson::new(names, &e) {
+                on_event(json.to_json());
+            }
+        };
         let mut config = options.scan_config()?;
         let near = |table: &regrex_core::Table, misses: &[NearMiss]| {
             let json: Vec<NearMissJson> = misses
@@ -628,7 +619,9 @@ impl Dataset {
         let names = &table.names;
         let total = table.n_rows();
         let event = |e: ScanEvent| {
-            let mut json = EventJson::new(names, &e);
+            let Some(mut json) = EventJson::new(names, &e) else {
+                return;
+            };
             if let EventJson::Best { rows_total, .. } = &mut json {
                 *rows_total = Some(total);
             }
@@ -867,14 +860,12 @@ impl Dataset {
             .map(|&c| rows.iter().map(|&r| table.columns[c][r]).collect())
             .collect();
         let y: Vec<f64> = rows.iter().map(|&r| table.columns[t][r]).collect();
-        let config = SearchConfig {
-            // Clamped like `explain`: an unbounded size here could hang
-            // the worker or exhaust the tab's memory.
-            max_size: options.max_size.unwrap_or(6).clamp(1, 9),
-            max_results: options.results.unwrap_or(10).clamp(1, 50),
-            relative: regrex_core::spans_orders_of_magnitude(&y),
-            ..SearchConfig::default()
-        };
+        let mut config = SearchConfig::default();
+        // Clamped like `explain`: an unbounded size here could hang the
+        // worker or exhaust the tab's memory.
+        config.max_size = options.max_size.unwrap_or(6).clamp(1, 9);
+        config.max_results = options.results.unwrap_or(10).clamp(1, 50);
+        config.relative = regrex_core::spans_orders_of_magnitude(&y);
         let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
         let names: Vec<String> = inputs.iter().map(|&c| table.names[c].clone()).collect();
         Ok(FitReport::new(&table.names[t], &names, rows.len(), &found)
@@ -1048,9 +1039,11 @@ enum EventJson<'a> {
 }
 
 impl<'a> EventJson<'a> {
-    fn new(names: &'a [String], e: &ScanEvent) -> Self {
+    /// The event as sent to the page; `None` for kinds of events added
+    /// later, which the page does not know.
+    fn new(names: &'a [String], e: &ScanEvent) -> Option<Self> {
         let name = |c: usize| names[c].as_str();
-        match e {
+        Some(match e {
             ScanEvent::Started {
                 target,
                 inputs,
@@ -1085,7 +1078,8 @@ impl<'a> EventJson<'a> {
                 found: *found,
                 near_misses: *near_misses,
             },
-        }
+            _ => return None,
+        })
     }
 
     fn to_json(&self) -> String {

@@ -12,7 +12,8 @@
 //! let quantity = vec![2.0, 4.0, 1.0, 3.0, 10.0];
 //! let total: Vec<f64> = price.iter().zip(&quantity).map(|(p, q)| p * q * 1.21).collect();
 //!
-//! let config = SearchConfig { max_size: 5, ..SearchConfig::default() };
+//! let mut config = SearchConfig::default();
+//! config.max_size = 5;
 //! let results = search(&[price, quantity], &total, &config).unwrap();
 //! let names = ["price".to_string(), "quantity".to_string()];
 //! let best = &results[0];

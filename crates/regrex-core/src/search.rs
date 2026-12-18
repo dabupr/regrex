@@ -9,6 +9,7 @@ use crate::units::{dimension_of, Dim, Dimension};
 
 /// Search settings. [`SearchConfig::default`] is a good starting point.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SearchConfig {
     /// Maximum formula size (number of nodes).
     pub max_size: usize,
@@ -92,6 +93,7 @@ impl Default for SearchConfig {
 
 /// A formula found by the search, with its quality measures.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Candidate {
     /// The formula, with fitted constants substituted.
     pub expr: Expr,

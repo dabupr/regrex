@@ -273,11 +273,9 @@ pub(crate) fn scan_config(
         return Err(format!("min match must be from 0 to 1, got {min_match}"));
     }
     check_max_size(max_size)?;
-    let mut config = ScanConfig {
-        min_match,
-        max_formulas,
-        ..ScanConfig::default()
-    };
+    let mut config = ScanConfig::default();
+    config.min_match = min_match;
+    config.max_formulas = max_formulas;
     config.search.max_size = max_size;
     if let Some(t) = tolerance {
         if !(t > 0.0 && t <= 0.5) {
@@ -359,6 +357,8 @@ fn print_event(table: &Table, event: &ScanEvent) {
             };
             format!("{}: {what}{almost}", name(*target))
         }
+        // Events added later are not shown.
+        _ => return,
     };
     eprintln!("{line}");
 }
@@ -420,11 +420,9 @@ pub(crate) fn fit_column(
         .collect();
     let y: Vec<f64> = rows.iter().map(|&r| table.columns[t][r]).collect();
     // Use units only when every column involved has one.
-    let mut config = SearchConfig {
-        max_size,
-        max_results: results,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = max_size;
+    config.max_results = results;
     let dims: Option<Vec<_>> = input_cols
         .iter()
         .map(|&c| table.unit(c).map(|u| u.dim))

@@ -69,12 +69,10 @@ fn search_json(
     let target_unit = target_unit
         .map(|t| parse_unit(&t).map_err(value_error))
         .transpose()?;
-    let mut config = SearchConfig {
-        max_size,
-        max_params,
-        max_results,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = max_size;
+    config.max_params = max_params;
+    config.max_results = max_results;
     if let (Some(dims), Some(t)) = (
         input_units
             .iter()
@@ -404,11 +402,9 @@ fn scan_config(options: &Options) -> PyResult<ScanConfig> {
     }
     let max_size = options.max_size.unwrap_or(5);
     check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
-    let mut config = ScanConfig {
-        min_match,
-        max_formulas,
-        ..ScanConfig::default()
-    };
+    let mut config = ScanConfig::default();
+    config.min_match = min_match;
+    config.max_formulas = max_formulas;
     config.search.max_size = max_size;
     if let Some(n) = options.max_inputs {
         if !(1..=12).contains(&n) {

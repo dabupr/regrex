@@ -122,6 +122,7 @@ pub fn infer_decimals(values: &[f64]) -> Option<u32> {
 
 /// Settings for [`scan`] and [`explain_column`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScanConfig {
     /// Settings for each search. Scanning uses smaller formulas than a
     /// single search by default, because it runs one search per column.
@@ -172,6 +173,7 @@ impl Default for ScanConfig {
 
 /// A column explained by a formula over other columns.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DerivedColumn {
     /// Index of the derived column.
     pub target: usize,
@@ -221,6 +223,43 @@ pub struct DerivedColumn {
     /// they may stand in for a constant, soaking up an error instead of
     /// meaning anything. The confidence says so.
     pub near_constant: Vec<String>,
+}
+
+impl DerivedColumn {
+    /// A column given by `formula` on `matched` of `checked` rows, with
+    /// nothing else known: no exceptions, no other formula, no regime. The
+    /// inputs and complexity are read from the formula, which is written
+    /// with `names`. For formulas read back from a saved report, and for
+    /// tests; scans build their own.
+    pub fn new(
+        target: usize,
+        formula: Expr,
+        names: &[String],
+        matched: usize,
+        checked: usize,
+    ) -> Self {
+        let mut inputs = formula.vars();
+        inputs.sort_unstable();
+        inputs.dedup();
+        DerivedColumn {
+            target,
+            formula_text: formula.display_with(names).to_string(),
+            complexity: formula.complexity(),
+            formula,
+            inputs,
+            matched,
+            checked,
+            exceptions: Vec::new(),
+            other: None,
+            more: Vec::new(),
+            copy: false,
+            regime: None,
+            steps: false,
+            within: None,
+            rounding: None,
+            near_constant: Vec::new(),
+        }
+    }
 }
 
 impl DerivedColumn {
