@@ -235,6 +235,8 @@ test("formulas appear while the search is still running", async ({ page }) => {
   await page.getByLabel(/Deep/).check();
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator("article[data-column]").first()).toBeVisible({ timeout: 45_000 });
+  // A fast look at every column comes first, then the deep search.
+  await expect(page.locator("#progress")).toContainText("Fast look");
   await expect(page.locator("#progress")).toBeVisible();
   await expect(page.locator("#independent")).toContainText("Still searching");
   // Stopping keeps what was found.
@@ -422,6 +424,8 @@ test("draws a formula per category, fitted again on each run of rows", async ({ 
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const cant = page.locator('article[data-column="cant"]');
   await expect(cant).toContainText("per curve_type", { timeout: 60_000 });
+  // The fast look's card is replaced once the full search ends.
+  await expect(page.locator("#progress")).toBeHidden({ timeout: 60_000 });
   await cant.getByText("Chart: file against formula").click();
   const chart = cant.locator("canvas.fchart-canvas");
   await expect(chart).toHaveAttribute("data-view", "formula");
@@ -508,6 +512,7 @@ test("a column with three VAT rates and no column that tells them apart needs th
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const vat = page.locator('article[data-column="vat"]');
   await expect(vat).toContainText("30 of 90 rows, the rest with other formulas", { timeout: 45_000 });
+  await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
   await expect(vat.locator(".other")).toHaveCount(2);
   await expect(vat.locator(".other").nth(1)).toContainText("Third formula");
   await expect(vat).toContainText("No column tells these rows apart");

@@ -216,20 +216,25 @@ impl ScanConfig {
             depth,
             ..ScanConfig::default()
         };
-        match depth {
-            Depth::Fast => {
-                c.search.max_size = 4;
-                c.search.decompose = false;
-                c.small_samples = 0;
-            }
-            Depth::Normal | Depth::Deep => {}
+        if depth == Depth::Fast {
+            c = c.fast_look();
         }
+        c
+    }
+
+    /// These settings, limited as in [`Depth::Fast`].
+    pub(crate) fn fast_look(&self) -> ScanConfig {
+        let mut c = self.clone();
+        c.depth = Depth::Fast;
+        c.search.max_size = c.search.max_size.min(4);
+        c.search.decompose = false;
+        c.small_samples = 0;
         c
     }
 
     /// The settings of the second search of [`Depth::Deep`], for a column
     /// the first one did not explain well.
-    fn deeper(&self) -> Option<ScanConfig> {
+    pub(crate) fn deeper(&self) -> Option<ScanConfig> {
         (self.depth == Depth::Deep).then(|| {
             let mut c = self.clone();
             c.depth = Depth::Normal;
@@ -562,6 +567,21 @@ pub(crate) fn explained_well(found: Option<&DerivedColumn>) -> bool {
     found.is_some_and(|d| d.exceptions.len() as f64 <= 0.05 * d.checked as f64)
 }
 
+/// The explanation of a column by the first search of [`Depth::Deep`] or
+/// by its deeper search (`deeper`), whichever explains more rows.
+pub(crate) fn better_of(first: Explanation, mut deeper: Explanation) -> Explanation {
+    if deeper.found.as_ref().is_some_and(curve_fitting) {
+        deeper.found = None;
+    }
+    if rows_explained(deeper.found.as_ref(), &deeper.near_misses)
+        > rows_explained(first.found.as_ref(), &first.near_misses)
+    {
+        deeper
+    } else {
+        first
+    }
+}
+
 /// Whether a formula of the deeper search of [`Depth::Deep`] nests one
 /// transcendental function in another (`exp(sin(year))`): with formulas
 /// that long and two fitted constants, such shapes follow a column that
@@ -650,15 +670,7 @@ pub fn explain_column_detailed_in(
     let mut e = explain(config);
     if let Some(deeper) = config.deeper() {
         if !explained_well(e.found.as_ref()) && !config.search.stop.is_stopped() {
-            let mut other = explain(&deeper);
-            if other.found.as_ref().is_some_and(curve_fitting) {
-                other.found = None;
-            }
-            if rows_explained(other.found.as_ref(), &other.near_misses)
-                > rows_explained(e.found.as_ref(), &e.near_misses)
-            {
-                e = other;
-            }
+            e = better_of(e, explain(&deeper));
         }
     }
     on_event(ScanEvent::Done {

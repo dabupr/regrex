@@ -567,6 +567,11 @@ async function scanAll() {
   // passes: a quick look at every column on a sample, whose formulas are
   // shown at once as provisional, then each of them checked on all rows.
   const sample = (options as ExplainOptions).sample ?? 0;
+  // Without a sample, a normal or deep search starts with a fast look at
+  // every column: its formulas hold on all rows and are shown at once,
+  // then replaced by what the full search finds.
+  const depth = (options as ExplainOptions).depth;
+  const fastFirst = !sample && !("library_only" in options) && (depth === "normal" || depth === "deep");
   const found = new Map<string, Derived>();
   const provisional = new Map<string, Derived>();
   const near = new Map<string, NearMiss[]>();
@@ -591,7 +596,8 @@ async function scanAll() {
           const formula = (d: Derived) => (d.regime ? ["depends on ", columnName(d.regime.column, "span")] : [el("code", {}, ...painted(d.formula))]);
           if (running.has(c)) {
             const e = doing.get(c);
-            const li = state("running", "", ...(e ? describeEvent(e) : [provisional.has(c) ? "checking on all rows" : "waiting for a worker"]));
+            const waiting = provisional.has(c) ? "checking on all rows" : found.has(c) ? "looking for a better formula" : "waiting for a worker";
+            const li = state("running", "", ...(e ? describeEvent(e) : [waiting]));
             return li;
           }
           const d = found.get(c);
@@ -612,19 +618,21 @@ async function scanAll() {
   // free, without waiting for the other looks. A check runs on the worker
   // that found the formula when that one is free (it skips searching the
   // sample again), else on any other.
-  const looks: string[] = sample ? [...columns] : [];
-  const checks: string[] = sample ? [] : [...columns];
+  const looks: string[] = sample || fastFirst ? [...columns] : [];
+  const checks: string[] = sample || fastFirst ? [] : [...columns];
   let looked = 0;
   let checked = 0;
   const progress = () => {
     const names = [...running].slice(0, 3).join(", ") + (running.size > 3 ? "…" : "");
     const rows = state!.info.rows.toLocaleString();
-    const total = sample ? columns.length + provisional.size : columns.length;
+    const total = sample ? columns.length + provisional.size : fastFirst ? 2 * columns.length : columns.length;
     const left = timeLeft(performance.now() - started, looked + checked, total);
     const what = sample
       ? `Quick look on ${sample.toLocaleString()} of ${rows} rows: ${looked} of ${columns.length} columns` +
         (provisional.size ? ` · checked on all rows: ${checked} of ${provisional.size} formulas` : "")
-      : `Checked ${checked} of ${columns.length} columns`;
+      : fastFirst
+        ? `Fast look: ${looked} of ${columns.length} columns` + (looked ? ` · ${depth} search: ${checked} of ${columns.length}` : "")
+        : `Checked ${checked} of ${columns.length} columns`;
     ui.progressText.textContent = `${what}${left ? ` · ${left}` : ""}${names ? ` · now ${names}` : ""}…`;
     ui.meter.style.width = `${(100 * (looked + checked)) / Math.max(1, total)}%`;
   };
@@ -651,13 +659,20 @@ async function scanAll() {
     };
     const pinned = slots.get(column);
     const where = { slot: !look && engine.idle(pinned) ? pinned : undefined };
-    const opts = look ? { ...options, sample_only: true } : options;
+    const opts = !look ? options : fastFirst ? { ...options, depth: "fast" as const } : { ...options, sample_only: true };
     const { found: d, near_misses } = await engine.explain(column, opts, onEvent, where);
     slots.set(column, where.slot);
     running.delete(column);
     doing.delete(column);
     if (stopped) return;
-    if (look) {
+    if (look && fastFirst) {
+      looked++;
+      if (d) {
+        found.set(column, d);
+        live.add(d, inOrder());
+      }
+      checks.push(column);
+    } else if (look) {
       looked++;
       keepMisses(column, near_misses);
       if (d) {
@@ -672,8 +687,10 @@ async function scanAll() {
       done.add(column);
       if (!sample) keepMisses(column, near_misses);
       if (d) {
+        // The fast look's formula stays when the full search finds none.
+        const before = found.get(column);
         found.set(column, d);
-        live.add(d, inOrder());
+        if (!before || before.formula !== d.formula || before.matched_rows !== d.matched_rows) live.add(d, inOrder());
       } else if (sample) {
         dropped.add(column);
         live.remove(column);

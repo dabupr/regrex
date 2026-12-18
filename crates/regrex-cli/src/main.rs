@@ -71,6 +71,13 @@ enum Command {
         /// whichever is larger).
         #[arg(long, requires = "quick")]
         sample: Option<usize>,
+        /// Search in stages up to --depth: every column fast first, then
+        /// normal, then (with --depth deep) deeper where still needed. Each
+        /// formula is printed on stderr as soon as a stage finds or improves
+        /// it, and with --time-limit the report has the best formula found
+        /// for every column, not only for the columns searched to the end.
+        #[arg(long, conflicts_with_all = ["columns", "quick"])]
+        progressive: bool,
         /// Print a compact JSON report for AI agents: every column with what
         /// it holds, each formula with its errors, the near misses and the
         /// inputs tried for the columns left unexplained.
@@ -328,6 +335,32 @@ pub(crate) fn scan_columns(
         out.near_misses.extend(e.near_misses);
     }
     Ok(out)
+}
+
+/// One line on stderr per formula found or improved, and per stage, for
+/// `--progressive`.
+fn print_stage(table: &Table, update: &regrex_core::StageUpdate) {
+    match update {
+        regrex_core::StageUpdate::Column {
+            depth,
+            found: Some(d),
+            improved: true,
+            ..
+        } => eprintln!(
+            "{depth}: {} = {}   {}/{} rows",
+            table.names[d.target], d.formula_text, d.matched, d.checked
+        ),
+        regrex_core::StageUpdate::Finished { depth, result } => eprintln!(
+            "{depth} search done: {} formulas{}",
+            result.derived.len(),
+            if result.stopped.is_empty() {
+                String::new()
+            } else {
+                format!(", {} columns not searched to the end", result.stopped.len())
+            }
+        ),
+        _ => {}
+    }
 }
 
 /// One line on stderr per [`ScanEvent`], for `--verbose`.
@@ -632,6 +665,7 @@ fn run(cli: Cli) -> Result<(), String> {
             export,
             quick,
             sample,
+            progressive,
             agent,
             verbose,
             time_limit,
@@ -690,14 +724,24 @@ fn run(cli: Cli) -> Result<(), String> {
                 } else {
                     columns.len()
                 };
-                let progress = Progress::new(!verbose && !agent && !file.json, total);
+                let progress =
+                    Progress::new(!verbose && !agent && !file.json && !progressive, total);
                 let on_event = |e: ScanEvent| {
                     if verbose {
                         print_event(table, &e);
                     }
                     progress.event(table, &e);
                 };
-                let found = scan_columns(loaded, &columns, &config, &on_event);
+                let found = if progressive {
+                    Ok(regrex_core::scan_in_stages(
+                        table,
+                        &config,
+                        &on_event,
+                        &|u| print_stage(table, &u),
+                    ))
+                } else {
+                    scan_columns(loaded, &columns, &config, &on_event)
+                };
                 progress.finish();
                 let found = found?;
                 stopped = found.stopped.clone();

@@ -57,6 +57,7 @@ pub mod rules;
 pub mod scan;
 pub mod search;
 pub mod simplify;
+pub mod stages;
 pub mod steps;
 pub mod stop;
 pub mod sums;
@@ -77,4 +78,5 @@ pub use scan::{
     ScanResult, Table,
 };
 pub use search::{robust_power_law, search, spans_orders_of_magnitude, Candidate, SearchConfig};
+pub use stages::{scan_in_stages, stages_to, StageUpdate};
 pub use stop::Stop;

@@ -424,6 +424,7 @@ fn tools() -> Value {
                     "format": { "type": "string", "enum": ["report", "agent"], "description": "report (default): the scan report, as regrex scan --json. agent: a compact report for judging the results: every column (text or number, distinct values, range, whether searched and why not), the table structure, text relations and the rules that set flags and categories, each formula with its largest and median error, near misses with their reason, and the inputs tried for unexplained columns." },
                     "export": { "type": "string", "enum": ["sql", "python", "excel"], "description": "Also write the formulas found as code, in export: language, code (an SQL SELECT adding one <column>_regrex column per formula, a pandas function, or Excel formulas for row 2 with the file's column letters) and columns (each column's code, or a note on why it cannot be exported). Use it to apply a formula elsewhere instead of rewriting it by hand." },
                     "time_limit_s": { "type": "number", "exclusiveMinimum": 0, "description": "Optional time limit in seconds: columns not started by then are not searched, and the result says so in partial (reason time_limit, not_searched). The columns being searched when it passes finish first." },
+                    "progressive": { "type": "boolean", "description": "Search in stages up to depth: every column fast first (seconds), then normal, then deep where still needed, each stage keeping the earlier formula unless it does better. With time_limit_s, the result then has the best formula found for every column, and partial.depth_reached says which stage ended for all columns. Default: true when time_limit_s is given (and neither columns nor quick), else false." },
                     "quick": { "type": "boolean", "description": "Search every column on a sample of rows first and confirm on all rows only the formulas found there. Several times faster on large files (a third of the time on 250,000 rows) with the same formulas in practice; columns without a formula on the sample are not searched again (listed in quick.not_searched), and near misses are not looked for. Cannot be combined with columns." },
                     "sample": { "type": "integer", "minimum": 1, "description": "Rows in the sample of a quick scan (default: 5% of the rows, at least 2000)." },
                 })),
@@ -563,6 +564,13 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 return Err("quick cannot be combined with columns".to_string().into());
             }
             let time_limit = number(args, "time_limit_s")?;
+            let progressive = optional_bool(args, "progressive")?
+                .unwrap_or(time_limit.is_some() && columns.is_empty() && !quick);
+            if progressive && (quick || !columns.is_empty()) {
+                return Err("progressive cannot be combined with quick or columns"
+                    .to_string()
+                    .into());
+            }
             let export = optional_string(args, "export")?
                 .map(|t| regrex_io::export::Target::parse(&t))
                 .transpose()?;
@@ -651,7 +659,28 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                     call.step(Some(total), &message);
                 }
             };
-            let found = scan_columns(loaded, &columns, &config, &on_event)?;
+            let reached = std::sync::Mutex::new(None);
+            let found = if progressive {
+                regrex_core::scan_in_stages(table, &config, &|_| {}, &|u| match u {
+                    regrex_core::StageUpdate::Column {
+                        depth,
+                        found: Some(d),
+                        improved: true,
+                        ..
+                    } => call.step(
+                        None,
+                        &format!("{depth}: {} = {}", table.names[d.target], d.formula_text),
+                    ),
+                    regrex_core::StageUpdate::Finished { depth, result }
+                        if result.stopped.is_empty() =>
+                    {
+                        *reached.lock().unwrap() = Some(depth);
+                    }
+                    _ => {}
+                })
+            } else {
+                scan_columns(loaded, &columns, &config, &on_event)?
+            };
             let value = if agent {
                 to_value(
                     &regrex_io::agent::AgentReport::new(
@@ -674,7 +703,12 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
                 to_value(&report)
             }?;
-            Ok(partial(&found.stopped, with_export(&found.derived, value)))
+            let mut value = partial(&found.stopped, with_export(&found.derived, value));
+            if progressive && value.get("partial").is_some() {
+                value["partial"]["depth_reached"] =
+                    json!(reached.into_inner().unwrap().map(|d| d.as_str()));
+            }
+            Ok(value)
         }
         "describe_table" => {
             let (path, opened) = load(args, access)?;
@@ -1530,6 +1564,42 @@ mod tests {
         let partial = &scan["result"]["structuredContent"]["partial"];
         assert_eq!(partial["reason"], "cancelled", "{scan}");
         assert!(!partial["not_searched"].as_array().unwrap().is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_progressive_scan_ends_with_the_formulas_of_a_plain_one() {
+        let path =
+            std::env::temp_dir().join(format!("regrex-mcp-stages-{}.csv", std::process::id()));
+        let mut csv = String::from("net,vat,total\n");
+        for r in 1..=40 {
+            let net = f64::from(r) * 3.7 + f64::from(r % 7);
+            let vat = (0.21 * net * 100.0).round() / 100.0;
+            csv.push_str(&format!("{net:.2},{vat:.2},{:.2}\n", net + vat));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let path = path.to_str().unwrap();
+        let plain = call("scan_dataset", json!({ "path": path }));
+        let staged = call(
+            "scan_dataset",
+            json!({ "path": path, "progressive": true, "depth": "normal" }),
+        );
+        let formulas = |r: &Value| {
+            r["structuredContent"]["derived"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["formula"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(formulas(&staged), formulas(&plain), "{staged}");
+        assert!(!formulas(&plain).is_empty(), "{plain}");
+        assert!(staged["structuredContent"].get("partial").is_none());
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path, "progressive": true, "quick": true }),
+        );
+        assert_eq!(r["isError"], true);
         std::fs::remove_file(path).unwrap();
     }
 
