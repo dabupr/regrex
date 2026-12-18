@@ -417,12 +417,14 @@ fn tools() -> Value {
                 "properties": with_file(json!({
                     "columns": { "type": "array", "items": { "type": "string" }, "description": "Only check these columns (default: all)." },
                     "min_match": { "type": "number", "minimum": 0, "maximum": 1, "description": "Report a column when its formula matches at least this fraction of rows (default 0.9)." },
-                    "max_size": { "type": "integer", "minimum": 1, "maximum": 9, "description": "Maximum formula size (default 5); larger is slower." },
+                    "depth": { "type": "string", "enum": ["fast", "normal", "deep"], "description": "How far to look. fast: seconds rather than minutes (formulas of up to 4 nodes, one per column, none of the long searches); use it for a first look or when time matters. normal (default). deep: larger formulas, more inputs and formulas per column, several times slower; use it on a column that normal left unexplained. max_size and max_formulas change it further." },
+                    "max_size": { "type": "integer", "minimum": 1, "maximum": 9, "description": "Maximum formula size (fast 4, normal 5, deep 6); larger is slower." },
                     "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data (physics, astronomy, sensors): a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding. Without it, only formulas exact up to rounding are found." },
-                    "max_formulas": { "type": "integer", "minimum": 1, "maximum": 5, "description": "At most this many formulas per column, the main one included (default 2): rows that break it may follow a second formula (another tax rate), a third, and so on. Raise it when a column mixes more kinds of rows." },
+                    "max_formulas": { "type": "integer", "minimum": 1, "maximum": 5, "description": "At most this many formulas per column, the main one included (fast 1, normal 2, deep 3): rows that break it may follow a second formula (another tax rate), a third, and so on. Raise it when a column mixes more kinds of rows." },
                     "format": { "type": "string", "enum": ["report", "agent"], "description": "report (default): the scan report, as regrex scan --json. agent: a compact report for judging the results: every column (text or number, distinct values, range, whether searched and why not), the table structure, text relations and the rules that set flags and categories, each formula with its largest and median error, near misses with their reason, and the inputs tried for unexplained columns." },
                     "export": { "type": "string", "enum": ["sql", "python", "excel"], "description": "Also write the formulas found as code, in export: language, code (an SQL SELECT adding one <column>_regrex column per formula, a pandas function, or Excel formulas for row 2 with the file's column letters) and columns (each column's code, or a note on why it cannot be exported). Use it to apply a formula elsewhere instead of rewriting it by hand." },
                     "time_limit_s": { "type": "number", "exclusiveMinimum": 0, "description": "Optional time limit in seconds: columns not started by then are not searched, and the result says so in partial (reason time_limit, not_searched). The columns being searched when it passes finish first." },
+                    "progressive": { "type": "boolean", "description": "Search in stages up to depth: every column fast first (seconds), then normal, then deep where still needed, each stage keeping the earlier formula unless it does better. With time_limit_s, the result then has the best formula found for every column, and partial.depth_reached says which stage ended for all columns. Default: true when time_limit_s is given (and neither columns nor quick), else false." },
                     "quick": { "type": "boolean", "description": "Search every column on a sample of rows first and confirm on all rows only the formulas found there. Several times faster on large files (a third of the time on 250,000 rows) with the same formulas in practice; columns without a formula on the sample are not searched again (listed in quick.not_searched), and near misses are not looked for. Cannot be combined with columns." },
                     "sample": { "type": "integer", "minimum": 1, "description": "Rows in the sample of a quick scan (default: 5% of the rows, at least 2000)." },
                 })),
@@ -539,10 +541,15 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             // fails as a bad call and not as a missing file.
             let columns = strings(args, "columns")?;
             let min_match = number(args, "min_match")?.unwrap_or(0.9);
-            let max_size = size(args, "max_size", 5, 9)?;
+            let depth = match optional_string(args, "depth")? {
+                None => regrex_core::Depth::Normal,
+                Some(d) => crate::parse_depth(&d)?,
+            };
+            let max_size = optional_size(args, "max_size", 9)?;
             let tolerance = number(args, "tolerance")?;
-            let max_formulas = size(args, "max_formulas", 2, crate::MAX_FORMULAS)?;
-            let mut config = crate::scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let max_formulas = optional_size(args, "max_formulas", crate::MAX_FORMULAS)?;
+            let mut config =
+                crate::scan_config(depth, min_match, max_size, tolerance, max_formulas)?;
             let agent = match optional_string(args, "format")?.as_deref() {
                 None | Some("report") => false,
                 Some("agent") => true,
@@ -557,6 +564,13 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 return Err("quick cannot be combined with columns".to_string().into());
             }
             let time_limit = number(args, "time_limit_s")?;
+            let progressive = optional_bool(args, "progressive")?
+                .unwrap_or(time_limit.is_some() && columns.is_empty() && !quick);
+            if progressive && (quick || !columns.is_empty()) {
+                return Err("progressive cannot be combined with quick or columns"
+                    .to_string()
+                    .into());
+            }
             let export = optional_string(args, "export")?
                 .map(|t| regrex_io::export::Target::parse(&t))
                 .transpose()?;
@@ -645,7 +659,28 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                     call.step(Some(total), &message);
                 }
             };
-            let found = scan_columns(loaded, &columns, &config, &on_event)?;
+            let reached = std::sync::Mutex::new(None);
+            let found = if progressive {
+                regrex_core::scan_in_stages(table, &config, &|_| {}, &|u| match u {
+                    regrex_core::StageUpdate::Column {
+                        depth,
+                        found: Some(d),
+                        improved: true,
+                        ..
+                    } => call.step(
+                        None,
+                        &format!("{depth}: {} = {}", table.names[d.target], d.formula_text),
+                    ),
+                    regrex_core::StageUpdate::Finished { depth, result }
+                        if result.stopped.is_empty() =>
+                    {
+                        *reached.lock().unwrap() = Some(depth);
+                    }
+                    _ => {}
+                })
+            } else {
+                scan_columns(loaded, &columns, &config, &on_event)?
+            };
             let value = if agent {
                 to_value(
                     &regrex_io::agent::AgentReport::new(
@@ -668,7 +703,12 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
                 to_value(&report)
             }?;
-            Ok(partial(&found.stopped, with_export(&found.derived, value)))
+            let mut value = partial(&found.stopped, with_export(&found.derived, value));
+            if progressive && value.get("partial").is_some() {
+                value["partial"]["depth_reached"] =
+                    json!(reached.into_inner().unwrap().map(|d| d.as_str()));
+            }
+            Ok(value)
         }
         "describe_table" => {
             let (path, opened) = load(args, access)?;
@@ -777,11 +817,9 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
             .to_string()
             .into());
     }
-    let mut config = SearchConfig {
-        max_size: size(args, "max_size", 7, 9)?,
-        max_results: size(args, "results", 10, 50)?,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = size(args, "max_size", 7, 9)?;
+    config.max_results = size(args, "results", 10, 50)?;
     if let Some(target_unit) = optional_string(args, "target_unit")? {
         let units = unit_map(args)?;
         let dims = names
@@ -925,6 +963,13 @@ fn size(args: &Value, key: &str, default: usize, max: usize) -> Result<usize, To
             .ok_or_else(|| {
                 ToolError::Failed(format!("{key:?} must be an integer from 1 to {max}"))
             }),
+    }
+}
+
+fn optional_size(args: &Value, key: &str, max: usize) -> Result<Option<usize>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        _ => size(args, key, 1, max).map(Some),
     }
 }
 
@@ -1143,7 +1188,21 @@ mod tests {
         assert_eq!(found["more"][0]["rows"], 30, "{found}");
         assert_eq!(found["wrong_count"], 0, "{found}");
 
+        // The deep search looks for a third formula where two leave rows.
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path, "columns": ["vat"], "depth": "deep" }),
+        );
+        let vat = &r["structuredContent"]["derived"][0];
+        assert_eq!(
+            vat["more_formulas"].as_array().map(Vec::len),
+            Some(1),
+            "{r}"
+        );
+
         let r = call("scan_dataset", json!({ "path": path, "max_formulas": 6 }));
+        assert_eq!(r["isError"], true);
+        let r = call("scan_dataset", json!({ "path": path, "depth": "deepest" }));
         assert_eq!(r["isError"], true);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1505,6 +1564,42 @@ mod tests {
         let partial = &scan["result"]["structuredContent"]["partial"];
         assert_eq!(partial["reason"], "cancelled", "{scan}");
         assert!(!partial["not_searched"].as_array().unwrap().is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_progressive_scan_ends_with_the_formulas_of_a_plain_one() {
+        let path =
+            std::env::temp_dir().join(format!("regrex-mcp-stages-{}.csv", std::process::id()));
+        let mut csv = String::from("net,vat,total\n");
+        for r in 1..=40 {
+            let net = f64::from(r) * 3.7 + f64::from(r % 7);
+            let vat = (0.21 * net * 100.0).round() / 100.0;
+            csv.push_str(&format!("{net:.2},{vat:.2},{:.2}\n", net + vat));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let path = path.to_str().unwrap();
+        let plain = call("scan_dataset", json!({ "path": path }));
+        let staged = call(
+            "scan_dataset",
+            json!({ "path": path, "progressive": true, "depth": "normal" }),
+        );
+        let formulas = |r: &Value| {
+            r["structuredContent"]["derived"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["formula"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(formulas(&staged), formulas(&plain), "{staged}");
+        assert!(!formulas(&plain).is_empty(), "{plain}");
+        assert!(staged["structuredContent"].get("partial").is_none());
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path, "progressive": true, "quick": true }),
+        );
+        assert_eq!(r["isError"], true);
         std::fs::remove_file(path).unwrap();
     }
 

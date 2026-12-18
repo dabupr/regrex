@@ -112,6 +112,21 @@ Use short, imperative subjects (`Add constant fitting`, `Fix division by zero in
 
 Regrex follows [Semantic Versioning](https://semver.org/). Until 1.0, minor versions may contain breaking changes; they are always listed in the changelog. How releases are made is described in [docs/RELEASING.md](docs/RELEASING.md).
 
+### What is stable
+
+From 1.0.0 on, these are the public interface, and a change that breaks one of them needs a new major version:
+
+- **The command line**: command names, option names and their meaning, exit codes, and the JSON printed with `--json` and `--agent`. The text output for people may change in any version.
+- **The JSON reports** described in [docs/json-output.md](docs/json-output.md). Each kind has its own version (`schema_version`, `agent_schema_version`, `describe_schema_version`). Within a version, fields may be added but none is removed, renamed or given another meaning; a program reading the reports should ignore fields it does not know. A breaking change raises the version and is listed in the changelog.
+- **The MCP tools**: their names (`scan_dataset`, `describe_table`, `fit_formula`, `fit_values`, `check_formula`, `check_report`, `check_units`), their arguments and what they return. New tools and new optional arguments may be added.
+- **The Python package** (`pyregrex`): the names in `regrex.__all__`, their arguments and defaults, and the shape of what they return. New optional keyword arguments may be added.
+- **The Rust crates** `regrex-core`, `regrex-io` and `regrex-formulas`: their public items. Settings and results that will grow (`ScanConfig`, `SearchConfig`, `DerivedColumn`, `Candidate`, `QuickScan`) and enums that will get more cases (`ScanEvent`, `Role`, `Error`, `UnaryOp`, `BinaryOp`) are `#[non_exhaustive]`: build a setting from its `Default` and change the fields you need, and give a `match` on such an enum a `_` arm, so that new fields and cases are not breaking changes. The engine's internal modules (sparse sums, the smooth model, constant fitting, decomposition and the like) are private; the modules still public that the other crates of this workspace use for their own needs (`regrex_core::enumerate`, `regrex_core::program`, `regrex_core::rounding`, `regrex_core::regime` and similar) may change in minor versions until they are listed as stable in their documentation.
+- **What a scan finds** is not part of the interface: a later version may find more formulas, or better ones, on the same file. Formulas found by an earlier version can be checked again with `regrex check`.
+
+### Deprecation
+
+A name that is replaced stays for at least one minor version, marked as deprecated (`#[deprecated]` in Rust, a `DeprecationWarning` in Python, a note in `--help` and in the changelog), before it is removed in the next major version. From 1.0.0 on, CI runs [`cargo semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks) against the last release.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

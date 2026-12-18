@@ -110,7 +110,9 @@ Options of `regrex scan`:
 | `--min-match 0.8` | Report a formula that holds on at least this share of rows (default 0.9). |
 | `--tolerance 0.05` | For measured data: a row matches when the formula is within 5% of its value, not only within rounding. |
 | `--max-formulas 3` | Let a column follow up to this many formulas for different kinds of rows, such as three VAT rates (1 to 5, default 2). |
-| `--max-size 7` | Look for longer formulas (default 5); slower. |
+| `--depth fast` | How far to look: `fast` answers in seconds (short formulas, none of the long searches), `normal` is the default, `deep` searches again with longer formulas the columns normal leaves unexplained. |
+| `--progressive` | Print each formula on stderr as soon as a fast search finds it, then improve it at each depth up to `--depth`; with `--time-limit`, the report keeps the best formula found for every column. |
+| `--max-size 7` | Look for longer formulas (fast 4, normal 5); slower. |
 | `--sheet NAME` | The sheet of a spreadsheet or the table of a database. |
 | `--json` | A stable, versioned JSON report ([format](docs/json-output.md)). |
 | `--agent` | A compact JSON report for AI agents to judge the results ([format](docs/json-output.md#agent-report)). |
@@ -141,7 +143,7 @@ regrex.check(df, "vat", "rate * net")                 # a formula you suspect; f
 model = regrex.Regressor().fit(X, y)                  # scikit-learn style: predict, score, formula_
 ```
 
-`scan` and `scan_file` take the same options as the command line (`min_match`, `tolerance`, `max_formulas`, `max_size`, `max_inputs`, `max_params`, `operators`), and `library_only=True` with an optional `domain` to try only the formulas of the built-in library. Wheels for Linux, macOS and Windows, Python 3.9 and later. See the [Python README](crates/regrex-py/README.md).
+`scan` and `scan_file` take the same options as the command line (`depth`, `min_match`, `tolerance`, `max_formulas`, `max_size`, `max_inputs`, `max_params`, `operators`), and `library_only=True` with an optional `domain` to try only the formulas of the built-in library. Wheels for Linux, macOS and Windows, Python 3.9 and later. See the [Python README](crates/regrex-py/README.md).
 
 ## AI assistants (MCP)
 

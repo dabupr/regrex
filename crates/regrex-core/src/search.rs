@@ -9,6 +9,7 @@ use crate::units::{dimension_of, Dim, Dimension};
 
 /// Search settings. [`SearchConfig::default`] is a good starting point.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SearchConfig {
     /// Maximum formula size (number of nodes).
     pub max_size: usize,
@@ -50,12 +51,12 @@ pub struct SearchConfig {
     pub relative: bool,
     /// When no exact formula is found, try to split the problem into
     /// smaller searches: symmetries between pairs of inputs and additive or
-    /// multiplicative separability (see [`crate::decompose`]). Needs at
+    /// multiplicative separability. Needs at
     /// least 100 rows and two inputs.
     pub decompose: bool,
     /// Variance of the noise on the target, when known; `Some(0.0)` for
     /// exact data. With `None` (the default) it is measured on the data
-    /// (see [`crate::surrogate::Surrogate::noise_variance`]) when
+    /// with a smooth model when
     /// [`SearchConfig::decompose`] is on, there are at least 100 rows and
     /// no formula without inner constants is exact. Formulas within the
     /// noise then rank by simplicity alone, and the search stops looking
@@ -92,6 +93,7 @@ impl Default for SearchConfig {
 
 /// A formula found by the search, with its quality measures.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Candidate {
     /// The formula, with fitted constants substituted.
     pub expr: Expr,
@@ -331,8 +333,8 @@ fn errors_grow_with_values(e: &Expr, inputs: &[Vec<f64>], target: &[f64]) -> boo
 }
 
 /// Only the split into smaller searches of [`search`] (see
-/// [`crate::decompose`]), without the plain search over every formula: for
-/// callers that already ran one. Returns the Pareto front, best first; empty
+/// [`SearchConfig::decompose`]), without the plain search over every
+/// formula: for callers that already ran one. Returns the Pareto front, best first; empty
 /// when the problem does not split.
 pub fn decompose_search(
     inputs: &[Vec<f64>],

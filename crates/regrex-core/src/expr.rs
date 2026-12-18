@@ -4,6 +4,7 @@ use std::fmt;
 
 /// Operators that take one argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum UnaryOp {
     /// `-x`
     Neg,
@@ -68,6 +69,7 @@ impl UnaryOp {
 
 /// Operators that take two arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum BinaryOp {
     /// `a + b`
     Add,

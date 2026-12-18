@@ -222,10 +222,11 @@ def _columns(data: Any) -> "dict[str, list[float]]":
 
 def _options(
     *,
+    depth: str = "normal",
     min_match: float = 0.9,
-    max_size: int = 5,
+    max_size: Optional[int] = None,
     tolerance: Optional[float] = None,
-    max_formulas: int = 2,
+    max_formulas: Optional[int] = None,
     max_inputs: Optional[int] = None,
     max_params: Optional[int] = None,
     operators: Optional[Sequence[str]] = None,
@@ -235,6 +236,7 @@ def _options(
 ) -> Dict[str, Any]:
     return {
         "export": export,
+        "depth": depth,
         "min_match": min_match,
         "max_size": max_size,
         "tolerance": tolerance,
@@ -313,11 +315,12 @@ def scan(
     *,
     ignore: Sequence[str] = (),
     units: Optional[Mapping[str, str]] = None,
+    depth: str = "normal",
     min_match: float = 0.9,
-    max_size: int = 5,
+    max_size: Optional[int] = None,
     decimals: Optional[Mapping[str, int]] = None,
     tolerance: Optional[float] = None,
-    max_formulas: int = 2,
+    max_formulas: Optional[int] = None,
     max_inputs: Optional[int] = None,
     max_params: Optional[int] = None,
     operators: Optional[Sequence[str]] = None,
@@ -343,9 +346,16 @@ def scan(
     Kepler's third law in a catalogue of exoplanets.
 
     A column may follow several formulas, one for each kind of row (two
-    VAT rates): ``max_formulas`` (1 to 5, default 2) is how many are looked
+    VAT rates): ``max_formulas`` (1 to 5) is how many are looked
     for, the main one included. The others are in ``other`` and
     ``more_formulas``.
+
+    ``depth`` is how far to look: ``"fast"`` (seconds rather than minutes:
+    formulas of up to 4 nodes, one per column, none of the long searches),
+    ``"normal"`` (formulas of up to 5 nodes, two per column) or ``"deep"``
+    (up to 6 nodes, two fitted constants, six inputs and three formulas per
+    column; several times slower). ``max_size`` (1 to 9) and
+    ``max_formulas`` change it further.
     """
     cols = _columns(data)
     names = [n for n in cols if n not in set(ignore)]
@@ -358,6 +368,7 @@ def scan(
         "<data>",
         decimal_list,
         _options(
+            depth=depth,
             min_match=min_match,
             max_size=max_size,
             tolerance=tolerance,
@@ -381,13 +392,14 @@ def scan_file(
     *,
     sheet: Optional[str] = None,
     ignore: Sequence[str] = (),
+    depth: str = "normal",
     min_match: float = 0.9,
-    max_size: int = 5,
+    max_size: Optional[int] = None,
     with_: Optional[str] = None,
     quick: bool = False,
     sample: Optional[int] = None,
     tolerance: Optional[float] = None,
-    max_formulas: int = 2,
+    max_formulas: Optional[int] = None,
     max_inputs: Optional[int] = None,
     max_params: Optional[int] = None,
     operators: Optional[Sequence[str]] = None,
@@ -415,7 +427,7 @@ def scan_file(
     the formulas found there: several times faster on large files. The
     report's ``quick`` lists what was searched on the sample only.
 
-    ``tolerance``, ``max_formulas``, ``max_inputs``, ``max_params``,
+    ``depth``, ``tolerance``, ``max_formulas``, ``max_inputs``, ``max_params``,
     ``operators``, ``library_only``, ``domain`` and ``export`` are as in
     :func:`scan`.
     """
@@ -427,6 +439,7 @@ def scan_file(
         quick,
         sample,
         _options(
+            depth=depth,
             min_match=min_match,
             max_size=max_size,
             tolerance=tolerance,

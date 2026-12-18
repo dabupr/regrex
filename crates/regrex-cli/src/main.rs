@@ -2,8 +2,8 @@
 
 use clap::{Args, Parser, Subcommand};
 use regrex_core::{
-    explain_column_detailed, find_copies, scan_detailed, search, ScanConfig, ScanEvent, ScanResult,
-    SearchConfig, Stop, Table,
+    explain_column_detailed, find_copies, scan_detailed, search, Depth, ScanConfig, ScanEvent,
+    ScanResult, SearchConfig, Stop, Table,
 };
 use regrex_io::report as output;
 use std::path::PathBuf;
@@ -31,19 +31,26 @@ enum Command {
         /// of rows (0 to 1).
         #[arg(long, default_value_t = 0.9)]
         min_match: f64,
-        /// Maximum formula size (1 to 9); larger finds more but is slower.
-        #[arg(long, default_value_t = 5)]
-        max_size: usize,
+        /// How far to look: `fast` (seconds: small formulas, one per column,
+        /// none of the long searches), `normal` or `deep` (larger formulas,
+        /// more inputs and formulas per column; several times slower).
+        /// --max-size and --max-formulas change it further.
+        #[arg(long, default_value = "normal", value_parser = parse_depth)]
+        depth: Depth,
+        /// Maximum formula size (1 to 9; fast 4, normal 5, deep 6); larger
+        /// finds more but is slower.
+        #[arg(long)]
+        max_size: Option<usize>,
         /// For measured data: a row matches when the formula is within this
         /// share of its value (0.01 = 1%), not only within the column's
         /// rounding. Up to 0.5.
         #[arg(long)]
         tolerance: Option<f64>,
-        /// At most this many formulas per column (1 to 5), the main one
-        /// included: rows that break it may follow a second formula (another
-        /// tax rate), a third, and so on.
-        #[arg(long, default_value_t = 2)]
-        max_formulas: usize,
+        /// At most this many formulas per column (1 to 5; fast 1, normal 2,
+        /// deep 3), the main one included: rows that break it may follow a
+        /// second formula (another tax rate), a third, and so on.
+        #[arg(long)]
+        max_formulas: Option<usize>,
         /// Print the column dependencies as a Mermaid diagram (renders on GitHub).
         #[arg(long, conflicts_with = "json")]
         mermaid: bool,
@@ -64,6 +71,13 @@ enum Command {
         /// whichever is larger).
         #[arg(long, requires = "quick")]
         sample: Option<usize>,
+        /// Search in stages up to --depth: every column fast first, then
+        /// normal, then (with --depth deep) deeper where still needed. Each
+        /// formula is printed on stderr as soon as a stage finds or improves
+        /// it, and with --time-limit the report has the best formula found
+        /// for every column, not only for the columns searched to the end.
+        #[arg(long, conflicts_with_all = ["columns", "quick"])]
+        progressive: bool,
         /// Print a compact JSON report for AI agents: every column with what
         /// it holds, each formula with its errors, the near misses and the
         /// inputs tried for the columns left unexplained.
@@ -258,12 +272,21 @@ pub(crate) fn check_fit_options(max_size: usize, results: usize) -> Result<(), S
 }
 
 /// Scan settings from the options of `regrex scan` and the MCP tool.
+pub(crate) fn parse_depth(s: &str) -> Result<Depth, String> {
+    s.parse()
+}
+
+/// The settings of a scan: those of `depth`, changed by the options given.
 pub(crate) fn scan_config(
+    depth: Depth,
     min_match: f64,
-    max_size: usize,
+    max_size: Option<usize>,
     tolerance: Option<f64>,
-    max_formulas: usize,
+    max_formulas: Option<usize>,
 ) -> Result<ScanConfig, String> {
+    let mut config = ScanConfig::with_depth(depth);
+    let max_size = max_size.unwrap_or(config.search.max_size);
+    let max_formulas = max_formulas.unwrap_or(config.max_formulas);
     if !(1..=MAX_FORMULAS).contains(&max_formulas) {
         return Err(format!(
             "max formulas must be from 1 to {MAX_FORMULAS}, got {max_formulas}"
@@ -273,11 +296,8 @@ pub(crate) fn scan_config(
         return Err(format!("min match must be from 0 to 1, got {min_match}"));
     }
     check_max_size(max_size)?;
-    let mut config = ScanConfig {
-        min_match,
-        max_formulas,
-        ..ScanConfig::default()
-    };
+    config.min_match = min_match;
+    config.max_formulas = max_formulas;
     config.search.max_size = max_size;
     if let Some(t) = tolerance {
         if !(t > 0.0 && t <= 0.5) {
@@ -315,6 +335,32 @@ pub(crate) fn scan_columns(
         out.near_misses.extend(e.near_misses);
     }
     Ok(out)
+}
+
+/// One line on stderr per formula found or improved, and per stage, for
+/// `--progressive`.
+fn print_stage(table: &Table, update: &regrex_core::StageUpdate) {
+    match update {
+        regrex_core::StageUpdate::Column {
+            depth,
+            found: Some(d),
+            improved: true,
+            ..
+        } => eprintln!(
+            "{depth}: {} = {}   {}/{} rows",
+            table.names[d.target], d.formula_text, d.matched, d.checked
+        ),
+        regrex_core::StageUpdate::Finished { depth, result } => eprintln!(
+            "{depth} search done: {} formulas{}",
+            result.derived.len(),
+            if result.stopped.is_empty() {
+                String::new()
+            } else {
+                format!(", {} columns not searched to the end", result.stopped.len())
+            }
+        ),
+        _ => {}
+    }
 }
 
 /// One line on stderr per [`ScanEvent`], for `--verbose`.
@@ -359,6 +405,8 @@ fn print_event(table: &Table, event: &ScanEvent) {
             };
             format!("{}: {what}{almost}", name(*target))
         }
+        // Events added later are not shown.
+        _ => return,
     };
     eprintln!("{line}");
 }
@@ -420,11 +468,9 @@ pub(crate) fn fit_column(
         .collect();
     let y: Vec<f64> = rows.iter().map(|&r| table.columns[t][r]).collect();
     // Use units only when every column involved has one.
-    let mut config = SearchConfig {
-        max_size,
-        max_results: results,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = max_size;
+    config.max_results = results;
     let dims: Option<Vec<_>> = input_cols
         .iter()
         .map(|&c| table.unit(c).map(|u| u.dim))
@@ -611,6 +657,7 @@ fn run(cli: Cli) -> Result<(), String> {
             file,
             columns,
             min_match,
+            depth,
             max_size,
             tolerance,
             max_formulas,
@@ -618,12 +665,13 @@ fn run(cli: Cli) -> Result<(), String> {
             export,
             quick,
             sample,
+            progressive,
             agent,
             verbose,
             time_limit,
         } => {
             // Bad options fail before the file is read, not after.
-            let mut config = scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let mut config = scan_config(depth, min_match, max_size, tolerance, max_formulas)?;
             config.search.stop = stop_after(time_limit);
             let opened = load(&file)?;
             let loaded = &opened.loaded;
@@ -676,14 +724,24 @@ fn run(cli: Cli) -> Result<(), String> {
                 } else {
                     columns.len()
                 };
-                let progress = Progress::new(!verbose && !agent && !file.json, total);
+                let progress =
+                    Progress::new(!verbose && !agent && !file.json && !progressive, total);
                 let on_event = |e: ScanEvent| {
                     if verbose {
                         print_event(table, &e);
                     }
                     progress.event(table, &e);
                 };
-                let found = scan_columns(loaded, &columns, &config, &on_event);
+                let found = if progressive {
+                    Ok(regrex_core::scan_in_stages(
+                        table,
+                        &config,
+                        &on_event,
+                        &|u| print_stage(table, &u),
+                    ))
+                } else {
+                    scan_columns(loaded, &columns, &config, &on_event)
+                };
                 progress.finish();
                 let found = found?;
                 stopped = found.stopped.clone();

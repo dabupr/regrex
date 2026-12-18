@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 /// What a column is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Role {
     /// One value (or none): nothing to explain, nothing it explains.
     Constant,

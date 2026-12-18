@@ -1,8 +1,9 @@
-// Search settings: a profile (fast, normal, thorough), the operations
+// Search settings: a depth (fast, normal, deep), the operations
 // formulas may use and a few advanced limits, each explained on the page.
 // Saved in the browser so they survive a reload.
 
-export type Profile = "fast" | "normal" | "thorough";
+/** How far the search looks, as `regrex scan --depth`. */
+export type Profile = "fast" | "normal" | "deep";
 
 /** Where formulas come from: an open search, or only the built-in library. */
 export type Source = "search" | "library";
@@ -140,15 +141,15 @@ export const OPERATORS: { id: string; label: string }[] = [
 const ADDED_LATER = ["div", "mod"];
 
 /**
- * What each profile changes in the search. Thorough first searches like
- * Normal and only tries longer formulas (`deepen_to`) for the columns that
- * are still unexplained, which is several times faster than searching every
- * column with long formulas.
+ * The engine's depth for each profile. Deep first searches like Normal and
+ * only tries longer formulas for the columns that are still unexplained,
+ * which is several times faster than searching every column with long
+ * formulas.
  */
-export const PROFILES: Record<Profile, { max_size: number; max_params: number; small_samples: number; deepen_to?: number }> = {
-  fast: { max_size: 4, max_params: 1, small_samples: 0 },
-  normal: { max_size: 5, max_params: 1, small_samples: 4 },
-  thorough: { max_size: 5, max_params: 1, small_samples: 4, deepen_to: 6 },
+export const PROFILES: Record<Profile, { depth: Profile }> = {
+  fast: { depth: "fast" },
+  normal: { depth: "normal" },
+  deep: { depth: "deep" },
 };
 
 export const DEFAULTS: Settings = {
@@ -166,7 +167,9 @@ export function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<Settings> | null;
     if (!saved) return structuredClone(DEFAULTS);
-    const profile = saved.profile && saved.profile in PROFILES ? saved.profile : DEFAULTS.profile;
+    // "thorough" was the name of the deep search before it came to the engine.
+    const named = (saved.profile as string | undefined) === "thorough" ? "deep" : saved.profile;
+    const profile = named && named in PROFILES ? named : DEFAULTS.profile;
     const known = new Set(OPERATORS.map((o) => o.id));
     let operators = Array.isArray(saved.operators) ? saved.operators.filter((o) => known.has(o)) : DEFAULTS.operators;
     // Settings saved with every operation of the time keep every operation.
@@ -227,13 +230,13 @@ export function changedLimits(settings: Settings): (keyof Advanced)[] {
   return ADVANCED.map((a) => a.key).filter((k) => settings.advanced[k] !== ADVANCED_DEFAULTS[k]);
 }
 
-/** A short description of the settings, such as "Thorough, 6 of 10 operations, 1 advanced change" or "Library: Finance and business". */
+/** A short description of the settings, such as "Deep, 6 of 10 operations, 1 advanced change" or "Library: Finance and business". */
 export function describe(settings: Settings, domainName?: string): string {
   const parts: string[] = [];
   if (settings.source === "library") {
     parts.push(domainName ? `Library: ${domainName}` : "Library only");
   } else {
-    parts.push({ fast: "Fast", normal: "Normal", thorough: "Thorough" }[settings.profile]);
+    parts.push({ fast: "Fast", normal: "Normal", deep: "Deep" }[settings.profile]);
     const n = settings.operators.length;
     if (n !== OPERATORS.length) parts.push(`${n} of ${OPERATORS.length} operations`);
   }
