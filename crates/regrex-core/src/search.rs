@@ -3,7 +3,10 @@
 use crate::enumerate::{enumerate, Grammar};
 use crate::error::Error;
 use crate::expr::{constant_complexity, BinaryOp, Expr, UnaryOp};
-use crate::fit::{affine_fit, fit_with, levenberg_marquardt, nice_values, FitOptions};
+use crate::fit::{
+    affine_fit, fit_with_into, levenberg_marquardt_into, nice_values, nice_values_inline,
+    FitOptions,
+};
 use crate::simplify::canonicalize;
 use crate::units::{dimension_of, Dim, Dimension};
 
@@ -927,7 +930,7 @@ impl<'a> Context<'a> {
     /// (computed by `sse`) acceptable, or `x` itself.
     fn snap(&self, x: f64, sse: impl Fn(f64) -> f64) -> f64 {
         let fitted = sse(x);
-        for v in nice_values(x) {
+        for v in nice_values_inline(x) {
             if self.snap_ok(sse(v), fitted) {
                 return v;
             }
@@ -936,12 +939,15 @@ impl<'a> Context<'a> {
     }
 
     /// Residuals of `y - (a·g + b)` with the best `a`, `b` for given values `g`.
-    fn projected_residuals(g: &[f64], y: &[f64]) -> Option<Vec<f64>> {
+    /// Written into `out`; `false` when a value is not finite.
+    fn projected_residuals(g: &[f64], y: &[f64], out: &mut Vec<f64>) -> bool {
         if g.iter().any(|v| !v.is_finite()) {
-            return None;
+            return false;
         }
         let (a, b) = affine_fit(g, y).unwrap_or((0.0, y.iter().sum::<f64>() / y.len() as f64));
-        Some(g.iter().zip(y).map(|(g, y)| a * g + b - y).collect())
+        out.clear();
+        out.extend(g.iter().zip(y).map(|(g, y)| a * g + b - y));
+        true
     }
 
     /// Fits the inner parameters of `e` (for example `k` in `exp(k·x)`),
@@ -951,7 +957,7 @@ impl<'a> Context<'a> {
         if m == 0 {
             return Some(e.clone());
         }
-        let (mut params, sub_sse) = fit_with(
+        let (mut params, sub_sse) = fit_with_into(
             residuals_for(e, &self.fit_inputs, &self.fit_target),
             m,
             &self.fit_opts,
@@ -962,7 +968,7 @@ impl<'a> Context<'a> {
             if sub_sse / self.fit_target.len() as f64 / self.scale > 0.5 {
                 return None;
             }
-            let (p, s) = levenberg_marquardt(
+            let (p, s) = levenberg_marquardt_into(
                 residuals_for(e, self.inputs, self.target),
                 params,
                 self.fit_opts.max_iterations,
@@ -971,7 +977,7 @@ impl<'a> Context<'a> {
             sse = s;
         }
         let full = residuals_for(e, self.inputs, self.target);
-        let sse_at = |p: &[f64]| full(p).map_or(f64::INFINITY, |r| r.iter().map(|x| x * x).sum());
+        let sse_at = |p: &[f64]| sum_of_squares(&full, p);
         for i in 0..params.len() {
             for v in nice_values(params[i]) {
                 let mut trial = params.clone();
@@ -999,9 +1005,8 @@ impl<'a> Context<'a> {
             return Some(canonicalize(&tidy(&e)));
         }
         let residuals = residuals_for(&shape, self.inputs, self.target);
-        let (mut params, mut sse) = levenberg_marquardt(&residuals, start, 50)?;
-        let sse_at =
-            |p: &[f64]| residuals(p).map_or(f64::INFINITY, |r| r.iter().map(|x| x * x).sum());
+        let (mut params, mut sse) = levenberg_marquardt_into(&residuals, start, 50)?;
+        let sse_at = |p: &[f64]| sum_of_squares(&residuals, p);
         for i in 0..params.len() {
             for v in nice_values(params[i]) {
                 let mut trial = params.clone();
@@ -1238,13 +1243,24 @@ fn residuals_for<'e>(
     e: &'e Expr,
     cols: &'e [Vec<f64>],
     y: &'e [f64],
-) -> impl Fn(&[f64]) -> Option<Vec<f64>> + 'e {
+) -> impl Fn(&[f64], &mut Vec<f64>) -> bool + 'e {
     let program = crate::program::Program::compile(e);
     let values = std::cell::RefCell::new(Vec::new());
-    move |p: &[f64]| {
+    move |p: &[f64], out: &mut Vec<f64>| {
         let mut values = values.borrow_mut();
         program.eval_reusing(cols, p, y.len(), &mut values);
-        Context::projected_residuals(&values, y)
+        Context::projected_residuals(&values, y, out)
+    }
+}
+
+/// The sum of squares of `residuals` at `p`, infinite when they can't be
+/// computed.
+fn sum_of_squares(residuals: &impl Fn(&[f64], &mut Vec<f64>) -> bool, p: &[f64]) -> f64 {
+    let mut r = Vec::new();
+    if residuals(p, &mut r) {
+        r.iter().map(|x| x * x).sum()
+    } else {
+        f64::INFINITY
     }
 }
 
