@@ -10,6 +10,8 @@
     python benchmarks/srbench/run.py --rescore --methods regrex pysr gplearn
                                                      # check saved formulas again
     python benchmarks/srbench/run.py --noise srbench # SRBench's 0, 0.1 %, 1 % and 10 %
+    python benchmarks/srbench/run.py --set strogatz --methods regrex pysr
+                                                     # the 14 held-out Strogatz ODEs
 
 Needs `pmlb`-free internet access to raw.githubusercontent.com and
 media.githubusercontent.com (the datasets are cached in
@@ -85,19 +87,20 @@ def fetch(url: str, path: Path) -> Path:
     return path
 
 
-def equation_names() -> list[str]:
+def equation_names(prefix: str = "feynman_") -> list[str]:
     path = fetch(f"{PMLB}/pmlb/all_summary_stats.tsv", CACHE / "all_summary_stats.tsv")
     with open(path) as f:
         rows = csv.DictReader(f, delimiter="\t")
-        return sorted(r["dataset"] for r in rows if r["dataset"].startswith("feynman_"))
+        return sorted(r["dataset"] for r in rows if r["dataset"].startswith(prefix))
 
 
 def true_formula(name: str) -> str:
-    """The `f = ...` line of the dataset's description."""
+    """The `f = ...` line of the dataset's description (`x' = ...` for the
+    Strogatz equations)."""
     path = fetch(f"{PMLB}/datasets/{name}/metadata.yaml", CACHE / name / "metadata.yaml")
     text = path.read_text()
     for line in text.splitlines():
-        m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$", line)
+        m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)'?\s*=\s*(.+?)\s*$", line)
         if m and m.group(1) not in ("dataset", "source", "publication", "task"):
             return m.group(2)
     raise ValueError(f"no formula in {name}/metadata.yaml")
@@ -109,14 +112,21 @@ def load(name: str) -> tuple[list[str], list[list[float]]]:
         reader = csv.reader(f, delimiter="\t")
         header = next(reader)
         rows = [[float(v) for v in r] for r in reader]
-    return header, rows
+    # The target goes last (the Strogatz files have it first).
+    t = header.index("target") if "target" in header else len(header) - 1
+    order = [i for i in range(len(header)) if i != t] + [t]
+    return [header[i] for i in order], [[r[i] for i in order] for r in rows]
 
 
 def split(rows: list[list[float]], noise: float):
+    # Datasets smaller than 2000 rows (Strogatz has 400) are split 75/25,
+    # as in SRBench.
+    n_train = min(TRAIN_ROWS, len(rows) * 3 // 4)
+    n_test = min(TEST_ROWS, len(rows) - n_train)
     rng = random.Random(SEED)
-    idx = rng.sample(range(len(rows)), TRAIN_ROWS + TEST_ROWS)
-    train = [list(rows[i]) for i in idx[:TRAIN_ROWS]]
-    test = [rows[i] for i in idx[TRAIN_ROWS:]]
+    idx = rng.sample(range(len(rows)), n_train + n_test)
+    train = [list(rows[i]) for i in idx[:n_train]]
+    test = [rows[i] for i in idx[n_train:]]
     if noise > 0:
         rms = math.sqrt(sum(r[-1] ** 2 for r in train) / len(train))
         nrng = random.Random(SEED + 1)
@@ -347,6 +357,8 @@ def main() -> None:
     ap.add_argument("--shard", help="K/N: only every N-th equation, starting at the K-th (1-based)")
     ap.add_argument("--results", type=Path, default=RESULTS, help="folder for the CSV files")
     ap.add_argument("--subset", action="store_true", help="only the 30 equations of SUBSET")
+    ap.add_argument("--set", choices=["feynman", "strogatz"], default="feynman",
+                    help="feynman (119 equations) or strogatz (14 ODEs, held out: never tune on them)")
     ap.add_argument("--rescore", action="store_true",
                     help="check the formulas already in the result files again, without searching")
     ap.add_argument("--compare", type=Path,
@@ -356,11 +368,12 @@ def main() -> None:
 
     import sympy as sp  # noqa: F401  (fail early)
 
-    names = equation_names()
+    prefix = f"{args.set}_"
+    names = equation_names(prefix)
     if args.subset:
         names = [n for n in names if n.removeprefix("feynman_") in SUBSET]
     if args.only:
-        wanted = {n if n.startswith("feynman_") else f"feynman_{n}" for n in args.only}
+        wanted = {n if n.startswith(prefix) else f"{prefix}{n}" for n in args.only}
         names = [n for n in names if n in wanted]
     if args.shard:
         k, n = (int(x) for x in args.shard.split("/"))
@@ -368,7 +381,8 @@ def main() -> None:
     args.results.mkdir(parents=True, exist_ok=True)
     for method in args.methods:
         for noise in noises:
-            out = args.results / f"{method}_{noise:g}.csv"
+            stem = method if args.set == "feynman" else f"{args.set}_{method}"
+            out = args.results / f"{stem}_{noise:g}.csv"
             done = {}
             if out.exists():
                 with open(out) as f:
