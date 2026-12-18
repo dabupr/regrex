@@ -551,7 +551,7 @@ mod tests {
             skipped: Vec::new(),
             categories: Vec::new(),
             header: names,
-            rows: Vec::new(),
+            rows: Default::default(),
             sheets: Vec::new(),
             converted: Vec::new(),
         }

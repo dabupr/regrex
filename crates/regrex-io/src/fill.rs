@@ -122,7 +122,7 @@ const MAX_ROWS: usize = 20;
 pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) -> Filled {
     let table = &loaded.table;
     let mut header = loaded.header.clone();
-    let mut rows = loaded.rows.clone();
+    let mut rows = loaded.rows.to_vecs();
     let skips: Vec<Option<String>> = derived
         .iter()
         .map(|d| skip_reason(loaded, d, options.min_confidence))

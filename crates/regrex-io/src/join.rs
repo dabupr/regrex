@@ -101,9 +101,9 @@ fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), 
             "{b_name} has no column named as one of the first file, to match rows on"
         )));
     }
-    let key = |row: &[String], side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
+    let key = |row: crate::Row<'_>, side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
         keys.iter()
-            .map(|k| key_cell(row.get(side(k)).map_or("", String::as_str)))
+            .map(|k| key_cell(row.get(side(k)).unwrap_or("")))
             .collect()
     };
     let mut index: HashMap<Vec<String>, usize> = HashMap::new();
@@ -130,21 +130,18 @@ fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), 
             name.clone()
         });
     }
-    let rows: Vec<Vec<String>> = a
-        .rows
-        .iter()
-        .filter_map(|row| {
-            let r = *index.get(&key(row, |k| k.0)?)?;
-            let mut out = row.clone();
-            out.resize(a.header.len(), String::new());
-            out.extend(
-                extra
-                    .iter()
-                    .map(|&j| b.rows[r].get(j).cloned().unwrap_or_default()),
-            );
-            Some(out)
-        })
-        .collect();
+    let mut rows = crate::TextRows::new();
+    for row in a.rows.iter() {
+        let Some(r) = key(row, |k| k.0).and_then(|k| index.get(&k).copied()) else {
+            continue;
+        };
+        let other = b.rows.row(r);
+        rows.push(
+            (0..a.header.len())
+                .map(|c| row.get(c).unwrap_or(""))
+                .chain(extra.iter().map(|&j| other.get(j).unwrap_or(""))),
+        );
+    }
     if rows.is_empty() {
         return Err(err(format!(
             "no row of {b_name} has the same {} as a row of the first file",
@@ -415,7 +412,7 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         };
         let mut seen = std::collections::HashSet::new();
         l.rows.iter().all(|row| {
-            key_cell(row.get(c).map_or("", String::as_str)).is_none_or(|v| {
+            key_cell(row.get(c).unwrap_or("")).is_none_or(|v| {
                 seen.insert(v);
                 seen.len() <= 100
             })
@@ -432,9 +429,9 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         .filter_map(|(i, n)| b.header.iter().position(|m| m == n).map(|j| (i, j)))
         .filter(|&(i, _)| text(a, &a.header[i], b))
         .collect();
-    let group = |row: &[String], side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
+    let group = |row: crate::Row<'_>, side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
         keys.iter()
-            .map(|k| key_cell(row.get(side(k)).map_or("", String::as_str)))
+            .map(|k| key_cell(row.get(side(k)).unwrap_or("")))
             .collect()
     };
     // The smaller file asks, the larger one answers.
@@ -489,7 +486,7 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
             let values: std::collections::HashSet<String> = answer
                 .rows
                 .iter()
-                .filter_map(|row| key_cell(row.get(side_answer(k)).map_or("", String::as_str)))
+                .filter_map(|row| key_cell(row.get(side_answer(k)).unwrap_or("")))
                 .collect();
             for (j, name) in ask.header.iter().enumerate() {
                 if ask_keys.contains(&j) || pairings.len() > 2 {
@@ -498,7 +495,7 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
                 let cells: Vec<String> = ask
                     .rows
                     .iter()
-                    .filter_map(|row| key_cell(row.get(j).map_or("", String::as_str)))
+                    .filter_map(|row| key_cell(row.get(j).unwrap_or("")))
                     .collect();
                 let distinct: std::collections::HashSet<&String> = cells.iter().collect();
                 if 2 * cells.len() >= ask.rows.len()
@@ -517,10 +514,10 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
-        let row = &ask.rows[r];
+        let row = ask.rows.row(r);
         let g: Option<Vec<String>> = cols
             .iter()
-            .map(|&c| key_cell(row.get(c).map_or("", String::as_str)))
+            .map(|&c| key_cell(row.get(c).unwrap_or("")))
             .collect();
         let (m, d2) = trees.get(&g?)?.nearest(x, y)?;
         let d = d2.sqrt();
@@ -592,29 +589,29 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
     }
     header.extend(along_names.iter().cloned());
     let mut distances = Vec::new();
-    let mut rows = Vec::new();
+    let mut rows = crate::TextRows::new();
     for r in 0..ask.rows.len() {
         let Some((m, d)) = nearest(r, &ask_keys) else {
             continue;
         };
         distances.push(d);
         let (ra, rb) = if b_asks { (m, r) } else { (r, m) };
-        let mut out = a.rows[ra].clone();
-        out.resize(a.header.len(), String::new());
-        out.extend(
-            extra
-                .iter()
-                .map(|&j| b.rows[rb].get(j).cloned().unwrap_or_default()),
-        );
+        let (row_a, row_b) = (a.rows.row(ra), b.rows.row(rb));
+        let mut out: Vec<&str> = (0..a.header.len())
+            .map(|c| row_a.get(c).unwrap_or(""))
+            .chain(extra.iter().map(|&j| row_b.get(j).unwrap_or("")))
+            .collect();
+        let mut placed: Vec<String> = Vec::new();
         for (_, at, _) in &along {
             match at[r] {
                 Some((c, side)) => {
-                    out.push(format!("{c:.4}"));
-                    out.push(format!("{side:.4}"));
+                    placed.push(format!("{c:.4}"));
+                    placed.push(format!("{side:.4}"));
                 }
-                None => out.extend([String::new(), String::new()]),
+                None => placed.extend([String::new(), String::new()]),
             }
         }
+        out.extend(placed.iter().map(String::as_str));
         rows.push(out);
     }
     // Most points of the asking file must lie on the other one.
@@ -678,7 +675,7 @@ mod tests {
             j.header,
             ["line", "pk", "radius", "radius (measured)", "cant"]
         );
-        assert_eq!(j.rows[0], ["L1", "2.0", "310.2", "311.1", "0.1"]);
+        assert_eq!(j.rows.row(0), ["L1", "2.0", "310.2", "311.1", "0.1"]);
     }
 
     #[test]
@@ -699,7 +696,7 @@ mod tests {
             ["line", "pk", "coord_x", "coord_y"]
                 .map(String::from)
                 .to_vec(),
-            track,
+            track.into(),
             Vec::new(),
         );
         let point = |i: usize, dx: f64| {
@@ -735,8 +732,8 @@ mod tests {
                 "side of line"
             ]
         );
-        assert_eq!(j.rows[0][1], "1017");
-        assert_eq!(j.rows[1][1], "1150");
+        assert_eq!(&j.rows.row(0)[1], "1017");
+        assert_eq!(&j.rows.row(1)[1], "1150");
         assert_eq!(how.along, ["pk along line", "side of line"]);
     }
 
@@ -762,7 +759,7 @@ mod tests {
             ["line", "via", "pk", "coord_x", "coord_y"]
                 .map(String::from)
                 .to_vec(),
-            track,
+            track.into(),
             Vec::new(),
         );
         // Going the way the PK grows (anticlockwise), outwards is right.
@@ -796,7 +793,7 @@ mod tests {
             ["line", "via", "measured_on", "pk", "offset", "geom"]
                 .map(String::from)
                 .to_vec(),
-            rows,
+            rows.into(),
             Vec::new(),
         );
         let (j, how) = join(&b, &a, "track").unwrap();

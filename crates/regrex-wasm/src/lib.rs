@@ -86,7 +86,7 @@ struct CopiesCache {
 struct Info<'a> {
     rows: usize,
     header: &'a [String],
-    preview: &'a [Vec<String>],
+    preview: Vec<regrex_io::Row<'a>>,
     sheets: &'a [String],
     columns: Vec<ColumnInfo<'a>>,
     skipped: &'a [String],
@@ -412,7 +412,7 @@ impl Dataset {
         let info = Info {
             rows: t.n_rows(),
             header: &self.loaded.header,
-            preview: &self.loaded.rows[..self.loaded.rows.len().min(PREVIEW_ROWS)],
+            preview: self.loaded.rows.iter().take(PREVIEW_ROWS).collect(),
             sheets: &self.loaded.sheets,
             columns: t
                 .names
@@ -460,7 +460,7 @@ impl Dataset {
     /// JSON array of arrays of strings. Unknown rows are left out.
     pub fn rows(&self, rows_json: &str) -> Result<String, JsError> {
         let wanted: Vec<usize> = parse_options(rows_json)?;
-        let rows: Vec<&Vec<String>> = wanted
+        let rows: Vec<regrex_io::Row<'_>> = wanted
             .iter()
             .filter_map(|&r| r.checked_sub(1).and_then(|i| self.loaded.rows.get(i)))
             .collect();

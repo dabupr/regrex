@@ -55,7 +55,7 @@ pub fn text_relations(loaded: &Loaded) -> Vec<TextRelation> {
     let header = &loaded.header;
     let n = header.len();
     let rows = &loaded.rows;
-    let cell = |r: usize, c: usize| -> &str { rows[r].get(c).map_or("", |s| s.trim()) };
+    let cell = |r: usize, c: usize| -> &str { rows.row(r).get(c).map_or("", str::trim) };
     let text: Vec<usize> = (0..n)
         .filter(|&c| loaded.categories.contains(&header[c]) || loaded.skipped.contains(&header[c]))
         .collect();
@@ -615,7 +615,7 @@ mod tests {
             .iter()
             .map(|r| r.iter().map(|s| s.to_string()).collect())
             .collect();
-        crate::build_table(header, rows, Vec::new())
+        crate::build_table(header, rows.into(), Vec::new())
     }
 
     #[test]
