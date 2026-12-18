@@ -168,6 +168,9 @@ struct ExplainOptions {
     ignore: Vec<String>,
     min_match: Option<f64>,
     max_size: Option<usize>,
+    /// How far to look: `fast`, `normal` (default) or `deep`, as
+    /// `regrex scan --depth`. The other options change it further.
+    depth: Option<String>,
     /// Fitted constants allowed inside a formula.
     max_params: Option<usize>,
     /// Small random samples searched when a few rows spoil the fit.
@@ -214,7 +217,11 @@ struct ExplainOptions {
 
 impl ExplainOptions {
     fn scan_config(&self) -> Result<ScanConfig, JsError> {
-        let mut config = ScanConfig::default();
+        let depth = match &self.depth {
+            None => regrex_core::Depth::Normal,
+            Some(d) => d.parse().map_err(js_error)?,
+        };
+        let mut config = ScanConfig::with_depth(depth);
         if let Some(m) = self.min_match.filter(|m| m.is_finite()) {
             config.min_match = m.clamp(0.0, 1.0);
         }

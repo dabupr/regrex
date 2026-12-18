@@ -2,8 +2,8 @@
 
 use clap::{Args, Parser, Subcommand};
 use regrex_core::{
-    explain_column_detailed, find_copies, scan_detailed, search, ScanConfig, ScanEvent, ScanResult,
-    SearchConfig, Stop, Table,
+    explain_column_detailed, find_copies, scan_detailed, search, Depth, ScanConfig, ScanEvent,
+    ScanResult, SearchConfig, Stop, Table,
 };
 use regrex_io::report as output;
 use std::path::PathBuf;
@@ -31,19 +31,26 @@ enum Command {
         /// of rows (0 to 1).
         #[arg(long, default_value_t = 0.9)]
         min_match: f64,
-        /// Maximum formula size (1 to 9); larger finds more but is slower.
-        #[arg(long, default_value_t = 5)]
-        max_size: usize,
+        /// How far to look: `fast` (seconds: small formulas, one per column,
+        /// none of the long searches), `normal` or `deep` (larger formulas,
+        /// more inputs and formulas per column; several times slower).
+        /// --max-size and --max-formulas change it further.
+        #[arg(long, default_value = "normal", value_parser = parse_depth)]
+        depth: Depth,
+        /// Maximum formula size (1 to 9; fast 4, normal 5, deep 6); larger
+        /// finds more but is slower.
+        #[arg(long)]
+        max_size: Option<usize>,
         /// For measured data: a row matches when the formula is within this
         /// share of its value (0.01 = 1%), not only within the column's
         /// rounding. Up to 0.5.
         #[arg(long)]
         tolerance: Option<f64>,
-        /// At most this many formulas per column (1 to 5), the main one
-        /// included: rows that break it may follow a second formula (another
-        /// tax rate), a third, and so on.
-        #[arg(long, default_value_t = 2)]
-        max_formulas: usize,
+        /// At most this many formulas per column (1 to 5; fast 1, normal 2,
+        /// deep 3), the main one included: rows that break it may follow a
+        /// second formula (another tax rate), a third, and so on.
+        #[arg(long)]
+        max_formulas: Option<usize>,
         /// Print the column dependencies as a Mermaid diagram (renders on GitHub).
         #[arg(long, conflicts_with = "json")]
         mermaid: bool,
@@ -258,12 +265,21 @@ pub(crate) fn check_fit_options(max_size: usize, results: usize) -> Result<(), S
 }
 
 /// Scan settings from the options of `regrex scan` and the MCP tool.
+pub(crate) fn parse_depth(s: &str) -> Result<Depth, String> {
+    s.parse()
+}
+
+/// The settings of a scan: those of `depth`, changed by the options given.
 pub(crate) fn scan_config(
+    depth: Depth,
     min_match: f64,
-    max_size: usize,
+    max_size: Option<usize>,
     tolerance: Option<f64>,
-    max_formulas: usize,
+    max_formulas: Option<usize>,
 ) -> Result<ScanConfig, String> {
+    let mut config = ScanConfig::with_depth(depth);
+    let max_size = max_size.unwrap_or(config.search.max_size);
+    let max_formulas = max_formulas.unwrap_or(config.max_formulas);
     if !(1..=MAX_FORMULAS).contains(&max_formulas) {
         return Err(format!(
             "max formulas must be from 1 to {MAX_FORMULAS}, got {max_formulas}"
@@ -273,7 +289,6 @@ pub(crate) fn scan_config(
         return Err(format!("min match must be from 0 to 1, got {min_match}"));
     }
     check_max_size(max_size)?;
-    let mut config = ScanConfig::default();
     config.min_match = min_match;
     config.max_formulas = max_formulas;
     config.search.max_size = max_size;
@@ -609,6 +624,7 @@ fn run(cli: Cli) -> Result<(), String> {
             file,
             columns,
             min_match,
+            depth,
             max_size,
             tolerance,
             max_formulas,
@@ -621,7 +637,7 @@ fn run(cli: Cli) -> Result<(), String> {
             time_limit,
         } => {
             // Bad options fail before the file is read, not after.
-            let mut config = scan_config(min_match, max_size, tolerance, max_formulas)?;
+            let mut config = scan_config(depth, min_match, max_size, tolerance, max_formulas)?;
             config.search.stop = stop_after(time_limit);
             let opened = load(&file)?;
             let loaded = &opened.loaded;

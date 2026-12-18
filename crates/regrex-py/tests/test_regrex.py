@@ -178,6 +178,18 @@ def test_max_formulas_finds_three_rates_mixed():
     assert sorted(formulas) == ["0.04 * net", "0.1 * net", "0.21 * net"]
     with pytest.raises(ValueError):
         regrex.scan(data, max_formulas=6)
+    # The deep search looks for a third formula where two leave rows.
+    (d,) = regrex.scan(data, depth="deep")["derived"]
+    assert len(d["more_formulas"]) == 1
+    with pytest.raises(ValueError):
+        regrex.scan(data, depth="deepest")
+
+
+def test_a_fast_scan_finds_simple_formulas():
+    net = [round(20 + (i * 37) % 101 + ((i * 13) % 7) / 5, 2) for i in range(60)]
+    vat = [round(0.21 * x, 2) for x in net]
+    (d,) = regrex.scan({"net": net, "vat": vat}, depth="fast")["derived"]
+    assert d["formula"] == "0.21 * net"
 
 
 def test_search_ranks_values_spanning_orders_of_magnitude_by_relative_error():

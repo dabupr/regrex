@@ -299,6 +299,8 @@ export interface ExplainOptions {
   sample?: number;
   /** With `sample`, only search the sample: a quick first look. */
   sample_only?: boolean;
+  /** How far to look: fast, normal (default) or deep, as `regrex scan --depth`. */
+  depth?: "fast" | "normal" | "deep";
   max_size?: number;
   max_params?: number;
   small_samples?: number;
