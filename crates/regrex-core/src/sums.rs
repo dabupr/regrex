@@ -49,6 +49,13 @@ const QUOTIENT_BEAM: usize = 20;
 /// an angle must turn on the rows to make one.
 const WAVE_INPUTS: usize = 4;
 const MIN_TURN: f64 = 1.0;
+/// Most inputs for [`sparse_scaled`], and the largest degree of a term
+/// of the sum there.
+const SCALED_INPUTS: usize = 6;
+const SCALED_DEGREE: i32 = 6;
+/// The largest tolerance, as a share of the column, on the middle row
+/// for [`sparse_scaled`].
+const SCALED_PRECISION: f64 = 1e-6;
 /// The largest squared error, as a share of the column's, of the linear
 /// fit of a quotient worth checking on the rows.
 const NEAR_EXACT: f64 = 1e-4;
@@ -59,31 +66,49 @@ type Term = Vec<(usize, i32)>;
 /// Every term of at most [`MAX_FACTORS`] of `inputs` with powers in
 /// [`POWERS`] and degree at most [`MAX_DEGREE`], and the constant 1.
 fn terms(inputs: &[usize]) -> Vec<Term> {
+    terms_of_degree(inputs, MAX_DEGREE)
+}
+
+/// [`terms`] of degree at most `max_degree`.
+fn terms_of_degree(inputs: &[usize], max_degree: i32) -> Vec<Term> {
     let mut out: Vec<Term> = vec![Vec::new()];
-    fn go(inputs: &[usize], from: usize, current: &mut Term, out: &mut Vec<Term>) {
+    fn go(inputs: &[usize], from: usize, max: i32, current: &mut Term, out: &mut Vec<Term>) {
         for i in from..inputs.len() {
             for &p in &POWERS {
                 let degree: i32 = current.iter().map(|f| f.1.abs()).sum::<i32>() + p.abs();
-                if degree > MAX_DEGREE {
+                if degree > max {
                     continue;
                 }
                 current.push((inputs[i], p));
                 out.push(current.clone());
                 if current.len() < MAX_FACTORS {
-                    go(inputs, i + 1, current, out);
+                    go(inputs, i + 1, max, current, out);
                 }
                 current.pop();
             }
         }
     }
-    go(inputs, 0, &mut Vec::new(), &mut out);
+    go(inputs, 0, max_degree, &mut Vec::new(), &mut out);
     out
 }
 
-fn value(table: &Table, term: &Term, r: usize) -> f64 {
+fn value(table: &Table, term: &[(usize, i32)], r: usize) -> f64 {
     term.iter()
         .map(|&(c, p)| table.columns[c][r].powi(p))
         .product()
+}
+
+/// The product of two terms, with powers that cancel dropped.
+fn times(a: &[(usize, i32)], b: &[(usize, i32)]) -> Term {
+    let mut out = a.to_vec();
+    for &(c, p) in b {
+        match out.iter_mut().find(|f| f.0 == c) {
+            Some(f) => f.1 += p,
+            None => out.push((c, p)),
+        }
+    }
+    out.retain(|f| f.1 != 0);
+    out
 }
 
 /// A wave (a column of `waves`) or its square, alone or times one input,
@@ -162,12 +187,10 @@ pub(crate) fn round_nicely(c: f64, keeps: &dyn Fn(f64) -> bool) -> f64 {
 }
 
 fn term_expr(term: &Term) -> Expr {
-    let power = |c: usize, p: i32| {
-        if p.abs() == 2 {
-            Expr::unary(UnaryOp::Square, Expr::Var(c))
-        } else {
-            Expr::Var(c)
-        }
+    let power = |c: usize, p: i32| match p.abs() {
+        1 => Expr::Var(c),
+        2 => Expr::unary(UnaryOp::Square, Expr::Var(c)),
+        n => Expr::binary(BinaryOp::Pow, Expr::Var(c), Expr::Const(n as f64)),
     };
     let product = |fs: Vec<Expr>| {
         fs.into_iter()
@@ -238,7 +261,7 @@ pub fn sparse_sum(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
-    sparse_sum_inside(table, inputs, target, rows, config, None, &[])
+    sparse_sum_inside(table, inputs, target, rows, config, None, &[], &[])
 }
 
 /// A function of a sum of a few terms or of a quotient of two,
@@ -264,8 +287,10 @@ pub fn sparse_function_of_sum(
         if !fits {
             continue;
         }
-        let found = sparse_sum_inside(table, inputs, target, rows, config, Some(outer), &[])
-            .or_else(|| sparse_quotient_inside(table, inputs, target, rows, config, Some(outer)));
+        let found = sparse_sum_inside(table, inputs, target, rows, config, Some(outer), &[], &[])
+            .or_else(|| {
+                sparse_quotient_inside(table, inputs, target, rows, config, Some(outer), &[], &[])
+            });
         if let Some(found) = found {
             if best.as_ref().is_none_or(|b| found.1.len() > b.1.len()) {
                 best = Some(found);
@@ -369,15 +394,29 @@ pub fn sparse_waves(
     }
     let plain: Vec<usize> = (0..k).collect();
     let waves: Vec<usize> = (k + 1..small.columns.len()).collect();
-    let found = sparse_sum_inside(&small, &plain, k, rows, config, None, &waves).or_else(|| {
-        let y = &table.columns[target];
-        rows.iter()
-            .all(|&r| y[r] >= 0.0)
-            .then(|| {
-                sparse_sum_inside(&small, &plain, k, rows, config, Some(UnaryOp::Sqrt), &waves)
-            })
-            .flatten()
-    })?;
+    let found =
+        sparse_sum_inside(&small, &plain, k, rows, config, None, &waves, &[]).or_else(|| {
+            let y = &table.columns[target];
+            rows.iter()
+                .all(|&r| y[r] >= 0.0)
+                .then(|| {
+                    sparse_sum_inside(
+                        &small,
+                        &plain,
+                        k,
+                        rows,
+                        config,
+                        Some(UnaryOp::Sqrt),
+                        &waves,
+                        &[],
+                    )
+                })
+                .flatten()
+        });
+    // A quotient of two such sums (`Int_0 * (1 - cos(n * theta)) / (1 -
+    // cos(theta))`).
+    let found = found
+        .or_else(|| sparse_quotient_inside(&small, &plain, k, rows, config, None, &waves, &[]))?;
     // Back to the columns of the table, and checked there.
     let back = |c: usize| {
         if c < k {
@@ -390,6 +429,114 @@ pub fn sparse_waves(
     let tolerance = row_tolerance(table, target, config);
     let matched = matching_rows(&formula, table, rows, &table.columns[target], &tolerance);
     ((matched.len() as f64) >= config.min_match * rows.len() as f64).then_some((formula, matched))
+}
+
+/// A sum of a few terms or a quotient of two, or the square root of
+/// one, times a product of inputs: `sqrt((2 * E - 2 * U - L^2 / (m *
+/// r^2)) / m)`, `m * c^2 / sqrt(1 - v^2 / c^2)`. Such a product makes the
+/// terms too large for [`sparse_sum`], but it is how the column grows
+/// with the inputs: a fit of `log |y|` on the `log |x|` gives its powers,
+/// rounded. The column divided by it, or by one input of it, is searched
+/// like any other. Only on tables of few inputs, as each product is one
+/// more search.
+pub fn sparse_scaled(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    if inputs.is_empty() || inputs.len() > SCALED_INPUTS || rows.len() < ROWS_PER_TERM * 3 {
+        return None;
+    }
+    let y = &table.columns[target];
+    let step = rows.len().div_ceil(FIT_ROWS).max(1);
+    let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
+    // The terms here are many, and a sum of four of them can follow a
+    // column known to a few digits: only a column given to many digits
+    // can tell such a sum from a fit to its rounding.
+    let tolerance = row_tolerance(table, target, config);
+    let mut relative: Vec<f64> = fit
+        .iter()
+        .map(|&r| tolerance(r) / y[r].abs())
+        .filter(|v| !v.is_nan())
+        .collect();
+    if relative.is_empty() {
+        return None;
+    }
+    let middle = relative.len() / 2;
+    let (_, median, _) = relative.select_nth_unstable_by(middle, f64::total_cmp);
+    if *median > SCALED_PRECISION {
+        return None;
+    }
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for outer in [None, Some(UnaryOp::Sqrt)] {
+        if outer.is_some() && !rows.iter().all(|&r| y[r] >= 0.0) {
+            continue;
+        }
+        for scale in scales(table, inputs, &fit, &|r| inverse(outer, y[r])) {
+            if config.search.stop.is_stopped() {
+                return best;
+            }
+            let found = sparse_sum_inside(table, inputs, target, rows, config, outer, &[], &scale)
+                .or_else(|| {
+                    sparse_quotient_inside(table, inputs, target, rows, config, outer, &[], &scale)
+                });
+            if let Some(found) = found {
+                if best.as_ref().is_none_or(|b| found.1.len() > b.1.len()) {
+                    best = Some(found);
+                }
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best
+}
+
+/// The products of inputs to divide `z` by, for [`sparse_scaled`]: the
+/// powers of the fit of `log |z|` on the `log |x|`, rounded to whole
+/// numbers, then each input of it alone. Empty when the fit gives none.
+fn scales(table: &Table, inputs: &[usize], fit: &[usize], z: &dyn Fn(usize) -> f64) -> Vec<Term> {
+    let used: Vec<usize> = fit
+        .iter()
+        .copied()
+        .filter(|&r| {
+            let ok = |v: f64| v.is_finite() && v != 0.0;
+            ok(z(r)) && inputs.iter().all(|&c| ok(table.columns[c][r]))
+        })
+        .collect();
+    if used.len() < ROWS_PER_TERM * (inputs.len() + 1) {
+        return Vec::new();
+    }
+    let mut columns: Vec<Vec<f64>> = inputs
+        .iter()
+        .map(|&c| {
+            used.iter()
+                .map(|&r| table.columns[c][r].abs().ln())
+                .collect()
+        })
+        .collect();
+    columns.push(vec![1.0; used.len()]);
+    let logs: Vec<f64> = used.iter().map(|&r| z(r).abs().ln()).collect();
+    let Some(powers) = least_squares(&columns, &logs) else {
+        return Vec::new();
+    };
+    let whole: Term = inputs
+        .iter()
+        .zip(&powers)
+        .map(|(&c, p)| (c, p.round().clamp(-4.0, 4.0) as i32))
+        .filter(|f| f.1 != 0)
+        .collect();
+    let mut out: Vec<Term> = Vec::new();
+    if !whole.is_empty() {
+        out.push(whole.clone());
+    }
+    if whole.len() > 1 {
+        out.extend(whole.iter().map(|&f| vec![f]));
+    }
+    out
 }
 
 /// `e` with each column `c` replaced by `to(c)`.
@@ -420,7 +567,11 @@ fn wrap(outer: Option<UnaryOp>, e: Expr) -> Expr {
 
 /// [`sparse_sum`] of the column seen through the inverse of `outer`. The
 /// columns `waves` (cosines and sines) make more terms, each one of them,
-/// or its square, times a small product of `inputs`.
+/// or its square, times a small product of `inputs`. With a `scale`, the
+/// sum is searched in the column divided by it and each term found is
+/// multiplied back (`(2 * E - 2 * U - L^2 / (m * r^2)) / m`, whose last
+/// term alone is too large for the terms).
+#[allow(clippy::too_many_arguments)]
 fn sparse_sum_inside(
     table: &Table,
     inputs: &[usize],
@@ -429,6 +580,7 @@ fn sparse_sum_inside(
     config: &ScanConfig,
     outer: Option<UnaryOp>,
     waves: &[usize],
+    scale: &[(usize, i32)],
 ) -> Option<(Expr, Vec<usize>)> {
     if inputs.is_empty() || rows.len() < ROWS_PER_TERM * 3 {
         return None;
@@ -473,12 +625,31 @@ fn sparse_sum_inside(
         _ => 1.0,
     };
     let wrap = |e: Expr| wrap(outer, e);
-    let y: Vec<f64> = fit.iter().map(|&r| inverse(outer, y_all[r])).collect();
+    let scaled = |parts: &[(f64, Term)]| -> Vec<(f64, Term)> {
+        parts.iter().map(|(c, t)| (*c, times(t, scale))).collect()
+    };
+    let by: Vec<f64> = fit.iter().map(|&r| value(table, scale, r)).collect();
+    let y: Vec<f64> = fit
+        .iter()
+        .zip(&by)
+        .map(|(&r, m)| inverse(outer, y_all[r]) / m)
+        .collect();
     if y.iter().any(|v| !v.is_finite()) {
         return None;
     }
     let mut library: Vec<(Term, Vec<f64>, f64)> = Vec::new();
-    for t in terms(inputs).into_iter().chain(wave_terms(inputs, waves)) {
+    // Divided by a product of inputs, the column's terms are the ratios of
+    // its terms to that product, of a degree or two more
+    // (`L^2 / (m * r^2)` in `(2 * E - 2 * U - L^2 / (m * r^2)) / m`).
+    let degree = if scale.is_empty() {
+        MAX_DEGREE
+    } else {
+        SCALED_DEGREE
+    };
+    for t in terms_of_degree(inputs, degree)
+        .into_iter()
+        .chain(wave_terms(inputs, waves))
+    {
         let v: Vec<f64> = fit.iter().map(|&r| value(table, &t, r)).collect();
         if v.iter().any(|x| !x.is_finite()) {
             continue;
@@ -491,7 +662,8 @@ fn sparse_sum_inside(
     let tolerance = row_tolerance(table, target, config);
     let fit_tolerance: Vec<f64> = fit
         .iter()
-        .map(|&r| tolerance(r) * slack(y_all[r]))
+        .zip(&by)
+        .map(|(&r, m)| tolerance(r) * slack(y_all[r]) / m.abs())
         .collect();
     let vectors: Vec<Vec<f64>> = library.iter().map(|l| l.1.clone()).collect();
     let max_terms = (2..=MAX_TERMS)
@@ -519,7 +691,14 @@ fn sparse_sum_inside(
             .map(|(&i, &c)| (c, library[i].0.clone()))
             .collect();
         let count = |parts: &[(f64, Term)]| {
-            matching_rows(&wrap(sum_expr(parts)), table, &fit, y_all, &tolerance).len()
+            matching_rows(
+                &wrap(sum_expr(&scaled(parts))),
+                table,
+                &fit,
+                y_all,
+                &tolerance,
+            )
+            .len()
         };
         let before = count(&parts);
         for i in 0..parts.len() {
@@ -547,7 +726,7 @@ fn sparse_sum_inside(
         if parts.len() < 2 {
             return None;
         }
-        let formula = wrap(sum_expr(&parts));
+        let formula = wrap(sum_expr(&scaled(&parts)));
         let matched = matching_rows(&formula, table, rows, y_all, &tolerance);
         ((matched.len() as f64) >= config.min_match * rows.len() as f64)
             .then_some((formula, matched))
@@ -569,10 +748,11 @@ pub fn sparse_quotient(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
-    sparse_quotient_inside(table, inputs, target, rows, config, None)
+    sparse_quotient_inside(table, inputs, target, rows, config, None, &[], &[])
 }
 
 /// [`sparse_quotient`] of the column seen through the inverse of `outer`.
+#[allow(clippy::too_many_arguments)]
 fn sparse_quotient_inside(
     table: &Table,
     inputs: &[usize],
@@ -580,8 +760,11 @@ fn sparse_quotient_inside(
     rows: &[usize],
     config: &ScanConfig,
     outer: Option<UnaryOp>,
+    waves: &[usize],
+    scale: &[(usize, i32)],
 ) -> Option<(Expr, Vec<usize>)> {
-    if inputs.len() < 2 || rows.len() < ROWS_PER_TERM * (QUOTIENT_TERMS + 1) {
+    let enough = |inputs: usize| inputs >= 2 || inputs >= 1 && !waves.is_empty();
+    if !enough(inputs.len()) || rows.len() < ROWS_PER_TERM * (QUOTIENT_TERMS + 1) {
         return None;
     }
     let distinct = |c: usize, limit: usize| {
@@ -606,18 +789,24 @@ fn sparse_quotient_inside(
         .filter(|&c| distinct(c, MIN_VALUES))
         .take(QUOTIENT_INPUTS)
         .collect();
-    if inputs.len() < 2 {
+    if !enough(inputs.len()) {
         return None;
     }
     let y_all = &table.columns[target];
     let step = rows.len().div_ceil(FIT_ROWS).max(1);
     let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
-    let y: Vec<f64> = fit.iter().map(|&r| inverse(outer, y_all[r])).collect();
+    // With a `scale`, the quotient is searched in the column divided by
+    // it, and the terms of `P` are multiplied back.
+    let y: Vec<f64> = fit
+        .iter()
+        .map(|&r| inverse(outer, y_all[r]) / value(table, scale, r))
+        .collect();
     if y.iter().any(|v| !v.is_finite()) {
         return None;
     }
     let library: Vec<(Term, Vec<f64>)> = terms(&inputs)
         .into_iter()
+        .chain(wave_terms(&inputs, waves))
         .filter_map(|t| {
             let v: Vec<f64> = fit.iter().map(|&r| value(table, &t, r)).collect();
             let finite = v.iter().all(|x| x.is_finite());
@@ -643,8 +832,12 @@ fn sparse_quotient_inside(
     // Terms of `P`, then terms of `Q` as `-y * s`.
     let mut vectors: Vec<Vec<f64>> = library.iter().map(|l| l.1.clone()).collect();
     let mut of_q: Vec<Option<usize>> = vec![None; library.len()];
+    // With waves, `Q` is `1 + b * w` for a wave `w` or its square alone
+    // (`1 - cos(theta)`): any of the many products with waves would cost
+    // a search each.
+    let pure_wave = |t: &Term| t.len() == 1 && waves.contains(&t[0].0);
     for (i, (t, v)) in library.iter().enumerate() {
-        if t == s0 {
+        if t == s0 || !waves.is_empty() && !pure_wave(t) {
             continue;
         }
         vectors.push(v.iter().zip(&y).map(|(s, y)| -s * y).collect());
@@ -677,7 +870,7 @@ fn sparse_quotient_inside(
             let p: Vec<(f64, Term)> = parts
                 .iter()
                 .filter(|x| !x.2)
-                .map(|x| (x.0, x.1.clone()))
+                .map(|x| (x.0, times(&x.1, scale)))
                 .collect();
             let q: Vec<(f64, Term)> = std::iter::once((1.0, s0.clone()))
                 .chain(parts.iter().filter(|x| x.2).map(|x| (x.0, x.1.clone())))
@@ -706,7 +899,12 @@ fn sparse_quotient_inside(
         }
         // Under a square root, a numerator that is one square comes out
         // of it: `m * v / sqrt(1 - v^2 / c^2)`, not `sqrt(m^2 * v^2 / ...)`.
-        let numerator: Vec<&(f64, Term, bool)> = parts.iter().filter(|p| !p.2).collect();
+        let numerator: Vec<(f64, Term, bool)> = parts
+            .iter()
+            .filter(|p| !p.2)
+            .map(|p| (p.0, times(&p.1, scale), false))
+            .collect();
+        let numerator: Vec<&(f64, Term, bool)> = numerator.iter().collect();
         let square = outer == Some(UnaryOp::Sqrt)
             && numerator.len() == 1
             && numerator[0].0 > 0.0
@@ -1220,5 +1418,94 @@ mod tests {
             sparse_function_of_sum(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none()
         );
         assert!(sparse_waves(&t, &[0, 1, 2, 3], 4, &rows, &ScanConfig::default()).is_none());
+    }
+
+    #[test]
+    fn finds_a_sum_times_a_product_of_inputs() {
+        // sqrt((2 * E - 2 * U - L^2 / (m * r^2)) / m): the last term has
+        // degree 6 in the column, too large for the terms alone.
+        let n = 300;
+        let cols: Vec<Vec<f64>> = (0..5)
+            .map(|k| (0..n).map(|i| noise(i, k)).collect())
+            .collect();
+        let target: Vec<f64> = (0..n)
+            .map(|i| {
+                let (m, e, u, l, r) = (
+                    cols[0][i],
+                    cols[1][i] + 8.0,
+                    cols[2][i],
+                    cols[3][i],
+                    cols[4][i],
+                );
+                ((2.0 * e - 2.0 * u - l * l / (m * r * r)) / m).sqrt()
+            })
+            .collect();
+        let mut columns = cols;
+        columns[1] = columns[1].iter().map(|e| e + 8.0).collect();
+        columns.push(target);
+        let t = table(&["m", "E", "U", "L", "r", "v"], columns, vec![None; 6]);
+        let rows: Vec<usize> = (0..n).collect();
+        let config = ScanConfig::default();
+        assert!(sparse_sum(&t, &[0, 1, 2, 3, 4], 5, &rows, &config).is_none());
+        let (f, matched) =
+            sparse_scaled(&t, &[0, 1, 2, 3, 4], 5, &rows, &config).expect("a scaled sum");
+        assert_eq!(matched.len(), n);
+        let text = f.display_with(&t.names).to_string();
+        assert!(text.starts_with("sqrt(") && text.contains("L^2"), "{text}");
+    }
+
+    #[test]
+    fn a_column_known_to_few_digits_gets_no_scaled_sum() {
+        let n = 300;
+        let cols: Vec<Vec<f64>> = (0..3)
+            .map(|k| (0..n).map(|i| noise(i, k)).collect())
+            .collect();
+        let target: Vec<f64> = (0..n)
+            .map(|i| (cols[0][i] * cols[1][i].powi(3) / (1.0 + cols[2][i])).round())
+            .collect();
+        let mut columns = cols;
+        columns.push(target);
+        let t = table(
+            &["a", "b", "c", "y"],
+            columns,
+            vec![None, None, None, Some(0)],
+        );
+        let rows: Vec<usize> = (0..n).collect();
+        assert!(sparse_scaled(&t, &[0, 1, 2], 3, &rows, &ScanConfig::default()).is_none());
+    }
+
+    #[test]
+    fn finds_a_quotient_of_waves() {
+        // Int_0 * sin(n * theta / 2)^2 / sin(theta / 2)^2, which is
+        // Int_0 * (1 - cos(n * theta)) / (1 - cos(theta)).
+        let n = 300;
+        // Values in [1, 5) that do not follow one another.
+        let random = |i: usize, k: usize| {
+            let h = ((i * 3 + k) as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 11;
+            1.0 + 4.0 * (h as f64 / (1u64 << 53) as f64)
+        };
+        let i0: Vec<f64> = (0..n).map(|i| random(i, 0)).collect();
+        let theta: Vec<f64> = (0..n).map(|i| random(i, 1)).collect();
+        let k: Vec<f64> = (0..n).map(|i| random(i, 2)).collect();
+        let target: Vec<f64> = (0..n)
+            .map(|i| {
+                let (s, h) = ((k[i] * theta[i] / 2.0).sin(), (theta[i] / 2.0).sin());
+                i0[i] * s * s / (h * h)
+            })
+            .collect();
+        let t = table(
+            &["Int_0", "theta", "n", "I"],
+            vec![i0, theta, k, target],
+            vec![None; 4],
+        );
+        let rows: Vec<usize> = (0..n).collect();
+        let (f, matched) =
+            sparse_waves(&t, &[0, 1, 2], 3, &rows, &ScanConfig::default()).expect("a quotient");
+        assert_eq!(matched.len(), n);
+        let text = f.display_with(&t.names).to_string();
+        assert!(
+            text.contains("cos(theta)") && text.contains(" / "),
+            "{text}"
+        );
     }
 }
