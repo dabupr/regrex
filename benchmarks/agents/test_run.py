@@ -71,7 +71,7 @@ class FakeClient:
                 type="tool_use", id="t2", name="submit_answer",
                 input={"formulas": [{"column": "subtotal", "formula": "price * quantity"}], "wrong_rows": []},
             )
-        block.model_dump = lambda b=block: dict(vars(b))
+        block.model_dump = lambda b=block, **_: dict(vars(b))
         return SimpleNamespace(content=[block], usage=SimpleNamespace(input_tokens=10, output_tokens=5))
 
 

@@ -327,7 +327,7 @@ def ask(client, model: str, case: dict, path: Path, mcp: Mcp | None, workdir: Pa
         )
         usage["input_tokens"] += response.usage.input_tokens
         usage["output_tokens"] += response.usage.output_tokens
-        messages.append({"role": "assistant", "content": [b.model_dump() for b in response.content]})
+        messages.append({"role": "assistant", "content": [b.model_dump(exclude_none=True) for b in response.content]})
         uses = [b for b in response.content if b.type == "tool_use"]
         if not uses:
             break
