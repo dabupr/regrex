@@ -36,32 +36,32 @@
 #![warn(missing_docs)]
 
 pub mod confidence;
-pub mod constants;
-pub mod decompose;
+pub(crate) mod constants;
+pub(crate) mod decompose;
 pub mod diagnose;
 pub mod enumerate;
-pub mod error;
+pub(crate) mod error;
 pub mod expr;
-pub mod fit;
-pub mod linear;
+pub(crate) mod fit;
+pub(crate) mod linear;
 pub mod parse;
 pub mod placeholders;
 pub mod profile;
 pub mod program;
-pub mod progress;
+pub(crate) mod progress;
 pub mod progressive;
 pub mod regime;
-pub mod relations;
+pub(crate) mod relations;
 pub mod rounding;
 pub mod rules;
 pub mod scan;
 pub mod search;
 pub mod simplify;
-pub mod stages;
-pub mod steps;
-pub mod stop;
-pub mod sums;
-pub mod surrogate;
+pub(crate) mod stages;
+pub(crate) mod steps;
+pub(crate) mod stop;
+pub(crate) mod sums;
+pub(crate) mod surrogate;
 pub mod trends;
 pub mod units;
 

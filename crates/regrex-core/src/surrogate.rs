@@ -43,8 +43,6 @@ pub struct Surrogate {
     /// Mean squared error on held-out rows, divided by the variance of the
     /// target: 0 is perfect, 1 is no better than the mean.
     pub holdout_nmse: f64,
-    /// The regularisation picked.
-    pub ridge: f64,
     /// Five-fold cross-validated error (normalised like `holdout_nmse`);
     /// `NaN` unless fitted by [`Surrogate::fit_measuring_noise`].
     pub cv_nmse: f64,
@@ -279,7 +277,6 @@ impl Surrogate {
             log_inputs,
             log_target,
             holdout_nmse,
-            ridge,
             cv_nmse,
             cv_half_nmse,
             target_variance: y_var,

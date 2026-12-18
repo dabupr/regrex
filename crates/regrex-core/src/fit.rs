@@ -3,22 +3,6 @@
 
 use crate::expr::Expr;
 
-/// Sum of squared residuals of `expr` with `params` against `target`.
-///
-/// Returns `f64::INFINITY` if any prediction is not finite.
-pub fn sse(expr: &Expr, columns: &[Vec<f64>], target: &[f64], params: &[f64]) -> f64 {
-    let pred = expr.eval(columns, params, target.len());
-    let mut total = 0.0;
-    for (p, y) in pred.iter().zip(target) {
-        let r = p - y;
-        if !r.is_finite() {
-            return f64::INFINITY;
-        }
-        total += r * r;
-    }
-    total
-}
-
 /// Options for [`fit_params`].
 #[derive(Debug, Clone)]
 pub struct FitOptions {
@@ -183,7 +167,8 @@ pub fn affine_fit(g: &[f64], y: &[f64]) -> Option<(f64, f64)> {
 }
 
 /// Least-squares `a` for `y ≈ a·g`. `None` if `g` is all zeros.
-pub fn scale_fit(g: &[f64], y: &[f64]) -> Option<f64> {
+#[cfg(test)]
+fn scale_fit(g: &[f64], y: &[f64]) -> Option<f64> {
     let sgg: f64 = g.iter().map(|x| x * x).sum();
     let sgy: f64 = g.iter().zip(y).map(|(a, b)| a * b).sum();
     let a = sgy / sgg;

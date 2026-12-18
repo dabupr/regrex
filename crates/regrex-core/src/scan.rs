@@ -308,7 +308,7 @@ pub struct DerivedColumn {
     /// piece with fixed constants, and `formula_text` sums up every piece.
     pub regime: Option<crate::regime::RegimeFormula>,
     /// Whether the formula links each row to the previous one in the order
-    /// of the table (see [`crate::steps`]), as in a running total or a
+    /// of the table, as in a running total or a
     /// chainage measured along coordinates. `formula` is then no formula of
     /// one row, and `formula_text` says what holds.
     pub steps: bool,
