@@ -451,6 +451,27 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: Option<&[String]>) ->
 /// significant digits (`2`, `0.5`, `12`) and for `π` and `e`, 2 for up to four
 /// digits (`1.21`, `8.314`), 3 otherwise.
 pub fn constant_complexity(c: f64) -> usize {
+    // Writing the number out is the slow part, and the same constants come
+    // back for every candidate: remembered per thread (#75).
+    thread_local! {
+        static KNOWN: std::cell::RefCell<std::collections::HashMap<u64, usize>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    if let Some(known) = KNOWN.with(|k| k.borrow().get(&c.to_bits()).copied()) {
+        return known;
+    }
+    let cost = constant_complexity_of(c);
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.len() >= 1 << 16 {
+            k.clear();
+        }
+        k.insert(c.to_bits(), cost);
+    });
+    cost
+}
+
+fn constant_complexity_of(c: f64) -> usize {
     let text = format_number(c);
     let digits = text
         .split(['e', 'E'])
