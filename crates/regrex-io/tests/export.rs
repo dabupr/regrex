@@ -82,7 +82,7 @@ fn sql_export_computes_the_same_values_in_sqlite() {
             .iter()
             .map(|cell| match cell.parse::<f64>() {
                 Ok(v) => rusqlite::types::Value::Real(v),
-                Err(_) => rusqlite::types::Value::Text(cell.clone()),
+                Err(_) => rusqlite::types::Value::Text(cell.to_string()),
             })
             .collect();
         db.execute(

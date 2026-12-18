@@ -37,7 +37,9 @@ pub mod open;
 pub mod recheck;
 pub use open::{open, JoinedJson, Opened};
 pub mod text_relations;
+pub mod text_rows;
 pub use text_relations::{text_relations, TextRelation};
+pub use text_rows::{Row, TextRows};
 mod json;
 pub mod report;
 #[cfg(feature = "sqlite")]
@@ -64,7 +66,7 @@ pub struct Loaded {
     pub header: Vec<String>,
     /// Every data row as text, in file order (row 1 is `rows[0]`), for
     /// previews and for showing the rows that break a formula.
-    pub rows: Vec<Vec<String>>,
+    pub rows: TextRows,
     /// Sheet names, for spreadsheets.
     pub sheets: Vec<String>,
     /// Columns that were not plain numbers but were read as numbers, with
@@ -104,7 +106,10 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
     let bytes =
         std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    load_bytes(name, &bytes, sheet)
+    let (header, rows, sheets) = parse_bytes(name, &bytes, sheet)?;
+    // The file is read: only its cells are kept from here on.
+    drop(bytes);
+    finish(header, rows, sheets)
 }
 
 /// Whether a file name looks like JSON (`.json`) or JSON lines (`.ndjson`,
@@ -180,7 +185,13 @@ impl Columnar {
 /// spreadsheets and JSON. The first row of CSV and spreadsheets must hold
 /// the column names. For a SQLite database, `sheet` names the table.
 pub fn load_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Loaded, LoadError> {
-    let (header, rows, sheets) = if let Some(format) = Columnar::of(file_name, bytes) {
+    let (header, rows, sheets) = parse_bytes(file_name, bytes, sheet)?;
+    finish(header, rows, sheets)
+}
+
+/// The header and rows of a file, as text, and its sheets.
+fn parse_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadError> {
+    Ok(if let Some(format) = Columnar::of(file_name, bytes) {
         format.read(bytes, sheet)?
     } else if is_spreadsheet(file_name) {
         read_spreadsheet(bytes, sheet)?
@@ -188,13 +199,16 @@ pub fn load_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<
         let text = String::from_utf8_lossy(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = json::parse(text)?;
-        (header, rows, Vec::new())
+        (header, rows.into(), Vec::new())
     } else {
         let text = String::from_utf8_lossy(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = parse_csv(text)?;
         (header, rows, Vec::new())
-    };
+    })
+}
+
+fn finish(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Result<Loaded, LoadError> {
     if header.is_empty() {
         return Err(err("the file is empty"));
     }
@@ -203,7 +217,7 @@ pub fn load_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<
 
 /// Parses CSV text, guessing the delimiter (`,`, `;` or tab) from the
 /// header line. Returns the header and the rows as text.
-pub fn parse_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>), LoadError> {
+pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     let first_line = text.lines().next().unwrap_or("");
     let delimiter = b";\t,"
         .iter()
@@ -221,15 +235,20 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>), LoadErro
         .iter()
         .map(str::to_string)
         .collect();
-    let mut rows = Vec::new();
-    for record in reader.records() {
-        let record = record.map_err(|e| err(format!("invalid CSV: {e}")))?;
-        rows.push(record.iter().map(str::to_string).collect());
+    let mut rows = TextRows::new();
+    let mut record = csv::StringRecord::new();
+    loop {
+        match reader.read_record(&mut record) {
+            Ok(true) => rows.push(record.iter()),
+            Ok(false) => break,
+            Err(e) => return Err(err(format!("invalid CSV: {e}"))),
+        }
     }
+    rows.shrink_to_fit();
     Ok((header, rows))
 }
 
-type Parsed = (Vec<String>, Vec<Vec<String>>, Vec<String>);
+type Parsed = (Vec<String>, TextRows, Vec<String>);
 
 fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadError> {
     let mut workbook: Sheets<_> = open_workbook_auto_from_rs(Cursor::new(bytes))
@@ -249,7 +268,7 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadErr
         .rows()
         .map(|r| r.iter().map(cell_text).collect::<Vec<String>>());
     let header = rows.next().ok_or_else(|| err("the sheet is empty"))?;
-    Ok((header, rows.collect(), sheets))
+    Ok((header, rows.collect::<TextRows>(), sheets))
 }
 
 fn cell_text(c: &Data) -> String {
@@ -376,18 +395,15 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
-fn build_table(header: Vec<String>, rows: Vec<Vec<String>>, sheets: Vec<String>) -> Loaded {
+fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
     let mut converted = Vec::new();
     // If any cell in the file clearly uses a decimal comma, they all do.
-    let comma_decimal = rows.iter().flatten().any(|s| clearly_decimal_comma(s));
+    let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
     for (c, header_name) in header.iter().enumerate() {
-        let cells: Vec<&str> = rows
-            .iter()
-            .map(|r| r.get(c).map_or("", String::as_str))
-            .collect();
+        let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let parsed: Vec<Option<(f64, u32)>> = cells
             .iter()
             .map(|s| {

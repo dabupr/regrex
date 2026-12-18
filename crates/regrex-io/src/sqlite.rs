@@ -8,7 +8,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 
 /// Header, rows and the names of every table.
-type Parsed = (Vec<String>, Vec<Vec<String>>, Vec<String>);
+type Parsed = (Vec<String>, crate::TextRows, Vec<String>);
 
 /// Reads table `table` (the first one when `None`) of the database in
 /// `bytes`.
@@ -55,7 +55,7 @@ pub(crate) fn read(bytes: &[u8], table: Option<&str>) -> Result<Parsed, LoadErro
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
         .map_err(fail)?;
-    Ok((header, rows, tables))
+    Ok((header, rows.into(), tables))
 }
 
 fn cell_text(v: ValueRef<'_>) -> String {

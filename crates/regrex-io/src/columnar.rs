@@ -9,7 +9,7 @@ use crate::{err, LoadError};
 use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
-type Rows = (Vec<String>, Vec<Vec<String>>);
+type Rows = (Vec<String>, crate::TextRows);
 
 /// The rows of record batches that share one schema, as text.
 fn batches_to_rows<E: std::fmt::Display>(
@@ -17,7 +17,8 @@ fn batches_to_rows<E: std::fmt::Display>(
     batches: impl Iterator<Item = Result<RecordBatch, E>>,
 ) -> Result<Rows, LoadError> {
     let options = FormatOptions::default();
-    let mut rows = Vec::new();
+    let mut rows = crate::TextRows::new();
+    let mut cells: Vec<String> = Vec::new();
     for batch in batches {
         let batch = batch.map_err(|e| err(format!("cannot read the data: {e}")))?;
         let formatters = batch
@@ -27,9 +28,12 @@ fn batches_to_rows<E: std::fmt::Display>(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| err(format!("cannot read a column: {e}")))?;
         for r in 0..batch.num_rows() {
-            rows.push(formatters.iter().map(|f| f.value(r).to_string()).collect());
+            cells.clear();
+            cells.extend(formatters.iter().map(|f| f.value(r).to_string()));
+            rows.push(&cells);
         }
     }
+    rows.shrink_to_fit();
     Ok((header, rows))
 }
 

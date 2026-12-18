@@ -35,7 +35,7 @@ mod arrow_data {
         assert_eq!(loaded.header, ["product", "qty", "price", "total"]);
         assert_eq!(loaded.skipped, ["product"]);
         assert_eq!(loaded.table.names, ["qty", "price", "total"]);
-        assert_eq!(loaded.rows[1], ["book", "3", "12.10", "36.30"]);
+        assert_eq!(loaded.rows.row(1), ["book", "3", "12.10", "36.30"]);
         // Decimals keep their scale; the missing price is NaN.
         assert_eq!(loaded.table.decimals[1], Some(2));
         assert_eq!(loaded.table.columns[1][1], 12.1);
@@ -96,7 +96,10 @@ fn reads_sqlite_tables_like_sheets() {
 
     let lines = regrex_io::load_bytes("shop.sqlite", &bytes, Some("order lines")).unwrap();
     assert_eq!(lines.table.names, ["qty", "price", "total"]);
-    assert_eq!(lines.rows[1][..4], ["book", "3", "12.1", "36.3"]);
+    assert_eq!(
+        lines.rows.row(1).to_vec()[..4],
+        ["book", "3", "12.1", "36.3"]
+    );
     assert!(lines.table.columns[1][2].is_nan());
 
     let missing = regrex_io::load_bytes("shop.sqlite", &bytes, Some("nope")).unwrap_err();

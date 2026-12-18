@@ -144,7 +144,7 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         table,
         skipped: Vec::new(),
         categories: Vec::new(),
-        rows: Vec::new(),
+        rows: Default::default(),
         sheets: Vec::new(),
         converted: Vec::new(),
     }
