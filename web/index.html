@@ -202,6 +202,7 @@
           <h2>Results</h2>
           <button id="download" type="button">Download JSON</button>
         </div>
+        <div id="copy-all" class="copy-as" hidden></div>
         <div id="summary" class="summary" role="status"></div>
         <details class="legend panel">
           <summary>How to read the results</summary>
@@ -238,6 +239,15 @@
             Search the rows where one fails to find what those rows follow.
           </p>
           <ul id="almost-list" class="almost"></ul>
+        </details>
+        <details id="trends" class="panel" hidden>
+          <summary>Trends: approximate relations, not formulas <span id="trends-count" class="muted"></span></summary>
+          <p class="hint muted">
+            Columns that no formula explains, with the simple curve of one or two other columns that comes closest:
+            a line, a power or a logarithm. Fitted on three rows in four and judged on the fourth. They show which
+            columns move together, not a rule the rows follow.
+          </p>
+          <ul id="trends-list" class="almost"></ul>
         </details>
         <p id="independent" class="muted"></p>
       </section>

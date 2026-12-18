@@ -10,11 +10,14 @@ import type {
   Domain,
   Explained,
   ExplainOptions,
+  Exported,
+  ExportTarget,
   FitReport,
   RecheckReport,
   Request,
   Response,
   SearchEvent,
+  Trend,
   ChartData,
   ChartItem,
 } from "./types";
@@ -234,6 +237,16 @@ export class Engine {
    */
   chart(derived: ChartItem, view?: string, window?: [number, number, number, number]): Promise<ChartData> {
     return this.main.call({ kind: "chart", options: { derived, view, window } });
+  }
+
+  /** Approximate trends of the columns that none of `derived` explains. */
+  trends(ignore: string[], derived: Derived[]): Promise<Trend[]> {
+    return this.main.call({ kind: "trends", options: { ignore, derived } });
+  }
+
+  /** Formulas as one piece of code to paste: an SQL query on `table`, a Python function or Excel formulas. */
+  renderExport(target: ExportTarget, exported: Exported[], table: string): Promise<string> {
+    return this.main.call({ kind: "render_export", target, exported, table });
   }
 
   /** The domains of the built-in formula library. */

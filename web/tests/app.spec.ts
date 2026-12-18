@@ -580,3 +580,45 @@ test("finds Kepler's third law in the exoplanet example with a tolerance", async
   const period = page.locator('#cards article[data-column="period"]');
   await expect(period).toContainText("semimajoraxis^1.5 / sqrt(hoststar_mass)", { timeout: 60_000 });
 });
+
+test("copies the formulas as SQL, Python and Excel", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const vat = page.locator('article[data-column="vat"]');
+  await expect(vat).toContainText("vat = 0.21 * net", { timeout: 45_000 });
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+
+  await vat.locator(".copy-as").getByRole("button", { name: "SQL" }).click();
+  await expect(vat.locator(".copy-status")).toHaveText("Copied the SQL formula.");
+  // Rounded to cents, as the file writes the VAT.
+  expect(await clipboard()).toBe('ROUND((0.21 * "net"), 2)');
+  await vat.locator(".copy-as").getByRole("button", { name: "Excel" }).click();
+  // net is column G of the file.
+  expect(await clipboard()).toContain("0.21 * G2");
+
+  // Every formula at once: one SELECT, one pandas function.
+  const all = page.locator("#copy-all");
+  await all.getByRole("button", { name: "SQL" }).click();
+  await expect(all.locator(".copy-status")).toContainText("as SQL");
+  const sql = await clipboard();
+  expect(sql).toContain("SELECT");
+  expect(sql).toContain("vat_regrex");
+  expect(sql).toMatch(/FROM "?invoices"?;/);
+  await all.getByRole("button", { name: "Python (pandas)" }).click();
+  await expect(all.locator(".copy-status")).toContainText("as Python");
+  expect(await clipboard()).toContain("def add_regrex_columns(df):");
+});
+
+test("shows the trends of a table with no formula", async ({ page }) => {
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("../public/examples/tips.csv", import.meta.url)));
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const trends = page.locator("#trends");
+  await expect(trends).toBeVisible({ timeout: 45_000 });
+  await trends.locator("summary").click();
+  await expect(trends.locator("li").first()).toContainText("≈");
+  await expect(trends).toContainText("total_bill");
+  await expect(trends).toContainText(/explains \d+% of it/);
+});

@@ -77,7 +77,7 @@ export const EXAMPLES: ExampleGroup[] = [
       {
         file: "tips.csv",
         title: "Restaurant tips",
-        finds: "Nothing: no column is computed from the others, and Regrex says so",
+        finds: "No formula: no column is computed from the others, and Regrex says so, with the trends between them",
         source: "seaborn tips dataset",
       },
     ],

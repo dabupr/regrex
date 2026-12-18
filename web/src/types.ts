@@ -181,6 +181,28 @@ export interface Derived {
   equivalent?: { column: string; formula: string }[];
   /** For a product with a 0/1 column, the formula where that column is 1 (it is 0 elsewhere). */
   when?: { column: string; formula: string };
+  /** The formula as code, for the "Copy as" menu (set by the engine for formulas found on all rows). */
+  export?: Partial<Record<ExportTarget, Exported>>;
+}
+
+/** An approximate relation of a column no formula explains (`trends` of a scan report). */
+export interface Trend {
+  column: string;
+  formula: string;
+  inputs: string[];
+  r2_holdout: number;
+  typical_error: number;
+  rows: number;
+}
+
+/** A language the formulas can be copied as. */
+export type ExportTarget = "sql" | "python" | "excel";
+
+/** One formula as code: `code` is missing when it cannot be exported, and `note` says why. */
+export interface Exported {
+  column: string;
+  code?: string;
+  note?: string;
 }
 
 /**
@@ -353,6 +375,8 @@ export type Request =
   | { kind: "prepare_charts" }
   | { kind: "chart"; options: { derived: ChartItem; view?: string; window?: [number, number, number, number] } }
   | { kind: "domains" }
+  | { kind: "trends"; options: { ignore: string[]; derived: Derived[] } }
+  | { kind: "render_export"; target: ExportTarget; exported: Exported[]; table: string }
   | { kind: "check_report"; report: string; name: string }
   | { kind: "review"; options: { ignore: string[]; derived?: Derived[] } };
 

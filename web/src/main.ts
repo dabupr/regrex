@@ -9,6 +9,8 @@ import type {
   DatasetInfo,
   Derived,
   ExplainOptions,
+  Exported,
+  ExportTarget,
   Known,
   NearMiss,
   OtherFormula,
@@ -16,6 +18,7 @@ import type {
   RecheckReport,
   SearchEvent,
   TextRelation,
+  Trend,
 } from "./types";
 import {
   ADVANCED,
@@ -67,6 +70,10 @@ const ui = {
   copiesCount: $("copies-count"),
   copiesList: $("copies-list"),
   download: $<HTMLButtonElement>("download"),
+  copyAll: $<HTMLDivElement>("copy-all"),
+  trends: $<HTMLDetailsElement>("trends"),
+  trendsCount: $<HTMLSpanElement>("trends-count"),
+  trendsList: $<HTMLUListElement>("trends-list"),
   summary: $("summary"),
   suspicious: $("suspicious"),
   suspiciousTable: $<HTMLTableElement>("suspicious-table"),
@@ -137,6 +144,8 @@ interface State {
   allForms?: Derived[];
   /** Formulas found but not reported, best first. */
   nearMisses: NearMiss[];
+  /** Approximate relations of the columns with no formula. */
+  trends?: Trend[];
   /** The options of the last scan, to search part of the rows again. */
   options?: ReturnType<typeof scanOptions>;
   suspects: Suspect[];
@@ -724,6 +733,7 @@ async function scanAll() {
     if (stopped) await engine.load(name, bytes, sheet);
     if (state.name === name) {
       state.suspects = await findSuspects(stopped ? state.derived : (state.allForms ?? state.derived));
+      state.trends = await engine.trends(ignore, state.allForms ?? state.derived);
       if (stopped) {
         state.derived = inOrder();
         state.nearMisses = nearInOrder();
@@ -743,6 +753,26 @@ async function scanAll() {
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
   }
+}
+
+/** The approximate trends of the columns with no formula. */
+function renderTrends(trends: Trend[]) {
+  ui.trends.hidden = trends.length === 0;
+  ui.trendsCount.textContent = `(${trends.length})`;
+  ui.trendsList.replaceChildren(
+    ...trends.map((t) =>
+      el(
+        "li",
+        {},
+        el("span", { class: "formula-inline" }, columnName(t.column), " ≈ ", ...painted(t.formula)),
+        el(
+          "span",
+          { class: "muted" },
+          `  explains ${Math.round(100 * t.r2_holdout)}% of it, typical error ±${t.typical_error.toLocaleString()}`,
+        ),
+      ),
+    ),
+  );
 }
 
 /**
@@ -1198,6 +1228,8 @@ function derivedCard(d: Derived): HTMLElement {
           el("p", { class: "muted" }, `Rows ${list}.`),
         ),
       );
+      const copy = copyMenu(d);
+      if (copy) card.append(copy);
       card.append(chartToggle(d));
       return card;
     }
@@ -1222,11 +1254,82 @@ function derivedCard(d: Derived): HTMLElement {
       ),
     );
   }
+  const copy = copyMenu(d);
+  if (copy) card.append(copy);
   card.append(chartToggle(d));
   return card;
 }
 
 const ORDINALS = ["Second", "Third", "Fourth", "Fifth"];
+
+/** The languages of the "Copy as" menus, with their button labels. */
+const EXPORT_TARGETS: [ExportTarget, string][] = [
+  ["sql", "SQL"],
+  ["python", "Python (pandas)"],
+  ["excel", "Excel"],
+];
+
+/** Copies `text`, saying in `status` whether it worked. */
+async function copyText(text: string, status: HTMLElement, what: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    status.textContent = `Copied ${what}.`;
+  } catch {
+    status.textContent = "Could not copy: the browser refused access to the clipboard.";
+  }
+}
+
+/** A "Copy as" menu: the formula as SQL, Python or an Excel formula for row 2. */
+function copyMenu(d: Derived): HTMLElement | null {
+  const ex = d.export;
+  if (!ex) return null;
+  const status = el("span", { class: "muted copy-status", role: "status" });
+  const buttons = EXPORT_TARGETS.map(([target, label]) => {
+    const item = ex[target];
+    const button = el("button", { type: "button", class: "small" }, label);
+    if (!item?.code) {
+      button.disabled = true;
+      button.title = item?.note ?? "Not exportable";
+    } else {
+      button.title = item.note ? `${item.code}\n(${item.note})` : item.code;
+      button.addEventListener("click", () => copyText(item.code as string, status, `the ${label} formula`));
+    }
+    return button;
+  });
+  const reason = EXPORT_TARGETS.map(([t]) => ex[t]).find((x) => x && !x.code)?.note;
+  return el(
+    "div",
+    { class: "copy-as" },
+    el("span", { class: "muted" }, "Copy as "),
+    ...buttons,
+    " ",
+    status,
+    ...(reason ? [el("span", { class: "muted" }, ` (${reason})`)] : []),
+  );
+}
+
+/** "Copy all as": every formula found as one SQL query, Python function or list of Excel formulas. */
+function renderCopyAll() {
+  const any = state?.derived.some((d) => d.export) ?? false;
+  ui.copyAll.hidden = !any;
+  if (!any) return;
+  const status = el("span", { class: "muted copy-status", role: "status" });
+  const buttons = EXPORT_TARGETS.map(([target, label]) => {
+    const button = el("button", { type: "button", class: "small" }, label);
+    button.addEventListener("click", async () => {
+      if (!state) return;
+      const exported = state.derived.flatMap((d) => (d.export?.[target] ? [d.export[target] as Exported] : []));
+      const table = state.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]/g, "_") || "data";
+      try {
+        await copyText(await engine.renderExport(target, exported, table), status, `${exported.length} formulas as ${label}`);
+      } catch (e) {
+        status.textContent = `Could not write the code: ${(e as Error).message}`;
+      }
+    });
+    return button;
+  });
+  ui.copyAll.replaceChildren(el("span", { class: "muted" }, "Copy all formulas as "), ...buttons, " ", status);
+}
 
 /** A "Chart" section that plots the file against the formula when opened. */
 function chartToggle(d: Derived): HTMLElement {
@@ -1283,7 +1386,9 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
   renderCopies(copies);
   renderTextRelations();
   renderNearMisses(state.nearMisses);
+  renderTrends(state.trends ?? []);
   renderGraph(main);
+  renderCopyAll();
   const found = new Set(state.derived.flatMap((d) => [d.column, ...(d.equivalent ?? []).map((e) => e.column)]));
   const rest = columns.filter((c) => !found.has(c));
   const notes = rest.length ? [`No formula found for: ${rest.join(", ")}.`] : [];
@@ -1423,8 +1528,10 @@ function download() {
     rows: state.info.rows,
     columns: state.info.columns.map((c) => c.name),
     skipped_columns: state.info.skipped,
-    derived: state.derived,
+    // The code of the "Copy as" menus is not part of the report.
+    derived: state.derived.map(({ export: _code, ...d }) => d),
     near_misses: state.nearMisses,
+    trends: state.trends ?? [],
     // Checking the report later uses the same tolerance.
     ...(settings.advanced.rel_tolerance > ADVANCED_DEFAULTS.rel_tolerance ? { tolerance: settings.advanced.rel_tolerance } : {}),
   };

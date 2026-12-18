@@ -789,6 +789,23 @@ impl Dataset {
         serde_json::to_string(&json).map_err(js_error)
     }
 
+    /// Approximate trends of the columns no formula explains (see
+    /// [`regrex_core::trends`]), as a JSON array of
+    /// [`regrex_io::report::TrendJson`]: `derived` in the options are the
+    /// formulas found by every worker, which the trends leave out.
+    pub fn trends(&self, options_json: &str) -> Result<String, JsError> {
+        let options: ReviewOptions = parse_options(options_json)?;
+        let table = self.table_without(&options.ignore, None);
+        let derived: Vec<DerivedColumn> = options
+            .derived
+            .iter()
+            .flatten()
+            .filter_map(|item| item.rebuild(&table))
+            .collect();
+        let trends = regrex_io::report::TrendJson::all(&table, &derived);
+        serde_json::to_string(&trends).map_err(js_error)
+    }
+
     /// Candidate formulas for `target`, as a fit report in JSON.
     pub fn fit(&self, target: &str, options_json: &str) -> Result<String, JsError> {
         self.fit_inner(target, options_json).map_err(js_error)
@@ -935,8 +952,27 @@ impl Dataset {
             cache.1.retain(|d| d.target != target);
             cache.1.extend(found.clone());
         }
-        let json = found.map(|d| DerivedJson::new(table, &d));
+        let json = found.map(|d| {
+            let mut json = serde_json::to_value(DerivedJson::new(table, &d)).expect("serializable");
+            json["export"] = self.export_json(table, &d);
+            json
+        });
         serde_json::to_string(&json).map_err(js_error)
+    }
+
+    /// The formula of `d` as SQL, Python and Excel (each an
+    /// [`regrex_io::export::Exported`]), for the page's "Copy as" menu.
+    fn export_json(&self, table: &regrex_core::Table, d: &DerivedColumn) -> serde_json::Value {
+        use regrex_io::export::{export_on, Target};
+        let mut out = serde_json::Map::new();
+        for target in [Target::Sql, Target::Python, Target::Excel] {
+            let exported = export_on(&self.loaded, table, std::slice::from_ref(d), target);
+            out.insert(
+                target.name().to_string(),
+                serde_json::to_value(&exported[0]).expect("serializable"),
+            );
+        }
+        serde_json::Value::Object(out)
     }
 
     /// [`Dataset::table_without`] for explaining `column`: the same table
@@ -1328,6 +1364,47 @@ struct LibraryDomain<'a> {
 struct LibraryJson<'a> {
     domains: Vec<LibraryDomain<'a>>,
     formulas: Vec<LibraryFormula<'a>>,
+}
+
+/// Exported formulas (the `export.<target>` of several derived columns)
+/// as one piece of code to paste: an SQL query on `table_name`, a Python
+/// function or a list of Excel formulas (see [`regrex_io::export::render`]).
+#[wasm_bindgen]
+pub fn render_export(
+    target: &str,
+    exported_json: &str,
+    table_name: &str,
+) -> Result<String, JsError> {
+    render_export_inner(target, exported_json, table_name).map_err(js_error)
+}
+
+fn render_export_inner(
+    target: &str,
+    exported_json: &str,
+    table_name: &str,
+) -> Result<String, String> {
+    let target = regrex_io::export::Target::parse(target)?;
+    let exported: Vec<ExportedJson> =
+        serde_json::from_str(exported_json).map_err(|e| e.to_string())?;
+    let exported: Vec<regrex_io::export::Exported> = exported
+        .into_iter()
+        .map(|e| regrex_io::export::Exported {
+            column: e.column,
+            code: e.code,
+            note: e.note,
+        })
+        .collect();
+    Ok(regrex_io::export::render(&exported, target, table_name))
+}
+
+/// A [`regrex_io::export::Exported`] as the page sends it back.
+#[derive(Deserialize)]
+struct ExportedJson {
+    column: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// The built-in library of known formulas, as JSON: `{domains, formulas}`.

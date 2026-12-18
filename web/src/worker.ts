@@ -1,6 +1,6 @@
 // Runs the Rust engine off the main thread so the page stays responsive.
 
-import init, { Dataset, library } from "./wasm/regrex_wasm.js";
+import init, { Dataset, library, render_export } from "./wasm/regrex_wasm.js";
 import type { Request, Response } from "./types";
 
 const ready = init();
@@ -55,6 +55,10 @@ function handle(req: Request, id: number): unknown {
     }
     case "check_report":
       return JSON.parse(need().check_report(req.report, req.name));
+    case "trends":
+      return JSON.parse(need().trends(JSON.stringify(req.options)));
+    case "render_export":
+      return render_export(req.target, JSON.stringify(req.exported), req.table);
     case "domains":
       return (JSON.parse(library()) as { domains: unknown[] }).domains;
   }
