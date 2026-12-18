@@ -263,6 +263,15 @@ pub fn search(
         }
     }
 
+    // With units on every column, the relation is one between fewer
+    // dimensionless groups (Buckingham π): search those.
+    if let (Some(dims), Some(target_dim)) = (&config.input_dims, config.target_dim) {
+        if !stop.is_stopped() && !candidates.iter().any(|c| c.within_noise) {
+            let found = pi_search(&ctx, dims, target_dim, &mut front);
+            candidates.extend(found);
+        }
+    }
+
     if config.local_search && !stop.is_stopped() && !candidates.iter().any(|c| c.within_noise) {
         let found = local_search(&ctx, &candidates, &mut front, stop);
         candidates.extend(found);
@@ -1279,6 +1288,103 @@ fn sum_of_squares(residuals: &impl Fn(&[f64], &mut Vec<f64>) -> bool, p: &[f64])
     }
 }
 
+/// The search over the dimensionless groups of the inputs and the target
+/// (see [`crate::units::dimensionless_groups`]), its formulas written back
+/// in the columns: `target = f(π_1, …) / Π x_i^e_i` (#69). Only when there
+/// are fewer groups than inputs, and at least one.
+fn pi_search(
+    ctx: &Context<'_>,
+    dims: &[Dim],
+    target_dim: Dim,
+    front: &mut Front,
+) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let Some(groups) = crate::units::dimensionless_groups(dims, target_dim) else {
+        return out;
+    };
+    let m = groups.groups.len();
+    if m == 0 || m >= ctx.inputs.len() {
+        return out;
+    }
+    let n = ctx.n();
+    let group_exprs: Vec<Expr> = groups.groups.iter().map(|g| monomial(g)).collect();
+    let target_scale = monomial(&groups.target_exponents);
+    let columns: Vec<Vec<f64>> = group_exprs
+        .iter()
+        .map(|g| g.eval(ctx.inputs, &[], n))
+        .collect();
+    let scale = target_scale.eval(ctx.inputs, &[], n);
+    let pi_target: Vec<f64> = ctx.target.iter().zip(&scale).map(|(y, s)| y * s).collect();
+    if columns
+        .iter()
+        .chain([&pi_target])
+        .any(|c| c.iter().any(|v| !v.is_finite()))
+    {
+        return out;
+    }
+    let mut sub = ctx.config.clone();
+    sub.input_dims = None;
+    sub.target_dim = None;
+    sub.relative = spans_orders_of_magnitude(&pi_target);
+    let Ok(found) = search(&columns, &pi_target, &sub) else {
+        return out;
+    };
+    for c in found {
+        let in_columns = Expr::binary(
+            BinaryOp::Div,
+            substitute_vars(&c.expr, &group_exprs),
+            target_scale.clone(),
+        );
+        let e = canonicalize(&tidy(&in_columns));
+        if let Some(e) = ctx.refit(&e) {
+            out.extend(ctx.affine_variants(&e, front));
+        }
+    }
+    out
+}
+
+/// `Π x_i^exponents[i]`, as a quotient of the inputs with positive and
+/// negative exponents.
+fn monomial(exponents: &[f64]) -> Expr {
+    let power = |i: usize, e: f64| {
+        if e == 1.0 {
+            Expr::Var(i)
+        } else if e == 0.5 {
+            Expr::unary(UnaryOp::Sqrt, Expr::Var(i))
+        } else if e == 2.0 {
+            Expr::unary(UnaryOp::Square, Expr::Var(i))
+        } else {
+            Expr::binary(BinaryOp::Pow, Expr::Var(i), Expr::Const(e))
+        }
+    };
+    let product = |sign: f64| {
+        exponents
+            .iter()
+            .enumerate()
+            .filter(|(_, &e)| e * sign > 0.0)
+            .map(|(i, &e)| power(i, e * sign))
+            .reduce(|a, b| Expr::binary(BinaryOp::Mul, a, b))
+    };
+    match (product(1.0), product(-1.0)) {
+        (Some(num), Some(den)) => Expr::binary(BinaryOp::Div, num, den),
+        (Some(num), None) => num,
+        (None, Some(den)) => Expr::binary(BinaryOp::Div, Expr::Const(1.0), den),
+        (None, None) => Expr::Const(1.0),
+    }
+}
+
+/// `e` with each variable `j` replaced by `with[j]`.
+fn substitute_vars(e: &Expr, with: &[Expr]) -> Expr {
+    match e {
+        Expr::Var(j) => with[*j].clone(),
+        Expr::Const(_) | Expr::Param(_) => e.clone(),
+        Expr::Unary(op, a) => Expr::unary(*op, substitute_vars(a, with)),
+        Expr::Binary(op, a, b) => {
+            Expr::binary(*op, substitute_vars(a, with), substitute_vars(b, with))
+        }
+    }
+}
+
 /// Formulas the local search starts from, the best scored first.
 const LOCAL_SEEDS: usize = 4;
 /// Rounds of the local search: the best formulas of one round are the
@@ -1658,6 +1764,45 @@ mod tests {
         let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
         assert!(found[0].exact, "{shown:?}");
         assert_eq!(found[0].expr.vars(), vec![0, 1], "{shown:?}");
+    }
+
+    #[test]
+    fn units_reduce_the_search_to_dimensionless_groups() {
+        // A pendulum's period: T = 2 * pi * sqrt(L / g) * (1 + theta^2 / 16),
+        // with a mass that plays no part. Four inputs, but one group
+        // (theta) besides T * sqrt(g / L): too long to enumerate, short in
+        // the groups.
+        use crate::units::Dim;
+        let n = 120;
+        let l: Vec<f64> = (0..n)
+            .map(|i| 0.1 + 0.04 * f64::from((i * 37) % 120))
+            .collect();
+        let g: Vec<f64> = (0..n)
+            .map(|i| 1.0 + 0.2 * f64::from((i * 53) % 113))
+            .collect();
+        let theta: Vec<f64> = (0..n)
+            .map(|i| 0.05 + 0.008 * f64::from((i * 29) % 119))
+            .collect();
+        let mass: Vec<f64> = (0..n)
+            .map(|i| 0.1 + 0.1 * f64::from((i * 17) % 97))
+            .collect();
+        let t: Vec<f64> = (0..n as usize)
+            .map(|i| {
+                2.0 * std::f64::consts::PI
+                    * (l[i] / g[i]).sqrt()
+                    * (1.0 + theta[i] * theta[i] / 16.0)
+            })
+            .collect();
+        let (metre, kg, second) = (Dim::base(0), Dim::base(1), Dim::base(2));
+        let config = SearchConfig {
+            input_dims: Some(vec![metre, metre / second.powi(2), Dim::NONE, kg]),
+            target_dim: Some(second),
+            ..SearchConfig::default()
+        };
+        let found = search(&[l, g, theta, mass], &t, &config).unwrap();
+        let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
+        assert!(found[0].exact, "{shown:?}");
+        assert!(!found[0].expr.vars().contains(&3), "{shown:?}");
     }
 
     #[test]
