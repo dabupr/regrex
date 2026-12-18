@@ -67,15 +67,27 @@ pub struct Exported {
 
 /// Writes each derived column's formula in `target`.
 pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec<Exported> {
+    export_on(loaded, &loaded.table, derived, target)
+}
+
+/// [`export`] for formulas found on `table`, the file's table with some
+/// columns left out (the web app's ignored columns): the columns of
+/// `derived` are indices into `table`, looked up in the file by name.
+pub fn export_on(
+    loaded: &Loaded,
+    table: &Table,
+    derived: &[DerivedColumn],
+    target: Target,
+) -> Vec<Exported> {
     let w = Writer {
         loaded,
-        table: &loaded.table,
+        table,
         target,
     };
     derived
         .iter()
         .map(|d| {
-            let column = loaded.table.names[d.target].clone();
+            let column = table.names[d.target].clone();
             match w.derived(d) {
                 Ok((code, note)) => Exported {
                     column,
