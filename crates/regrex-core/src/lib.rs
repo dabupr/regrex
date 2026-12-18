@@ -60,6 +60,7 @@ pub mod steps;
 pub mod stop;
 pub mod sums;
 pub mod surrogate;
+pub mod trends;
 pub mod units;
 
 pub use error::Error;

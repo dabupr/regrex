@@ -242,6 +242,55 @@ pub fn recheck(
     })
 }
 
+/// The formulas of a saved report that still hold on `loaded`, checked
+/// again on it as by `recheck`, for `regrex fill --report`. Formulas
+/// per regime, between rows or within a margin, and broken ones, are left
+/// out; a second formula for some rows is not in a report's text, so only
+/// the main one is used.
+///
+/// # Errors
+///
+/// Returns a message when `report` is not a Regrex scan or agent report.
+pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColumn>, String> {
+    let mut config = ScanConfig::default();
+    if let Some(t) = report.get("tolerance").and_then(Value::as_f64) {
+        config.rel_tolerance = t;
+    }
+    let table = &loaded.table;
+    let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    for s in saved_formulas(report)? {
+        if s.unsupported.is_some() {
+            continue;
+        }
+        let Some(target) = table.names.iter().position(|n| *n == s.column) else {
+            continue;
+        };
+        let plain = match &s.rounding {
+            Some(r) => s
+                .formula
+                .strip_suffix(r.as_str())
+                .and_then(|f| f.trim_end().strip_suffix(','))
+                .unwrap_or(&s.formula)
+                .trim(),
+            None => s.formula.trim(),
+        };
+        let Ok((expr, unknown)) = parse_template(plain, &names) else {
+            continue;
+        };
+        if !unknown.is_empty() {
+            continue;
+        }
+        let mut found = check_formula(table, target, &expr, &config);
+        found.formula_text = plain.to_string();
+        apply_rounding(table, &mut found);
+        if found.checked > 0 && found.matched as f64 >= BROKEN_SHARE * found.checked as f64 {
+            out.push(found);
+        }
+    }
+    Ok(out)
+}
+
 /// Like the scan: a column written by a rule of its own (truncated, in
 /// steps) keeps as exceptions only the rows that break the rule.
 fn apply_rounding(table: &regrex_core::Table, found: &mut DerivedColumn) {

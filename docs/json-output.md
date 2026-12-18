@@ -106,6 +106,7 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
 | `tolerance` | Only when a relative tolerance was given (`--tolerance`, MCP and Python `tolerance`), for measured data: a row matches when the formula is within this share of its value (`0.01` is 1%), and not only within the column's rounding. Without it only formulas that are exact up to rounding are reported. |
 | `joined` | Only when a second file was given (`--with`, MCP `with`, Python `with_`): its `file` and `name` (a column of it whose name the first file also has is called `column (name)`), the `keys` matched on, `matched_rows` of `rows`, and `repeated_rows`, rows of the second file left out because their keys repeat an earlier row. When the files share no key but both give coordinates, each row of the smaller file is matched to the nearest point of the other one (among rows with the same shared text columns): `keys` then ends with the coordinates, as `(x, y) ~ (geom#x, geom#y)`, `rows` counts the rows of the smaller file and `median_distance` gives the median distance between matched points. When the other file is a line with a chainage (a track every metre with its PK), `along` names the columns added with where each point falls along it and how far to its right, such as `pk along line` and `side of line`. |
 | `near_misses[]` | Formulas the scan found but did not report, most rows matched first (at most 3 per column): where to look next. Each has `column`, `formula`, `inputs`, `complexity`, `matched_rows`, `checked_rows`, `match_ratio`; `reason`, why it was not reported: `coverage` (too few rows match), `usual_value` (right mostly where the column has its most common value, often 0) `no_split_rule` (it fits the rows that break the column's first formula, but no other column tells them apart) or `other_values` (the column holds one value, often 0, on most rows, and the formula is for the other rows: `checked_rows` counts only those); `reason_text`, the same in words; `holds_when`, a rule on another column that picks out the rows where it holds (`column`, `rule`, `accuracy`) or `null`; `regime`, the regime it was searched within, or `null`; `missed_count`, the checked rows where it fails, and `missed_rows`, the first 20 of them. Only formulas that hold on at least half of the rows they were checked on (and of the rows that differ from the column's most common value) are kept. |
+| `trends[]` | For measurement columns with no formula, the best simple approximate relation with one or two other measurements, when it explains at least 40% of the column on held-out rows: `column`, `formula` (a line in one or two inputs, `a * x^b` or `a + b * log(x)`, with 3 significant digits), `inputs`, `r2_holdout` (share of the variation explained on every fourth row, which the fit did not see), `typical_error` (median absolute error there, in the column's units) and `rows`. Each pair of columns is said once. Identifiers, orders, codes and columns with fewer than 10 values are left out, as are columns computed from the target. A trend is a correlation, never a formula. Absent when there is none. |
 | `not_found[]` | Each column that was searched without finding a formula: `column`, and `inputs_tried`, the columns tried as its inputs (the ones that predict it best, at most 5 and sometimes one more). A formula over any other column cannot have been found. Constants, flags (two values) and copies are not searched, so they are not listed. |
 | `derived[].known` | The formula from the [library of known formulas](https://dabupr.github.io/regrex/library.html) that the column follows, or `null`. |
 | `known.id`, `known.name`, `known.domain` | Which library formula it is; see `crates/regrex-formulas/library/`. |
@@ -131,6 +132,7 @@ Returned by `regrex scan --agent` and the `scan_dataset` tool with `"format": "a
 | `columns[]` | Every column of the file, in order: `name`; `kind`, `number` or `text`; `read_as` when the cells were converted (`times as minutes`); `distinct` values (counted up to 1000); `missing` cells; `min` and `max` for numbers; `increasing` (a row number, an ID or a distance along a line); `searched`, and `not_searched` when it was not: `text`, `constant`, `flag` (two values), `copy` or `not_requested`. |
 | `found[]` | Each formula: `column`, `formula`, `inputs`, `complexity`, `matched_rows`, `checked_rows`; `exact`, whether it gives the exact values rather than values within rounding; `max_error` and `median_error`, the largest and median absolute difference on the matched rows; `copy_of`; `known`, the id of the library formula it is; `other`, a second formula with its number of `rows` and the rule (`when`) that picks them out; `more`, further formulas shaped like `other` (only with `max_formulas` above 2); `wrong_count`, the rows that follow neither, and `wrong`, the first 10 with `actual`, `expected` and the `likely` mistake; `equivalent`, the same relation solved for its other columns (as `"m = target / (g * z)"`), which are not listed apart; `checked_range` and `when`, as in the scan report. |
 | `near_misses[]` | As in the scan report, with `holds_when` as the rule's text and at most 10 `missed_rows`. |
+| `trends[]` | As in the scan report. |
 | `unexplained[]` | Columns searched without a formula, with the `inputs_tried`. |
 | `notes` | A few sentences on how to read the report. |
 
@@ -202,6 +204,25 @@ Returned by `regrex check FILE --report SAVED.json --json`, the `check_report` t
 | `checks[].match_ratio_before`, `checks[].match_ratio` | Share of rows the formula matched in the saved report, and now. |
 | `checks[].outside_range` | Data rows of the new file with an input outside the `checked_range` the saved report gives for the formula: whether or not the formula holds there, it was never checked on such values. Absent when there are none, or when the saved report has no `checked_range`. |
 | `checks[].result` | The check on the new file, with the same fields as a derived column of a scan report: the rows that break the formula and their diagnosis (`used 0.23 instead of 0.21`). |
+
+## Fill summary
+
+Returned by `regrex fill FILE --json` instead of the repaired file: one entry per formula, saying what was done to its column.
+
+```json
+[
+  { "column": "total", "formula": "vat + net", "filled": 2, "breaks": 1, "breaks_rows": [31], "replaced": 0 },
+  { "column": "price", "formula": "(total - vat) / qty", "filled": 0, "breaks": 0, "replaced": 0, "skipped": "the formula is only doubtful: …" }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `filled` | Empty cells filled from the formula. |
+| `breaks`, `breaks_rows` | Cells whose value breaks the formula, and the data rows (from 1) of the first 20. |
+| `replaced` | Cells that broke the formula and were replaced (`--overwrite`). |
+| `ambiguous` | Cells that broke the formula but were left as they are with `--overwrite`: their row breaks other formulas too and the wrong cell cannot be told, or replacing it would break a formula that holds there. Absent when 0. |
+| `skipped` | Why the column was left as it is: confidence below `--min-confidence`, a formula between consecutive rows, constants fitted per run, or values read from text. |
 
 ## Formula syntax
 

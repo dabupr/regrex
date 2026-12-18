@@ -40,7 +40,7 @@ relations = [{ columns = ["target", "m", "g", "z"], formula = "m * g * z" }]
 
 [[file]]
 path = "data/feynman_I_15_3x.csv"
-relations = [{ columns = ["target", "x", "u", "c", "t"], formula = "(x - u*t) / sqrt(1 - u^2/c^2)", found = false }]
+relations = [{ columns = ["target", "x", "u", "c", "t"], formula = "(x - u*t) / sqrt(1 - u^2/c^2)" }]
 
 [[file]]
 path = "data/feynman_I_29_4.csv"

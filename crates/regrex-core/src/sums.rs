@@ -625,7 +625,13 @@ fn sparse_quotient_inside(
         })
         .collect();
     let tolerance = row_tolerance(table, target, config);
-    let max_terms = QUOTIENT_TERMS;
+    // Under a square root, the numerator may be the square of a sum of
+    // two terms, which takes three: `(x - u * t)^2 / (1 - u^2 / c^2)`.
+    let max_terms = if outer == Some(UnaryOp::Sqrt) {
+        QUOTIENT_TERMS + 1
+    } else {
+        QUOTIENT_TERMS
+    };
     // `Q = 1 + b * s`: any other denominator `a * s1 + b * s2` is that
     // one divided by `a * s1` (`(r1 + m2 * r2 / m1) / (1 + m2 / m1)`).
     let s0: &Term = &Vec::new();
@@ -705,7 +711,33 @@ fn sparse_quotient_inside(
             && numerator.len() == 1
             && numerator[0].0 > 0.0
             && numerator[0].1.iter().all(|f| f.1 % 2 == 0);
-        let formula = if square {
+        let binomial = (outer == Some(UnaryOp::Sqrt) && !square)
+            .then(|| square_of_two(&numerator))
+            .flatten();
+        let found_binomial = binomial.is_some();
+        let formula = if let Some((a, b)) = binomial {
+            let q: Vec<(f64, Term)> = std::iter::once((1.0, s0.clone()))
+                .chain(parts.iter().filter(|x| x.2).map(|x| (x.0, x.1.clone())))
+                .collect();
+            // The sign of the sum is the column's: try it both ways round.
+            let root = Expr::unary(UnaryOp::Sqrt, sum_expr(&q));
+            let one = Expr::binary(
+                BinaryOp::Div,
+                sum_expr(&[a.clone(), b.clone()]),
+                root.clone(),
+            );
+            let other = Expr::binary(
+                BinaryOp::Div,
+                sum_expr(&[(-a.0, a.1.clone()), (-b.0, b.1.clone())]),
+                root,
+            );
+            let count = |f: &Expr| matching_rows(f, table, &fit, y_all, &tolerance).len();
+            if count(&one) >= count(&other) {
+                one
+            } else {
+                other
+            }
+        } else if square {
             let half: Term = numerator[0].1.iter().map(|&(c, p)| (c, p / 2)).collect();
             let q: Vec<(f64, Term)> = std::iter::once((1.0, s0.clone()))
                 .chain(parts.iter().filter(|x| x.2).map(|x| (x.0, x.1.clone())))
@@ -720,8 +752,11 @@ fn sparse_quotient_inside(
         };
         let formula = crate::simplify::canonicalize(&formula);
         let matched = matching_rows(&formula, table, rows, y_all, &tolerance);
-        ((matched.len() as f64) >= config.min_match * rows.len() as f64)
-            .then_some((formula, matched, square))
+        ((matched.len() as f64) >= config.min_match * rows.len() as f64).then_some((
+            formula,
+            matched,
+            square || found_binomial,
+        ))
     };
     // One term of `Q` besides `s0`, tried in turn: with two, they can
     // nearly cancel `s0` and make `Q`, and so `y * Q - P`, close to 0
@@ -745,6 +780,58 @@ fn sparse_quotient_inside(
         }
     }
     first
+}
+
+/// The two terms `(a, s)`, `(b, t)` of a numerator `c1 * s^2 + c2 * s * t +
+/// c3 * t^2` that is the square `(a * s + b * t)^2`, when it is one (`c2` is
+/// `2 * a * b` within a millionth; the signs of `a` and `b` are left to the
+/// caller to pick).
+fn square_of_two(numerator: &[&(f64, Term, bool)]) -> Option<((f64, Term), (f64, Term))> {
+    if numerator.len() != 3 {
+        return None;
+    }
+    let half = |t: &Term| -> Option<Term> {
+        t.iter()
+            .all(|f| f.1 % 2 == 0)
+            .then(|| t.iter().map(|&(c, p)| (c, p / 2)).collect())
+    };
+    let canonical = |t: &Term| {
+        let mut t = t.clone();
+        t.retain(|f| f.1 != 0);
+        t.sort_unstable();
+        t
+    };
+    for i in 0..3 {
+        for j in i + 1..3 {
+            let k = 3 - i - j;
+            let (p, q, m) = (numerator[i], numerator[j], numerator[k]);
+            if p.0 <= 0.0 || q.0 <= 0.0 {
+                continue;
+            }
+            let (Some(s), Some(t)) = (half(&p.1), half(&q.1)) else {
+                continue;
+            };
+            // s * t, as a term.
+            let mut st: Term = s.clone();
+            for &(c, e) in &t {
+                match st.iter_mut().find(|f| f.0 == c) {
+                    Some(f) => f.1 += e,
+                    None => st.push((c, e)),
+                }
+            }
+            if canonical(&st) != canonical(&m.1) {
+                continue;
+            }
+            let (a, b) = (p.0.sqrt(), q.0.sqrt());
+            let cross = 2.0 * a * b;
+            if (m.0.abs() - cross).abs() > 1e-6 * cross {
+                continue;
+            }
+            let b = if m.0 < 0.0 { -b } else { b };
+            return Some(((a, s), (b, t)));
+        }
+    }
+    None
 }
 
 /// The unit-length `vectors`, their Gram matrix and their products with
@@ -910,6 +997,25 @@ fn beam_search<R>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_numerator_that_is_the_square_of_two_terms() {
+        // x^2 - 2 * x * u * t + u^2 * t^2 = (x - u * t)^2, columns 0..3.
+        let parts = [
+            (1.0, vec![(0, 2)], false),
+            (-2.0, vec![(0, 1), (1, 1), (3, 1)], false),
+            (1.0, vec![(1, 2), (3, 2)], false),
+        ];
+        let refs: Vec<&(f64, Term, bool)> = parts.iter().collect();
+        let ((a, s), (b, t)) = square_of_two(&refs).expect("a square");
+        assert_eq!((a, s), (1.0, vec![(0, 1)]));
+        assert_eq!((b, t), (-1.0, vec![(1, 1), (3, 1)]));
+        // 2.5 times the cross term is no square.
+        let mut wrong = parts.clone();
+        wrong[1].0 = -2.5;
+        let refs: Vec<&(f64, Term, bool)> = wrong.iter().collect();
+        assert!(square_of_two(&refs).is_none());
+    }
+
     use super::*;
 
     fn table(names: &[&str], columns: Vec<Vec<f64>>, decimals: Vec<Option<u32>>) -> Table {

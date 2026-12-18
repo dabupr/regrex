@@ -71,6 +71,8 @@ What makes a good formula:
 
 A file of a new domain is welcome too: copy the header of an existing one and add it to the table in the library README.
 
+Looking for a place to start? The issues labelled [`good first issue`](https://github.com/dabupr/regrex/labels/good%20first%20issue) each ask for about ten formulas of one field (photography, agriculture, cooking, sports statistics), with candidates listed.
+
 Not sure how to write a formula? Open an issue with the **Add a known formula** template (one formula) or **Add formulas from my field** (a list), and someone will help.
 
 ## Before opening a pull request

@@ -753,3 +753,133 @@ fn a_finished_scan_has_no_partial_note_and_no_progress_when_piped() {
         assert!(!ok, "--time-limit {bad} must fail: {stderr}");
     }
 }
+
+/// `invoices.csv` with the `total` of two rows emptied and one `vat` made
+/// wrong, in a fresh temporary folder.
+fn damaged_invoices(name: &str) -> (std::path::PathBuf, Vec<Vec<String>>) {
+    let dir = std::env::temp_dir().join(format!("regrex-fill-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/invoices.csv"),
+    )
+    .unwrap();
+    let original: Vec<Vec<String>> = text
+        .lines()
+        .map(|l| l.split(',').map(str::to_string).collect())
+        .collect();
+    let mut damaged = original.clone();
+    damaged[3][8].clear();
+    damaged[20][8].clear();
+    damaged[10][7] = "99.99".into();
+    let body: Vec<String> = damaged.iter().map(|r| r.join(",")).collect();
+    let path = dir.join("invoices.csv");
+    std::fs::write(&path, body.join("\n") + "\n").unwrap();
+    (path, original)
+}
+
+#[test]
+fn fill_repairs_missing_cells_and_flags_wrong_ones() {
+    let (path, original) = damaged_invoices("plain");
+    let out = path.with_file_name("filled.csv");
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--ignore",
+        "invoice",
+        "--flag",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("total = "), "{stdout}");
+    assert!(stdout.contains("2 filled"), "{stdout}");
+    let filled = std::fs::read_to_string(&out).unwrap();
+    let rows: Vec<Vec<&str>> = filled.lines().map(|l| l.split(',').collect()).collect();
+    let flag = rows[0].iter().position(|h| *h == "total_regrex").unwrap();
+    let vat_flag = rows[0].iter().position(|h| *h == "vat_regrex").unwrap();
+    for r in [3, 20] {
+        assert_eq!(rows[r][8], original[r][8], "row {r}: {filled}");
+        assert_eq!(rows[r][flag], "filled");
+    }
+    assert_eq!(rows[10][7], "99.99", "kept without --overwrite");
+    assert_eq!(rows[10][vat_flag], "breaks");
+
+    // Scanning the damaged file finds `vat = total - net` and `total = net +
+    // vat`, which both break on the wrong row: --overwrite cannot tell the
+    // wrong cell and leaves it. To stdout, summary on stderr.
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--ignore",
+        "invoice",
+        "--overwrite",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("not replaced"), "{stderr}");
+    let rows: Vec<Vec<&str>> = stdout.lines().map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows[0].len(), original[0].len(), "no flag columns");
+    assert_eq!(rows[10][7], "99.99");
+    assert_eq!(rows[3][8], original[3][8]);
+}
+
+#[test]
+fn fill_uses_a_saved_report_and_refuses_two_files() {
+    let (path, original) = damaged_invoices("report");
+    let report = path.with_file_name("report.json");
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/invoices.csv",
+        "--ignore",
+        "invoice",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    std::fs::write(&report, stdout).unwrap();
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let columns: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let column = |name: &str| {
+        columns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["column"] == name)
+            .unwrap_or_else(|| panic!("{name}: {stdout}"))
+            .clone()
+    };
+    assert_eq!(column("total")["filled"], 2, "{stdout}");
+    assert!(column("vat")["breaks_rows"]
+        .as_array()
+        .unwrap()
+        .contains(&10.into()));
+
+    // The saved `vat = 0.21 * net` tells the wrong cell: --overwrite puts
+    // it back, and leaves the total that agrees with it.
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert!(ok, "{stderr}");
+    let rows: Vec<Vec<&str>> = stdout.lines().map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows[10][7], original[10][7]);
+    assert_eq!(rows[10][8], original[10][8]);
+    assert_eq!(rows[3][8], original[3][8]);
+
+    let (ok, _, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--with",
+        "tests/invoices.csv",
+    ]);
+    assert!(!ok);
+    assert!(stderr.contains("--with"), "{stderr}");
+}

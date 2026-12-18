@@ -32,6 +32,7 @@ pub mod operators;
 pub use join::{join, Joined};
 pub mod describe;
 pub mod export;
+pub mod fill;
 pub mod open;
 pub mod recheck;
 pub use open::{open, JoinedJson, Opened};
