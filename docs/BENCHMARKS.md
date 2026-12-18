@@ -94,6 +94,10 @@ With noise no formula fits exactly, so Regrex estimates how much noise the targe
 
 Of the 45 misses, 12 are still accurate (R² ≥ 0.999) with a formula that is not the true one, such as `m_0 * v / cos(v / c)` for `m_0 * v / sqrt(1 - v^2 / c^2)`. The rest are nested formulas such as Planck's law, with a sum inside an exponential, and products of three or more factors that are themselves sums.
 
+## AI agents with and without Regrex
+
+[`benchmarks/agents`](../benchmarks/agents) asks a model the same question on eight files (invoices, a tax change, diamonds, three Feynman equations, tips and mpg): which columns are computed, with what formula, and which rows are wrong. It answers once with Python only and once with the Regrex MCP server, and each answer is scored against the planted relations and wrong cells. It needs an API key, so it is run by hand; results will be listed here with the model and the date.
+
 ## How to compare with other tools
 
 The example writes a Markdown table, so it is easy to rerun after a change. To compare with tools such as [PySR](https://github.com/MilesCranmer/PySR) or [gplearn](https://github.com/trevorstephens/gplearn), use the same rows (the generator is a SplitMix64 seeded per equation) and the same recovery test. Contributions of such comparisons are welcome; please include the versions and settings used.

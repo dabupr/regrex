@@ -1,0 +1,64 @@
+# The questions of the agent benchmark (#135): one per file, the same for
+# the model alone and the model with Regrex.
+#
+# `relations` are the sets of columns that one true formula links, as in
+# `../expected.toml`: a formula the model gives counts for a relation when
+# it holds on the file and every column it uses belongs to that relation.
+# Any other formula is a false positive. `wrong_cells` are the cells
+# planted wrong in the file (rows counted from 1 after the header).
+# `ignore` columns are named in the question as identifiers.
+
+[[case]]
+file = "../../examples/data/invoices.csv"
+ignore = ["invoice"]
+relations = [
+  ["subtotal", "price", "quantity"],
+  ["discount_pct", "subtotal", "net"],
+  ["net", "vat", "total"],
+]
+wrong_cells = [{ row = 17, column = "total" }, { row = 42, column = "vat" }]
+
+[[case]]
+file = "../../examples/data/tax_change.csv"
+ignore = []
+relations = [["year", "invoice"], ["vat", "net", "year"]]
+wrong_cells = []
+
+[[case]]
+file = "../data/diamonds_2000.csv"
+ignore = []
+relations = [["depth", "x", "y", "z"]]
+wrong_cells = []
+
+[[case]]
+file = "../data/feynman_I_12_4.csv"
+ignore = []
+relations = [["target", "q1", "epsilon", "r"]]
+wrong_cells = []
+
+[[case]]
+file = "../data/feynman_I_10_7.csv"
+ignore = []
+relations = [["target", "m_0", "v", "c"]]
+wrong_cells = []
+
+[[case]]
+file = "../data/feynman_II_11_27.csv"
+ignore = []
+relations = [["target", "n", "alpha", "epsilon", "Ef"]]
+wrong_cells = []
+
+# Classic tables where no column is computed from the others: any formula
+# is a false positive.
+
+[[case]]
+file = "../data/tips.csv"
+ignore = []
+relations = []
+wrong_cells = []
+
+[[case]]
+file = "../data/mpg.csv"
+ignore = []
+relations = []
+wrong_cells = []
