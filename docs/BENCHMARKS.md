@@ -94,6 +94,23 @@ With noise no formula fits exactly, so Regrex estimates how much noise the targe
 
 Of the 45 misses, 12 are still accurate (R² ≥ 0.999) with a formula that is not the true one, such as `m_0 * v / cos(v / c)` for `m_0 * v / sqrt(1 - v^2 / c^2)`. The rest are nested formulas such as Planck's law, with a sum inside an exponential, and products of three or more factors that are themselves sums.
 
+### Held-out: SRBench Strogatz (14 equations)
+
+Regrex was improved while looking at the Feynman equations, so they flatter it. The 14 Strogatz equations of SRBench (two-state ODEs such as `20 - x - x * y / (1 + 0.5 * x^2)`, 400 rows each, split 75/25) are kept as a held-out set: the engine is never tuned on them, they are only measured. `python benchmarks/srbench/run.py --set strogatz --methods regrex`.
+
+| Method | Noise | Recovered | Accurate (R² ≥ 0.999) | Median time per equation |
+|---|---|---|---|---|
+| Regrex (2026-12-18) | 0 | 8 / 14 (57%) | 9 / 14 | 15 s |
+| Regrex (2026-12-18) | 1% | 4 / 14 (29%) | 6 / 14 | 21 s |
+| Regrex (2026-12-09) | 0 | 7 / 14 | | |
+| Regrex (2026-12-09) | 1% | 4 / 14 | | |
+| PySR, 60 s (2026-12-09) | 0 | **10 / 14** | | 60 s |
+| PySR, 60 s (2026-12-09) | 1% | 3 / 14 | | 60 s |
+| PySR, 6 min (2026-12-09) | 0 | **12 / 14** | | 360 s |
+| PySR, 6 min (2026-12-09) | 1% | 3 / 14 | | 360 s |
+
+PySR recovers more of them without noise, and fits more of the rest closely (its accurate counts of 2026-12-09 were not kept). Regrex misses the predator-prey and shear flow equations, which nest a sum inside a product or combine trigonometric functions of two inputs (`x * (4 - x - y / (1 + x))`, `cos(x) * cot(y)`), and van der Pol's `10 * y - 10 * x^3 / 3 + 10 * x / 3`, whose `x^3` is beyond the powers its sums of terms use. With 1% noise both recover few. Results per equation are in `benchmarks/srbench/results/strogatz_regrex_*.csv`.
+
 ## AI agents with and without Regrex
 
 [`benchmarks/agents`](../benchmarks/agents) asks a model the same question on eight files (invoices, a tax change, diamonds, three Feynman equations, tips and mpg): which columns are computed, with what formula, and which rows are wrong. It answers once with Python only and once with the Regrex MCP server, and each answer is scored against the planted relations and wrong cells. It needs an API key, so it is run by hand; results will be listed here with the model and the date.
