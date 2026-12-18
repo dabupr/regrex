@@ -903,6 +903,20 @@ fn explain_column_inner(
             }
         }
     }
+    // Such a sum or quotient times a product of inputs (`m * c^2 / sqrt(1 -
+    // v^2 / c^2)`).
+    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+        if let Some((scaled, scaled_rows)) =
+            crate::sums::sparse_scaled(table, &candidates_cols, target, &rows, config)
+        {
+            if scaled_rows.len() > matched.len()
+                && !matches_by_chance(table, target, config, &scaled, &rows, scaled_rows.len())
+            {
+                formula = scaled;
+                matched = scaled_rows;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),
