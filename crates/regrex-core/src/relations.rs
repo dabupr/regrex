@@ -24,7 +24,7 @@ const SAME_ROWS: f64 = 0.9;
 /// with two formulas are always shown.
 ///
 /// ```
-/// use regrex_core::{relations::same_relations, scan, ScanConfig, Table};
+/// use regrex_core::{same_relations, scan, ScanConfig, Table};
 ///
 /// let m: Vec<f64> = (1..=30).map(|i| i as f64).collect();
 /// let v: Vec<f64> = (1..=30).map(|i| (i * 7 % 11 + 1) as f64).collect();

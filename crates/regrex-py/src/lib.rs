@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use regrex_core::parse::{parse_expr, parse_template};
 use regrex_core::units::parse_unit;
 use regrex_core::{
-    fit_shape, scan_detailed, search, DerivedColumn, ScanConfig, SearchConfig, Table,
+    fit_shape, scan_detailed, search, Depth, DerivedColumn, ScanConfig, SearchConfig, Table,
 };
 use regrex_formulas::Library;
 use regrex_io::report::{DerivedJson, FitReport, ScanReport};
@@ -69,12 +69,10 @@ fn search_json(
     let target_unit = target_unit
         .map(|t| parse_unit(&t).map_err(value_error))
         .transpose()?;
-    let mut config = SearchConfig {
-        max_size,
-        max_params,
-        max_results,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = max_size;
+    config.max_params = max_params;
+    config.max_results = max_results;
     if let (Some(dims), Some(t)) = (
         input_units
             .iter()
@@ -98,6 +96,7 @@ fn search_json(
 #[derive(FromPyObject, Default)]
 #[pyo3(from_item_all)]
 struct Options {
+    depth: Option<String>,
     min_match: Option<f64>,
     max_size: Option<usize>,
     tolerance: Option<f64>,
@@ -394,7 +393,12 @@ fn describe_file_json(
 }
 
 fn scan_config(options: &Options) -> PyResult<ScanConfig> {
-    let max_formulas = options.max_formulas.unwrap_or(2);
+    let depth = match &options.depth {
+        None => Depth::Normal,
+        Some(d) => d.parse().map_err(value_error)?,
+    };
+    let mut config = ScanConfig::with_depth(depth);
+    let max_formulas = options.max_formulas.unwrap_or(config.max_formulas);
     check_range("max_formulas", max_formulas, 1..=5)?;
     let min_match = options.min_match.unwrap_or(0.9);
     if !(min_match.is_finite() && (0.0..=1.0).contains(&min_match)) {
@@ -402,13 +406,10 @@ fn scan_config(options: &Options) -> PyResult<ScanConfig> {
             "min_match must be from 0 to 1, got {min_match}"
         )));
     }
-    let max_size = options.max_size.unwrap_or(5);
+    let max_size = options.max_size.unwrap_or(config.search.max_size);
     check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
-    let mut config = ScanConfig {
-        min_match,
-        max_formulas,
-        ..ScanConfig::default()
-    };
+    config.min_match = min_match;
+    config.max_formulas = max_formulas;
     config.search.max_size = max_size;
     if let Some(n) = options.max_inputs {
         if !(1..=12).contains(&n) {

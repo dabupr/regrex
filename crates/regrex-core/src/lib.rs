@@ -12,7 +12,8 @@
 //! let quantity = vec![2.0, 4.0, 1.0, 3.0, 10.0];
 //! let total: Vec<f64> = price.iter().zip(&quantity).map(|(p, q)| p * q * 1.21).collect();
 //!
-//! let config = SearchConfig { max_size: 5, ..SearchConfig::default() };
+//! let mut config = SearchConfig::default();
+//! config.max_size = 5;
 //! let results = search(&[price, quantity], &total, &config).unwrap();
 //! let names = ["price".to_string(), "quantity".to_string()];
 //! let best = &results[0];
@@ -35,31 +36,32 @@
 #![warn(missing_docs)]
 
 pub mod confidence;
-pub mod constants;
-pub mod decompose;
+pub(crate) mod constants;
+pub(crate) mod decompose;
 pub mod diagnose;
 pub mod enumerate;
-pub mod error;
+pub(crate) mod error;
 pub mod expr;
-pub mod fit;
-pub mod linear;
+pub(crate) mod fit;
+pub(crate) mod linear;
 pub mod parse;
 pub mod placeholders;
 pub mod profile;
 pub mod program;
-pub mod progress;
+pub(crate) mod progress;
 pub mod progressive;
 pub mod regime;
-pub mod relations;
+pub(crate) mod relations;
 pub mod rounding;
 pub mod rules;
 pub mod scan;
 pub mod search;
 pub mod simplify;
-pub mod steps;
-pub mod stop;
-pub mod sums;
-pub mod surrogate;
+pub(crate) mod stages;
+pub(crate) mod steps;
+pub(crate) mod stop;
+pub(crate) mod sums;
+pub(crate) mod surrogate;
 pub mod trends;
 pub mod units;
 
@@ -72,8 +74,9 @@ pub use relations::same_relations;
 pub use scan::{
     check_formula, diagnose_exception, explain_column, explain_column_detailed,
     explain_column_detailed_in, explain_column_in, explain_column_with_copies, find_copies,
-    fit_shape, infer_decimals, inputs_tried, scan, scan_detailed, DerivedColumn, ScanConfig,
+    fit_shape, infer_decimals, inputs_tried, scan, scan_detailed, Depth, DerivedColumn, ScanConfig,
     ScanResult, Table,
 };
 pub use search::{robust_power_law, search, spans_orders_of_magnitude, Candidate, SearchConfig};
+pub use stages::{scan_in_stages, stages_to, StageUpdate};
 pub use stop::Stop;

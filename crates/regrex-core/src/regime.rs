@@ -49,8 +49,7 @@ pub struct Piece {
     /// Runs of consecutive rows, for `per_run` pieces.
     pub runs: usize,
     /// Whether the piece links each row to the previous one (a slope per
-    /// stretch, see [`crate::steps`]); `formula` is then no formula of one
-    /// row.
+    /// stretch); `formula` is then no formula of one row.
     pub steps: bool,
     /// Columns the piece uses besides those of `formula`.
     pub inputs: Vec<usize>,

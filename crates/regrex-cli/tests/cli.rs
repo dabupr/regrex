@@ -75,6 +75,22 @@ fn scan_csv_finds_formulas_and_exceptions() {
 }
 
 #[test]
+fn a_fast_scan_finds_the_simple_formulas() {
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/invoices.csv",
+        "--ignore",
+        "invoice",
+        "--depth",
+        "fast",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(derived(&report, "vat")["formula"], "0.21 * net");
+}
+
+#[test]
 fn scan_xlsx_gives_the_same_result() {
     let csv = scan_json("tests/invoices.csv");
     let xlsx = scan_json("tests/invoices.xlsx");
@@ -144,6 +160,10 @@ fn out_of_range_options_fail_before_reading_the_file() {
         (
             vec!["scan", "tests/missing.csv", "--min-match", "1.5"],
             "min match must be from 0 to 1, got 1.5",
+        ),
+        (
+            vec!["scan", "tests/missing.csv", "--depth", "deepest"],
+            "depth must be fast, normal or deep",
         ),
         (
             vec![

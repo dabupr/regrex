@@ -7,14 +7,19 @@
 //! ```sh
 //! cargo run --release -p regrex-cli --example bench
 //! cargo run --release -p regrex-cli --example bench -- path/to/expected.toml
+//! cargo run --release -p regrex-cli --example bench -- --depth fast
 //! ```
+//!
+//! With `--depth fast` or `--depth deep` (as `regrex scan --depth`) the
+//! table is printed the same way, but the expectations are those of the
+//! normal depth, so the run never fails.
 //!
 //! It prints a Markdown table (also appended to `$GITHUB_STEP_SUMMARY` when
 //! set) and exits with an error when a relation marked as found is lost or
 //! a file has more false positives than allowed. Times are reported but
 //! never fail the run.
 
-use regrex_core::{scan, DerivedColumn, ScanConfig};
+use regrex_core::{scan, Depth, DerivedColumn, ScanConfig};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -44,10 +49,30 @@ struct Outcome {
 }
 
 fn main() -> ExitCode {
-    let expected = std::env::args().nth(1).map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/expected.toml"),
-        PathBuf::from,
-    );
+    let mut depth = Depth::Normal;
+    let mut path = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--depth" {
+            match args.next().map(|d| d.parse::<Depth>()) {
+                Some(Ok(d)) => depth = d,
+                Some(Err(e)) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+                None => {
+                    eprintln!("error: --depth needs fast, normal or deep");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            path = Some(PathBuf::from(a));
+        }
+    }
+    let config = ScanConfig::with_depth(depth);
+    let expected = path.unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/expected.toml")
+    });
     let cases = match read_cases(&expected) {
         Ok(c) => c,
         Err(e) => {
@@ -67,7 +92,7 @@ fn main() -> ExitCode {
     )
     .unwrap();
     for case in &cases {
-        let outcome = match run(base, case) {
+        let outcome = match run(base, case, &config) {
             Ok(o) => o,
             Err(e) => {
                 failures.push(format!("{}: {e}", case.path));
@@ -169,7 +194,7 @@ fn main() -> ExitCode {
             let _ = writeln!(f, "## Scan benchmark\n\n{report}");
         }
     }
-    if failures.is_empty() {
+    if failures.is_empty() || depth != Depth::Normal {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -177,7 +202,7 @@ fn main() -> ExitCode {
 }
 
 /// Scans one file and classifies every reported formula.
-fn run(base: &Path, case: &Case) -> Result<Outcome, String> {
+fn run(base: &Path, case: &Case, config: &ScanConfig) -> Result<Outcome, String> {
     let with = case.with.as_ref().map(|w| base.join(w));
     let loaded =
         regrex_io::open(&base.join(&case.path), None, with.as_deref(), &case.ignore)?.loaded;
@@ -194,7 +219,7 @@ fn run(base: &Path, case: &Case) -> Result<Outcome, String> {
         }
     }
     let start = Instant::now();
-    let derived = scan(&loaded.table, &ScanConfig::default());
+    let derived = scan(&loaded.table, config);
     let seconds = start.elapsed().as_secs_f64();
 
     let mut found = vec![false; case.relations.len()];

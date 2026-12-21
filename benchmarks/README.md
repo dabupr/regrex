@@ -4,6 +4,7 @@ Files that `regrex scan` is checked against on every push, with what it should f
 
 ```sh
 cargo run --release -p regrex-cli --example bench
+cargo run --release -p regrex-cli --example bench -- --depth fast
 ```
 
 The run prints, for each file, the relations found (✓) or missed (✗), the formulas reported that are not part of any expected relation (false positives) and the scan time. It fails when a relation marked as found is lost or a file has more false positives than recorded. When a result gets better, it says so: then update `expected.toml` in the same pull request (remove `found = false`, lower `false_positives`), so the improvement is kept from then on. Times are only reported, since shared CI machines vary too much to gate on them.
@@ -25,3 +26,13 @@ A reported formula counts for a relation when every column it uses belongs to th
 ## Results on 2026-12-16
 
 36 of 36 relations found, no false positive, 133 s in total on 4 cores (30 s of it on `diamonds_2000.csv`, 18 s on `track.csv`, 15 s on `mpg.csv`). The last one missing, Feynman I.15.3x `(x - u*t) / sqrt(1 - u^2/c^2)`, is found since its squared numerator can be a sum of two terms ([#48](https://github.com/dabupr/regrex/issues/48)). The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).
+
+### By depth (2026-12-18, 4 cores)
+
+| `--depth` | Relations found | False positives | Time |
+| --- | --- | --- | ---: |
+| `fast` | 31 of 36 | 0 | 3.5 s |
+| `normal` | 36 of 36 | 0 | 155 s |
+| `deep` | 36 of 36 | 0 | 945 s |
+
+`fast` misses five Feynman equations that need longer formulas or sums of many terms; mpg takes 0.5 s instead of 15 s and diamonds 0.5 s instead of 30 s. `deep` finds nothing more here, since `normal` already finds everything; it is for the columns `normal` leaves unexplained. The run with `--depth fast` or `deep` never fails, as the expectations are those of `normal`.

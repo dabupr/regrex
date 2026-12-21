@@ -21,6 +21,7 @@ const BLOCKS: usize = 20;
 
 /// What a quick scan found.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct QuickScan {
     /// Formulas confirmed on all rows.
     pub derived: Vec<DerivedColumn>,

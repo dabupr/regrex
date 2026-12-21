@@ -259,11 +259,9 @@ fn main() {
             .map(|v| v + noise * scale * rng.normal())
             .collect();
 
-        let config = SearchConfig {
-            max_size: p.max_size,
-            max_params: 2,
-            ..SearchConfig::default()
-        };
+        let mut config = SearchConfig::default();
+        config.max_size = p.max_size;
+        config.max_params = 2;
         let start = Instant::now();
         let found = search(&x, &y, &config).unwrap_or_default();
         let elapsed = start.elapsed().as_secs_f64();

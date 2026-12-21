@@ -265,7 +265,7 @@ impl Writer<'_> {
                     (UnaryOp::Square, Target::Sql) => format!("({a} * {a})"),
                     (UnaryOp::Square, Target::Python) => format!("({a} ** 2)"),
                     (UnaryOp::Square, Target::Excel) => format!("({a}^2)"),
-                    (op, _) => format!("{}({a})", self.function(*op)),
+                    (op, _) => format!("{}({a})", self.function(*op)?),
                 }
             }
             Expr::Binary(op, a, b) => {
@@ -289,12 +289,13 @@ impl Writer<'_> {
                     }
                     (BinaryOp::Mod, Target::Python) => format!("np.mod({a}, {b})"),
                     (BinaryOp::Mod, Target::Excel) => format!("MOD({a}, {b})"),
+                    (op, _) => return Err(format!("it uses {op:?}, which cannot be exported yet")),
                 }
             }
         })
     }
 
-    fn function(&self, op: UnaryOp) -> &'static str {
+    fn function(&self, op: UnaryOp) -> Result<&'static str, String> {
         let (sql, py, xl) = match op {
             UnaryOp::Sqrt => ("SQRT", "np.sqrt", "SQRT"),
             UnaryOp::Exp => ("EXP", "np.exp", "EXP"),
@@ -303,12 +304,13 @@ impl Writer<'_> {
             UnaryOp::Cos => ("COS", "np.cos", "COS"),
             UnaryOp::Abs => ("ABS", "np.abs", "ABS"),
             UnaryOp::Neg | UnaryOp::Square => unreachable!("written as operators"),
+            op => return Err(format!("it uses {op:?}, which cannot be exported yet")),
         };
-        match self.target {
+        Ok(match self.target {
             Target::Sql => sql,
             Target::Python => py,
             Target::Excel => xl,
-        }
+        })
     }
 
     /// A reference to column `i` of the table, on the value as written in
@@ -558,24 +560,11 @@ mod tests {
     }
 
     fn derived(formula: &str) -> DerivedColumn {
-        DerivedColumn {
-            target: 1,
-            formula: regrex_core::parse::parse_expr(formula, &["x", "y"]).unwrap(),
-            formula_text: formula.to_string(),
-            inputs: vec![0],
-            complexity: 1,
-            matched: 2,
-            checked: 2,
-            exceptions: Vec::new(),
-            other: None,
-            more: Vec::new(),
-            copy: false,
-            regime: None,
-            steps: false,
-            within: None,
-            rounding: None,
-            near_constant: Vec::new(),
-        }
+        let names = ["x".to_string(), "y".to_string()];
+        let expr = regrex_core::parse::parse_expr(formula, &["x", "y"]).unwrap();
+        let mut d = DerivedColumn::new(1, expr, &names, 2, 2);
+        d.formula_text = formula.to_string();
+        d
     }
 
     fn code(formula: &str, target: Target) -> String {
@@ -631,10 +620,8 @@ mod tests {
 
     #[test]
     fn rows_linked_to_the_previous_one_are_not_exported() {
-        let d = DerivedColumn {
-            steps: true,
-            ..derived("x")
-        };
+        let mut d = derived("x");
+        d.steps = true;
         let e = &export(&loaded(), &[d], Target::Sql)[0];
         assert!(e.code.is_none());
         assert!(e.note.as_deref().unwrap().starts_with("not exportable"));

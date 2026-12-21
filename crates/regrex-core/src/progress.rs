@@ -95,6 +95,7 @@ impl NearMiss {
 
 /// Something a scan did, sent while it runs.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ScanEvent {
     /// The search for a column started, with the columns it may use and the
     /// rows where they all have a value.

@@ -4,6 +4,7 @@ use std::fmt;
 
 /// Errors returned when the input data cannot be searched.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// There are no rows.
     EmptyData,

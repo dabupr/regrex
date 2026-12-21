@@ -21,10 +21,8 @@ fn names(list: &[&str]) -> Vec<String> {
 }
 
 fn best(inputs: &[Vec<f64>], target: &[f64], max_size: usize) -> Candidate {
-    let config = SearchConfig {
-        max_size,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = max_size;
     let results = search(inputs, target, &config).expect("valid data");
     results.into_iter().next().expect("at least one candidate")
 }
@@ -111,10 +109,8 @@ fn noisy_data_still_finds_the_law() {
 fn results_are_a_pareto_front() {
     let x = uniform(30, 0.0, 3.0, 12);
     let y: Vec<f64> = x.iter().map(|x| x * x * x + x).collect();
-    let config = SearchConfig {
-        max_size: 6,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = 6;
     let mut results = search(&[x], &y, &config).unwrap();
     results.sort_by_key(|c| c.complexity);
     for pair in results.windows(2) {
@@ -130,15 +126,13 @@ fn units_rule_out_impossible_formulas() {
     let t = uniform(30, 0.1, 4.0, 13);
     let v0 = uniform(30, 0.0, 5.0, 14);
     let d: Vec<f64> = t.iter().map(|t| 0.5 * 9.81 * t * t).collect();
-    let config = SearchConfig {
-        max_size: 5,
-        input_dims: Some(vec![
-            parse_unit("s").unwrap().dim,
-            parse_unit("m/s").unwrap().dim,
-        ]),
-        target_dim: Some(parse_unit("m").unwrap().dim),
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = 5;
+    config.input_dims = Some(vec![
+        parse_unit("s").unwrap().dim,
+        parse_unit("m/s").unwrap().dim,
+    ]);
+    config.target_dim = Some(parse_unit("m").unwrap().dim);
     let results = search(&[t, v0], &d, &config).unwrap();
     let names = names(&["t", "v0"]);
     let best = &results[0];
@@ -168,10 +162,8 @@ fn power_laws_with_many_inputs() {
         }
         y.push(2.5 * row[0] * row[1] * row[2] / row[3]);
     }
-    let config = SearchConfig {
-        max_size: 5,
-        ..SearchConfig::default()
-    };
+    let mut config = SearchConfig::default();
+    config.max_size = 5;
     let found = search(&cols, &y, &config).unwrap();
     let names: Vec<String> = ["n", "R", "T", "V"].iter().map(|s| s.to_string()).collect();
     assert_eq!(

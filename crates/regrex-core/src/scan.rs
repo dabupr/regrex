@@ -122,6 +122,7 @@ pub fn infer_decimals(values: &[f64]) -> Option<u32> {
 
 /// Settings for [`scan`] and [`explain_column`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScanConfig {
     /// Settings for each search. Scanning uses smaller formulas than a
     /// single search by default, because it runs one search per column.
@@ -149,6 +150,107 @@ pub struct ScanConfig {
     /// that break it may follow a second formula (another tax rate), a
     /// third, and so on. 1 keeps only the main formula.
     pub max_formulas: usize,
+    /// How far the scan looks (see [`Depth`]). Set by
+    /// [`ScanConfig::with_depth`] together with the settings it implies.
+    pub depth: Depth,
+}
+
+/// How far a scan looks, from a quick look to a thorough one. Each depth
+/// is a set of the other settings ([`ScanConfig::with_depth`]); the
+/// settings can still be changed one by one after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Depth {
+    /// Seconds rather than minutes: formulas of up to 4 nodes, one formula
+    /// per column, and none of the long searches that run when nothing
+    /// simple fits (sums and quotients of many terms, splitting a formula
+    /// in two, formulas per category, robust searches on small samples).
+    /// For a first look, and for AI agents that need an answer fast.
+    Fast,
+    /// The default: formulas of up to 5 nodes, two formulas per column and
+    /// every search.
+    #[default]
+    Normal,
+    /// Every search of the normal depth, then, for the columns it leaves
+    /// unexplained or explains with many exceptions, a second search with
+    /// formulas one node longer, two fitted constants inside a formula, one
+    /// more input and three formulas per column. Several times slower on
+    /// tables where many columns have no formula.
+    Deep,
+}
+
+impl Depth {
+    /// Every depth, from the quickest.
+    pub const ALL: [Depth; 3] = [Depth::Fast, Depth::Normal, Depth::Deep];
+
+    /// `fast`, `normal` or `deep`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Depth::Fast => "fast",
+            Depth::Normal => "normal",
+            Depth::Deep => "deep",
+        }
+    }
+}
+
+impl std::str::FromStr for Depth {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Depth::ALL
+            .into_iter()
+            .find(|d| d.as_str().eq_ignore_ascii_case(s.trim()))
+            .ok_or_else(|| format!("depth must be fast, normal or deep, got {s:?}"))
+    }
+}
+
+impl std::fmt::Display for Depth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ScanConfig {
+    /// The settings of a scan of the given depth.
+    pub fn with_depth(depth: Depth) -> Self {
+        let mut c = ScanConfig {
+            depth,
+            ..ScanConfig::default()
+        };
+        if depth == Depth::Fast {
+            c = c.fast_look();
+        }
+        c
+    }
+
+    /// These settings, limited as in [`Depth::Fast`].
+    pub(crate) fn fast_look(&self) -> ScanConfig {
+        let mut c = self.clone();
+        c.depth = Depth::Fast;
+        c.search.max_size = c.search.max_size.min(4);
+        c.search.decompose = false;
+        c.small_samples = 0;
+        c
+    }
+
+    /// The settings of the second search of [`Depth::Deep`], for a column
+    /// the first one did not explain well.
+    pub(crate) fn deeper(&self) -> Option<ScanConfig> {
+        (self.depth == Depth::Deep).then(|| {
+            let mut c = self.clone();
+            c.depth = Depth::Normal;
+            c.search.max_size = (c.search.max_size + 1).min(9);
+            c.search.max_params = c.search.max_params.max(2);
+            c.max_inputs += 1;
+            c.max_formulas = c.max_formulas.max(3);
+            c
+        })
+    }
+
+    /// Whether the long searches that run when nothing simple fits are
+    /// left out ([`Depth::Fast`]).
+    pub(crate) fn quick_look(&self) -> bool {
+        self.depth == Depth::Fast
+    }
 }
 
 impl Default for ScanConfig {
@@ -166,12 +268,14 @@ impl Default for ScanConfig {
             small_samples: 4,
             integer_ops: BinaryOp::INTEGER.to_vec(),
             max_formulas: 2,
+            depth: Depth::Normal,
         }
     }
 }
 
 /// A column explained by a formula over other columns.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DerivedColumn {
     /// Index of the derived column.
     pub target: usize,
@@ -204,7 +308,7 @@ pub struct DerivedColumn {
     /// piece with fixed constants, and `formula_text` sums up every piece.
     pub regime: Option<crate::regime::RegimeFormula>,
     /// Whether the formula links each row to the previous one in the order
-    /// of the table (see [`crate::steps`]), as in a running total or a
+    /// of the table, as in a running total or a
     /// chainage measured along coordinates. `formula` is then no formula of
     /// one row, and `formula_text` says what holds.
     pub steps: bool,
@@ -221,6 +325,43 @@ pub struct DerivedColumn {
     /// they may stand in for a constant, soaking up an error instead of
     /// meaning anything. The confidence says so.
     pub near_constant: Vec<String>,
+}
+
+impl DerivedColumn {
+    /// A column given by `formula` on `matched` of `checked` rows, with
+    /// nothing else known: no exceptions, no other formula, no regime. The
+    /// inputs and complexity are read from the formula, which is written
+    /// with `names`. For formulas read back from a saved report, and for
+    /// tests; scans build their own.
+    pub fn new(
+        target: usize,
+        formula: Expr,
+        names: &[String],
+        matched: usize,
+        checked: usize,
+    ) -> Self {
+        let mut inputs = formula.vars();
+        inputs.sort_unstable();
+        inputs.dedup();
+        DerivedColumn {
+            target,
+            formula_text: formula.display_with(names).to_string(),
+            complexity: formula.complexity(),
+            formula,
+            inputs,
+            matched,
+            checked,
+            exceptions: Vec::new(),
+            other: None,
+            more: Vec::new(),
+            copy: false,
+            regime: None,
+            steps: false,
+            within: None,
+            rounding: None,
+            near_constant: Vec::new(),
+        }
+    }
 }
 
 impl DerivedColumn {
@@ -390,18 +531,73 @@ pub fn explain_column_in(
         return Some(copy.clone());
     }
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
-    let go_on = || !config.search.stop.is_stopped();
-    explain_column_skipping(table, target, config, &skip)
-        .or_else(|| {
-            go_on()
-                .then(|| crate::steps::explain_by_steps(table, target, config, profile, &skip))
-                .flatten()
-        })
-        .or_else(|| {
-            go_on()
-                .then(|| crate::regime::explain_by_regime(table, target, config, profile, &skip))
-                .flatten()
-        })
+    let explain = |config: &ScanConfig| {
+        let go_on = || !config.search.stop.is_stopped();
+        explain_column_skipping(table, target, config, &skip)
+            .or_else(|| {
+                go_on()
+                    .then(|| crate::steps::explain_by_steps(table, target, config, profile, &skip))
+                    .flatten()
+            })
+            .or_else(|| {
+                go_on()
+                    .then(|| {
+                        crate::regime::explain_by_regime(table, target, config, profile, &skip)
+                    })
+                    .flatten()
+            })
+    };
+    let found = explain(config);
+    match config.deeper() {
+        Some(deeper) if !explained_well(found.as_ref()) && !config.search.stop.is_stopped() => {
+            let other = explain(&deeper).filter(|d| !curve_fitting(d));
+            if rows_explained(other.as_ref(), &[]) > rows_explained(found.as_ref(), &[]) {
+                other
+            } else {
+                found
+            }
+        }
+        _ => found,
+    }
+}
+
+/// Whether a formula was found and the rows it misses are few enough to be
+/// mistakes in the data rather than a sign that a longer formula is needed.
+pub(crate) fn explained_well(found: Option<&DerivedColumn>) -> bool {
+    found.is_some_and(|d| d.exceptions.len() as f64 <= 0.05 * d.checked as f64)
+}
+
+/// The explanation of a column by the first search of [`Depth::Deep`] or
+/// by its deeper search (`deeper`), whichever explains more rows.
+pub(crate) fn better_of(first: Explanation, mut deeper: Explanation) -> Explanation {
+    if deeper.found.as_ref().is_some_and(curve_fitting) {
+        deeper.found = None;
+    }
+    if rows_explained(deeper.found.as_ref(), &deeper.near_misses)
+        > rows_explained(first.found.as_ref(), &first.near_misses)
+    {
+        deeper
+    } else {
+        first
+    }
+}
+
+/// Whether a formula of the deeper search of [`Depth::Deep`] nests one
+/// transcendental function in another (`exp(sin(year))`): with formulas
+/// that long and two fitted constants, such shapes follow a column that
+/// takes a few values per input value without any law behind it.
+fn curve_fitting(d: &DerivedColumn) -> bool {
+    nests_transcendentals(&d.formula)
+        || d.other
+            .iter()
+            .chain(&d.more)
+            .any(|o| nests_transcendentals(&o.formula))
+}
+
+/// Rows a search explains: those its formula matches, or else those of its
+/// best near miss. The rows of a formula always count more.
+fn rows_explained(found: Option<&DerivedColumn>, near_misses: &[NearMiss]) -> usize {
+    found.map_or(0, |d| d.matched + d.checked) + near_misses.first().map_or(0, |m| m.matched)
 }
 
 /// Like [`explain_column_with_copies`], keeping the formulas it rejects
@@ -451,15 +647,37 @@ pub fn explain_column_detailed_in(
         };
     }
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
-    let mut e = explain_column_events(table, target, config, &skip, on_event);
-    if e.found.is_none() && !config.search.stop.is_stopped() {
-        e.found = crate::steps::explain_by_steps(table, target, config, profile, &skip)
-            .or_else(|| crate::regime::explain_by_regime(table, target, config, profile, &skip));
-        if e.found.is_some() {
-            // The formulas it came close to are beaten by the one found.
-            e.near_misses.clear();
+    // Done is told once, at the end, with what was finally found.
+    let quiet = |event: ScanEvent| {
+        if !matches!(event, ScanEvent::Done { .. }) {
+            on_event(event);
+        }
+    };
+    let explain = |config: &ScanConfig| {
+        let mut e = explain_column_events(table, target, config, &skip, &quiet);
+        if e.found.is_none() && !config.search.stop.is_stopped() {
+            e.found = crate::steps::explain_by_steps(table, target, config, profile, &skip)
+                .or_else(|| {
+                    crate::regime::explain_by_regime(table, target, config, profile, &skip)
+                });
+            if e.found.is_some() {
+                // The formulas it came close to are beaten by the one found.
+                e.near_misses.clear();
+            }
+        }
+        e
+    };
+    let mut e = explain(config);
+    if let Some(deeper) = config.deeper() {
+        if !explained_well(e.found.as_ref()) && !config.search.stop.is_stopped() {
+            e = better_of(e, explain(&deeper));
         }
     }
+    on_event(ScanEvent::Done {
+        target,
+        found: e.found.is_some(),
+        near_misses: e.near_misses.len(),
+    });
     e
 }
 
@@ -834,7 +1052,8 @@ fn explain_column_inner(
     // Too large for the enumeration, a sum of a few small terms may still
     // give the column (`G * m1 * m2 * (1/r2 - 1/r1)`).
     // Once the scan is stopped, the costly fallbacks below are skipped.
-    let stopped = || config.search.stop.is_stopped();
+    // A fast scan leaves them all out.
+    let stopped = || config.search.stop.is_stopped() || config.quick_look();
     if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
         if let Some((sum, sum_rows)) =
             crate::sums::sparse_sum(table, &candidates_cols, target, &rows, config)
@@ -2959,6 +3178,29 @@ pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depths_are_named_and_set_the_search() {
+        for d in Depth::ALL {
+            assert_eq!(d.as_str().parse::<Depth>(), Ok(d));
+        }
+        assert_eq!(" Fast ".parse::<Depth>(), Ok(Depth::Fast));
+        assert!("deepest".parse::<Depth>().is_err());
+        let fast = ScanConfig::with_depth(Depth::Fast);
+        assert_eq!(fast.search.max_size, 4);
+        assert!(fast.quick_look() && fast.deeper().is_none());
+        let normal = ScanConfig::with_depth(Depth::Normal);
+        assert_eq!(
+            normal.search.max_size,
+            ScanConfig::default().search.max_size
+        );
+        assert!(normal.deeper().is_none());
+        let deeper = ScanConfig::with_depth(Depth::Deep).deeper().unwrap();
+        assert_eq!(deeper.search.max_size, 6);
+        assert_eq!(deeper.search.max_params, 2);
+        assert_eq!(deeper.max_formulas, 3);
+        assert!(deeper.deeper().is_none());
+    }
 
     /// Cant of a track: `120 * 1000 / radius` on the curves (kind 1), noise
     /// on the straight and transition parts (kinds 0 and 2), so no formula
