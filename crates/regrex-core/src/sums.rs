@@ -1041,6 +1041,20 @@ struct Normal {
     yy: f64,
 }
 
+/// The dot products of `a` with four vectors, each summed in order.
+fn dot4(a: &[f64], b: [&[f64]; 4]) -> [f64; 4] {
+    let n = a.len().min(b.iter().map(|v| v.len()).min().unwrap_or(0));
+    let mut s = [0.0; 4];
+    for i in 0..n {
+        let x = a[i];
+        s[0] += x * b[0][i];
+        s[1] += x * b[1][i];
+        s[2] += x * b[2][i];
+        s[3] += x * b[3][i];
+    }
+    s
+}
+
 impl Normal {
     fn new(vectors: &[Vec<f64>], y: &[f64]) -> Normal {
         let l = vectors.len();
@@ -1054,7 +1068,22 @@ impl Normal {
         let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
         let mut gram = vec![vec![0.0; l]; l];
         for a in 0..l {
-            for b in a..l {
+            // Four sums at a time, each added up in the same order as one
+            // alone, so the values are the same but the processor works on
+            // four at once instead of waiting for each addition (#75).
+            let mut b = a;
+            while b + 4 <= l {
+                let g = dot4(
+                    &unit[a],
+                    [&unit[b], &unit[b + 1], &unit[b + 2], &unit[b + 3]],
+                );
+                for (i, g) in g.into_iter().enumerate() {
+                    gram[a][b + i] = g;
+                    gram[b + i][a] = g;
+                }
+                b += 4;
+            }
+            for b in b..l {
                 let g = dot(&unit[a], &unit[b]);
                 gram[a][b] = g;
                 gram[b][a] = g;
@@ -1073,14 +1102,21 @@ impl Normal {
     fn sse(&self, set: &[usize]) -> Option<f64> {
         let k = set.len();
         let mut m = [[0.0; MAX_TERMS + 1]; MAX_TERMS];
-        for (row, &a) in m.iter_mut().zip(set) {
-            for (x, &b) in row.iter_mut().zip(set) {
-                *x = self.gram[a][b];
+        for i in 0..k {
+            let row = &self.gram[set[i]];
+            for j in 0..k {
+                m[i][j] = row[set[j]];
             }
-            row[k] = self.ty[a];
+            m[i][k] = self.ty[set[i]];
         }
         for col in 0..k {
-            let pivot = (col..k).max_by(|&p, &q| m[p][col].abs().total_cmp(&m[q][col].abs()))?;
+            // The last of the largest, as `max_by` picks.
+            let mut pivot = col;
+            for p in col + 1..k {
+                if m[p][col].abs().total_cmp(&m[pivot][col].abs()).is_ge() {
+                    pivot = p;
+                }
+            }
             m.swap(col, pivot);
             let d = m[col][col];
             if d.abs() < 1e-12 {
@@ -1090,13 +1126,16 @@ impl Normal {
             for (row, r) in m.iter_mut().enumerate().take(k) {
                 if row != col {
                     let f = r[col] / d;
-                    for (x, p) in r.iter_mut().zip(&pivot_row).take(k + 1).skip(col) {
-                        *x -= f * p;
+                    for x in col..=k {
+                        r[x] -= f * pivot_row[x];
                     }
                 }
             }
         }
-        let explained: f64 = (0..k).map(|i| m[i][k] / m[i][i] * self.ty[set[i]]).sum();
+        let mut explained = 0.0;
+        for i in 0..k {
+            explained += m[i][k] / m[i][i] * self.ty[set[i]];
+        }
         Some(self.yy - explained)
     }
 

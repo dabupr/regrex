@@ -68,19 +68,77 @@ where
     best
 }
 
+/// [`fit_with`] with residuals written into a buffer (see
+/// [`levenberg_marquardt_into`]).
+pub(crate) fn fit_with_into<F>(residuals: F, m: usize, opts: &FitOptions) -> Option<(Vec<f64>, f64)>
+where
+    F: Fn(&[f64], &mut Vec<f64>) -> bool,
+{
+    if m == 0 {
+        let mut r = Vec::new();
+        if !residuals(&[], &mut r) {
+            return None;
+        }
+        return Some((Vec::new(), r.iter().map(|x| x * x).sum()));
+    }
+    let mut best: Option<(Vec<f64>, f64)> = None;
+    for &start in &opts.starts {
+        if let Some((p, s)) =
+            levenberg_marquardt_into(&residuals, vec![start; m], opts.max_iterations)
+        {
+            if best.as_ref().is_none_or(|(_, b)| s < *b) {
+                best = Some((p, s));
+            }
+            if s <= opts.good_enough {
+                break;
+            }
+        }
+    }
+    best
+}
+
 /// Refines `p` with Levenberg–Marquardt using a forward-difference Jacobian.
 ///
 /// `residuals` returns `None` when the model cannot be evaluated at `p`.
 pub fn levenberg_marquardt<F>(
     residuals: F,
-    mut p: Vec<f64>,
+    p: Vec<f64>,
     max_iterations: usize,
 ) -> Option<(Vec<f64>, f64)>
 where
     F: Fn(&[f64]) -> Option<Vec<f64>>,
 {
+    levenberg_marquardt_into(
+        |p: &[f64], out: &mut Vec<f64>| match residuals(p) {
+            Some(r) => {
+                *out = r;
+                true
+            }
+            None => false,
+        },
+        p,
+        max_iterations,
+    )
+}
+
+/// [`levenberg_marquardt`] with residuals written into a buffer kept
+/// between calls (`false` when they can't be computed), which saves an
+/// allocation for every evaluation (#75). The steps are the same, so the
+/// result is too.
+pub(crate) fn levenberg_marquardt_into<F>(
+    residuals: F,
+    mut p: Vec<f64>,
+    max_iterations: usize,
+) -> Option<(Vec<f64>, f64)>
+where
+    F: Fn(&[f64], &mut Vec<f64>) -> bool,
+{
     let m = p.len();
-    let mut r = residuals(&p)?;
+    let mut r = Vec::new();
+    if !residuals(&p, &mut r) {
+        return None;
+    }
+    let mut rq = Vec::with_capacity(r.len());
     let n = r.len();
     let mut cost: f64 = r.iter().map(|x| x * x).sum();
     let mut lambda = 1e-3;
@@ -89,6 +147,7 @@ where
     let mut a = vec![vec![0.0; m]; m];
     let mut g = vec![0.0; m];
     let mut q = p.clone();
+    let mut delta = vec![0.0; m];
 
     for _ in 0..max_iterations {
         if cost == 0.0 {
@@ -99,7 +158,9 @@ where
             let h = 1e-7 * p[j].abs().max(1.0);
             q.copy_from_slice(&p);
             q[j] += h;
-            let rq = residuals(&q)?;
+            if !residuals(&q, &mut rq) {
+                return None;
+            }
             for i in 0..n {
                 jac[j][i] = (rq[i] - r[i]) / h;
             }
@@ -116,21 +177,35 @@ where
 
         let mut improved = false;
         while lambda < 1e12 {
-            let mut damped = a.clone();
-            for (j, row) in damped.iter_mut().enumerate() {
-                row[j] += lambda * a[j][j].max(1e-12);
-            }
-            let rhs: Vec<f64> = g.iter().map(|x| -x).collect();
-            if let Some(delta) = solve(damped, rhs) {
+            let step = if m <= SMALL {
+                // On the stack: no allocation for the few constants of a
+                // formula (#75). Same operations as `solve`.
+                let mut damped = [[0.0; SMALL]; SMALL];
+                let mut rhs = [0.0; SMALL];
+                for j in 0..m {
+                    damped[j][..m].copy_from_slice(&a[j]);
+                    damped[j][j] += lambda * a[j][j].max(1e-12);
+                    rhs[j] = -g[j];
+                }
+                solve_small(&mut damped, &mut rhs, m, &mut delta)
+            } else {
+                let mut damped = a.clone();
+                for (j, row) in damped.iter_mut().enumerate() {
+                    row[j] += lambda * a[j][j].max(1e-12);
+                }
+                let rhs: Vec<f64> = g.iter().map(|x| -x).collect();
+                solve(damped, rhs).map(|d| delta = d).is_some()
+            };
+            if step {
                 for ((x, p), d) in q.iter_mut().zip(&p).zip(&delta) {
                     *x = p + d;
                 }
-                if let Some(rq) = residuals(&q) {
+                if residuals(&q, &mut rq) {
                     let new_cost: f64 = rq.iter().map(|x| x * x).sum();
                     if new_cost < cost {
                         let gain = (cost - new_cost) / cost;
                         std::mem::swap(&mut p, &mut q);
-                        r = rq;
+                        std::mem::swap(&mut r, &mut rq);
                         cost = new_cost;
                         lambda = (lambda / 10.0).max(1e-12);
                         improved = gain > 1e-14;
@@ -204,16 +279,66 @@ pub(crate) fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
+/// Constants solved for on the stack by [`solve_small`].
+const SMALL: usize = 6;
+
+/// [`solve`] for `n <= SMALL` unknowns, in place, with the solution in
+/// `x` (resized to `n`). The same steps in the same order, so the same
+/// result. `false` if the matrix is singular or the solution not finite.
+fn solve_small(
+    a: &mut [[f64; SMALL]; SMALL],
+    b: &mut [f64; SMALL],
+    n: usize,
+    x: &mut Vec<f64>,
+) -> bool {
+    for col in 0..n {
+        let Some(pivot) = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))
+        else {
+            return false;
+        };
+        if a[pivot][col].abs() < 1e-300 {
+            return false;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        let pivot_row = a[col];
+        for row in col + 1..n {
+            let f = a[row][col] / pivot_row[col];
+            for k in col..n {
+                a[row][k] -= f * pivot_row[k];
+            }
+            b[row] -= f * b[col];
+        }
+    }
+    x.clear();
+    x.resize(n, 0.0);
+    for row in (0..n).rev() {
+        let s: f64 = (row + 1..n).map(|k| a[row][k] * x[k]).sum();
+        x[row] = (b[row] - s) / a[row][row];
+    }
+    x.iter().all(|v| v.is_finite())
+}
+
 /// "Nice" values close to `x`, simplest first.
 ///
 /// Fitted constants such as `0.49999998` are almost always a rounded `0.5`;
 /// trying these values lets the search report exact formulas.
 pub fn nice_values(x: f64) -> Vec<f64> {
+    nice_values_inline(x).to_vec()
+}
+
+/// [`nice_values`] without an allocation: it is called for every scale and
+/// offset of every candidate (#75).
+pub(crate) fn nice_values_inline(x: f64) -> NiceValues {
     use std::f64::consts::{E, PI};
-    let mut out = Vec::new();
+    let mut out = NiceValues {
+        values: [0.0; NICE_VALUES],
+        len: 0,
+    };
     let mut push = |v: f64| {
-        if v.is_finite() && !out.contains(&v) {
-            out.push(v);
+        if v.is_finite() && !out.values[..out.len].contains(&v) {
+            out.values[out.len] = v;
+            out.len += 1;
         }
     };
     push(x.round());
@@ -231,6 +356,29 @@ pub fn nice_values(x: f64) -> Vec<f64> {
         push((x * scale).round() / scale);
     }
     out
+}
+
+/// The most values [`nice_values`] gives.
+const NICE_VALUES: usize = 12;
+
+/// The values of [`nice_values_inline`], simplest first.
+pub(crate) struct NiceValues {
+    values: [f64; NICE_VALUES],
+    len: usize,
+}
+
+impl NiceValues {
+    fn to_vec(&self) -> Vec<f64> {
+        self.values[..self.len].to_vec()
+    }
+}
+
+impl IntoIterator for NiceValues {
+    type Item = f64;
+    type IntoIter = std::iter::Take<std::array::IntoIter<f64, NICE_VALUES>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.into_iter().take(self.len)
+    }
 }
 
 #[cfg(test)]

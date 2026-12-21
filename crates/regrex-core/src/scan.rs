@@ -1718,8 +1718,16 @@ fn best_formula(
         && rows.len() >= 2 * SMALL_SUBSET
         && !config.search.stop.is_stopped()
     {
+        // On eight rows, a constant fitted inside a formula fits nearly
+        // anything, and fitting one for every formula was most of the cost
+        // of a scan. Formulas without inner constants, with their best
+        // scale and offset, are still tried; the shapes with inner
+        // constants found on the larger subsets are refitted on tiny
+        // samples below (#75).
+        let mut small = config.clone();
+        small.search.max_params = 0;
         for subset in samples(&rows, SMALL_SUBSET, config.small_samples) {
-            for formula in search_rows(table, candidates_cols, target, &subset, config) {
+            for formula in search_rows(table, candidates_cols, target, &subset, &small) {
                 consider(formula, &mut best);
             }
         }
