@@ -286,6 +286,7 @@ fn with_block_columns(
     let n_groups = group_of.iter().max().map_or(1, |m| m + 1);
     let o = &table.columns[order];
     let step = usual_step(table, &rows, &group_of, order);
+    let mut same = SameStep::default();
     for &c in candidates {
         if c == order || groups.contains(&c) {
             continue;
@@ -300,7 +301,7 @@ fn with_block_columns(
                 // The order goes on with its usual step across the change:
                 // a section of one sequence (an interlocking area along a
                 // line), not a separate sequence.
-                if step.is_some_and(|s| same_step(o[w[1]] - o[w[0]], s)) {
+                if step.is_some_and(|s| same.is(o[w[1]] - o[w[0]], s)) {
                     seamless += 1;
                 }
             }
@@ -348,31 +349,77 @@ fn group_keys(table: &Table, order: usize, candidates: &[usize]) -> Option<Vec<u
     Some(chosen)
 }
 
-/// Rows whose (group values, order value) appeared before.
+/// Rows whose (group values, order value) appeared before: the rows with
+/// an order value, less the different keys among them.
 fn duplicates(table: &Table, groups: &[usize], order: usize) -> usize {
-    let mut seen: HashMap<Vec<u64>, ()> = HashMap::with_capacity(table.n_rows());
-    let mut dups = 0;
-    for r in 0..table.n_rows() {
-        let v = table.columns[order][r];
-        if !v.is_finite() {
-            continue;
-        }
-        let mut k: Vec<u64> = groups.iter().map(|&g| key(table.columns[g][r])).collect();
-        k.push(key(v));
-        if seen.insert(k, ()).is_some() {
-            dups += 1;
-        }
+    debug_assert!(groups.len() <= MAX_GROUP_COLUMNS);
+    let x = &table.columns[order];
+    let mut keys: Vec<GroupKey> = (0..table.n_rows())
+        .filter(|&r| x[r].is_finite())
+        .map(|r| {
+            let mut k = group_key(table, groups, r);
+            k[groups.len()] = key(x[r]);
+            k
+        })
+        .collect();
+    let rows = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    rows - keys.len()
+}
+
+/// The values of up to [`MAX_GROUP_COLUMNS`] group columns and one more
+/// column of a row, as a key that needs no allocation.
+type GroupKey = [u64; MAX_GROUP_COLUMNS + 1];
+
+/// The [`GroupKey`] of row `r` for `groups`, the last places left at 0.
+fn group_key(table: &Table, groups: &[usize], r: usize) -> GroupKey {
+    let mut k = [0; MAX_GROUP_COLUMNS + 1];
+    for (slot, &g) in k.iter_mut().zip(groups) {
+        *slot = key(table.columns[g][r]);
     }
-    dups
+    k
 }
 
 /// Share of consecutive steps of `order` (sorted within each group) equal
-/// to the most common step.
+/// to the most common step, or 0 when it is surely below
+/// [`MIN_REGULAR_STEPS`] (the only use of a share that low).
 fn regular_steps(table: &Table, groups: &[usize], order: usize) -> f64 {
     let rows = sorted_rows(table, groups, order);
     let group_of = group_ids(table, groups);
+    if !maybe_regular(table, &rows, &group_of, order) {
+        return 0.0;
+    }
     step_counts(table, &rows, &group_of, order)
         .map_or(0.0, |(_, most, total)| most as f64 / total as f64)
+}
+
+/// Whether the most common step of [`step_counts`] could be at least
+/// [`MIN_REGULAR_STEPS`] of the steps, told without rounding every step
+/// (which takes most of the time on a column of a million different
+/// values). Steps that round to the same 10 significant digits are within
+/// a billionth of each other, so they fall in one run of the sorted steps
+/// where each is that close to the next: the largest such run bounds the
+/// count of the most common rounded step.
+fn maybe_regular(table: &Table, rows: &[usize], group_of: &[usize], order: usize) -> bool {
+    let x = &table.columns[order];
+    let mut steps: Vec<f64> = rows
+        .windows(2)
+        .filter(|w| group_of[w[0]] == group_of[w[1]])
+        .map(|w| x[w[1]] - x[w[0]])
+        .filter(|&s| s != 0.0)
+        .collect();
+    if steps.is_empty() {
+        return false;
+    }
+    steps.sort_unstable_by(f64::total_cmp);
+    let close = |a: f64, b: f64| (b - a).abs() <= 2e-9 * a.abs().max(b.abs());
+    let (mut run, mut largest) = (1, 1);
+    for w in steps.windows(2) {
+        run = if close(w[0], w[1]) { run + 1 } else { 1 };
+        largest = largest.max(run);
+    }
+    largest as f64 >= MIN_REGULAR_STEPS * steps.len() as f64
 }
 
 /// The most common step of `order` along `rows` within groups.
@@ -390,6 +437,7 @@ fn step_counts(
 ) -> Option<(f64, usize, usize)> {
     let x = &table.columns[order];
     let mut steps: HashMap<u64, usize> = HashMap::new();
+    let mut rounded: HashMap<u64, u64> = HashMap::new();
     let mut total = 0;
     for w in rows.windows(2) {
         if group_of[w[0]] != group_of[w[1]] {
@@ -399,7 +447,11 @@ fn step_counts(
         if step == 0.0 {
             continue;
         }
-        *steps.entry(key(round_step(step))).or_default() += 1;
+        // Steps repeat on a regular axis: each one is rounded once.
+        let rounded = *rounded
+            .entry(step.to_bits())
+            .or_insert_with(|| key(round_step(step)));
+        *steps.entry(rounded).or_default() += 1;
         total += 1;
     }
     let (&k, &most) = steps
@@ -414,18 +466,39 @@ fn round_step(step: f64) -> f64 {
     format!("{step:.9e}").parse().unwrap_or(step)
 }
 
-fn same_step(a: f64, b: f64) -> bool {
-    round_step(a) == b
+/// Whether a step rounds to a given one ([`round_step`]), each different
+/// step rounded once.
+#[derive(Default)]
+struct SameStep(HashMap<u64, f64>);
+
+impl SameStep {
+    fn is(&mut self, a: f64, b: f64) -> bool {
+        *self.0.entry(a.to_bits()).or_insert_with(|| round_step(a)) == b
+    }
 }
 
 /// Group number of each row, in order of first appearance.
 fn group_ids(table: &Table, groups: &[usize]) -> Vec<usize> {
-    let mut ids: HashMap<Vec<u64>, usize> = HashMap::new();
+    if groups.is_empty() {
+        return vec![0; table.n_rows()];
+    }
+    if groups.len() > MAX_GROUP_COLUMNS + 1 {
+        // More group columns than a key holds (block columns added to the
+        // groups found): keys of any length.
+        let mut ids: HashMap<Vec<u64>, usize> = HashMap::new();
+        return (0..table.n_rows())
+            .map(|r| {
+                let k: Vec<u64> = groups.iter().map(|&g| key(table.columns[g][r])).collect();
+                let next = ids.len();
+                *ids.entry(k).or_insert(next)
+            })
+            .collect();
+    }
+    let mut ids: HashMap<GroupKey, usize> = HashMap::new();
     (0..table.n_rows())
         .map(|r| {
-            let k: Vec<u64> = groups.iter().map(|&g| key(table.columns[g][r])).collect();
             let next = ids.len();
-            *ids.entry(k).or_insert(next)
+            *ids.entry(group_key(table, groups, r)).or_insert(next)
         })
         .collect()
 }
@@ -503,6 +576,29 @@ mod tests {
             ],
             ..Table::default()
         }
+    }
+
+    #[test]
+    fn steps_with_rounding_noise_are_regular_and_scattered_ones_are_not() {
+        // 0.1 added up: the steps differ in their last bits.
+        let mut x = vec![0.0];
+        for _ in 0..500 {
+            x.push(x.last().unwrap() + 0.1);
+        }
+        // Scattered values: sorted, their steps are all different.
+        let y: Vec<f64> = (0..501u64)
+            .map(|i| ((i as f64).sin() * 43_758.545_3).fract().abs() * 100.0)
+            .collect();
+        let t = Table {
+            names: vec!["x".into(), "y".into()],
+            columns: vec![x, y],
+            ..Table::default()
+        };
+        let rows = sorted_rows(&t, &[], 0);
+        let group_of = group_ids(&t, &[]);
+        assert!(maybe_regular(&t, &rows, &group_of, 0));
+        assert!(regular_steps(&t, &[], 0) > 0.99);
+        assert_eq!(regular_steps(&t, &[], 1), 0.0);
     }
 
     #[test]

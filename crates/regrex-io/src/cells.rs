@@ -38,24 +38,39 @@ pub struct Reading {
 /// Reads a column whose cells are not plain numbers, if at least 90% of its
 /// non-missing cells are of one kind this module knows.
 pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
-    let present: Vec<&str> = cells.iter().copied().filter(|s| !is_missing(s)).collect();
-    if present.is_empty() {
+    let present = cells.iter().filter(|s| !is_missing(s)).count();
+    if present == 0 {
         return None;
     }
-    let enough = |n: usize| n * 10 >= present.len() * 9;
+    let enough = |n: usize| n * 10 >= present * 9;
+    // Whether `f` reads enough of the cells, stopping as soon as too many
+    // fail: a column of a million labels is told apart without reading
+    // (and keeping) every cell in every way.
+    let reads_enough = |f: &dyn Fn(&str) -> bool| -> bool {
+        // `enough` holds while at most a tenth of the cells fail.
+        let allowed = present / 10;
+        let mut failed = 0;
+        for s in cells.iter().filter(|s| !is_missing(s)) {
+            if !f(s) {
+                failed += 1;
+                if failed > allowed {
+                    return false;
+                }
+            }
+        }
+        true
+    };
     let read_all = |f: &dyn Fn(&str) -> Option<f64>| -> Vec<Option<f64>> {
         cells
             .iter()
             .map(|s| if is_missing(s) { None } else { f(s) })
             .collect()
     };
-    let count = |values: &[Option<f64>]| values.iter().filter(|v| v.is_some()).count();
 
     // true / false
-    let values = read_all(&parse_bool);
-    if enough(count(&values)) {
+    if reads_enough(&|s| parse_bool(s).is_some()) {
         return Some(Reading {
-            values,
+            values: read_all(&parse_bool),
             decimals: Some(0),
             unit_text: None,
             note: "true/false as 1/0".into(),
@@ -77,36 +92,36 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
             })
             .collect()
     };
-    let (by_day, by_month) = (stamps(true), stamps(false));
-    let n = |v: &[Option<Stamp>]| v.iter().filter(|s| s.is_some()).count();
-    let parsed = if n(&by_month) > n(&by_day) {
-        by_month
-    } else {
-        by_day
+    let read = |day_first: bool| {
+        cells
+            .iter()
+            .filter(|s| !is_missing(s) && parse_stamp(s, day_first).is_some())
+            .count()
     };
-    if enough(n(&parsed)) {
+    let (by_day, by_month) = (read(true), read(false));
+    if enough(by_day.max(by_month)) {
+        let parsed = stamps(by_month <= by_day);
         if let Some(reading) = stamp_column(&parsed) {
             return Some(reading);
         }
     }
 
     // Numbers followed by the same unit: `24.1 km`, `5 min`.
-    let split: Vec<Option<(f64, u32, &str)>> = cells
+    let unit = cells
         .iter()
-        .map(|s| {
-            if is_missing(s) {
-                None
-            } else {
-                number_and_unit(s, comma_decimal)
-            }
-        })
-        .collect();
-    let unit = split.iter().flatten().map(|(_, _, u)| *u).next()?;
-    let same: Vec<Option<(f64, u32)>> = split
-        .iter()
-        .map(|p| p.and_then(|(v, d, u)| (u == unit).then_some((v, d))))
-        .collect();
-    if enough(same.iter().filter(|p| p.is_some()).count()) {
+        .filter(|s| !is_missing(s))
+        .find_map(|s| number_and_unit(s, comma_decimal))
+        .map(|(_, _, u)| u)?;
+    let in_unit = |s: &str| {
+        number_and_unit(s, comma_decimal)
+            .filter(|p| p.2 == unit)
+            .map(|(v, d, _)| (v, d))
+    };
+    if reads_enough(&|s| in_unit(s).is_some()) {
+        let same: Vec<Option<(f64, u32)>> = cells
+            .iter()
+            .map(|s| if is_missing(s) { None } else { in_unit(s) })
+            .collect();
         return Some(Reading {
             values: same.iter().map(|p| p.map(|(v, _)| v)).collect(),
             decimals: same.iter().flatten().map(|(_, d)| *d).max(),
