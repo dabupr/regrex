@@ -1028,6 +1028,17 @@ function wrongRows(d: Derived): number[] {
   return d.exception_rows.filter((r) => !other.has(r));
 }
 
+/**
+ * A value an exact formula gives, rounded like the column is written in the file:
+ * vat with 2 decimals gives 62.94, not 62.937.
+ */
+function toDecimals(x: number | null, d: Derived): number | null {
+  // An approximate formula misses by less than its error: keep every digit.
+  if (d.within != null) return x;
+  const decimals = state?.info.columns.find((c) => c.name === d.column)?.decimals;
+  return decimals == null || x === null || !Number.isFinite(x) ? x : Number(x.toFixed(decimals));
+}
+
 /** Rows that break a formula followed by almost every other row, with their cells. */
 async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
   const reasons = new Map<number, Suspect["reasons"]>();
@@ -1050,11 +1061,23 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
       const why = x
         ? x.diagnosis?.kind === "other_cell"
           ? `${d.column}: ${x.diagnosis.description}`
-          : `${d.column} is ${fmt(x.actual)}, the formula gives ${fmt(x.expected)}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
+          : `${d.column} is ${fmt(x.actual)}, the formula gives ${fmt(toDecimals(x.expected, d))}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
         : `${d.column} breaks ${d.column} = ${d.formula}`;
       const blamed = x?.diagnosis?.kind !== "other_cell";
       reasons.set(row, [...(reasons.get(row) ?? []), { column: d.column, text: why, blamed }]);
     }
+  }
+  // A wrong cell breaks its own formula and the formulas that use it. Its
+  // own line comes first; the others only say that they need no fix.
+  for (const [row, list] of reasons) {
+    if (!list.some((r) => r.blamed)) continue;
+    const formulas = new Map(derived.map((d) => [d.column, d.formula]));
+    reasons.set(row, [
+      ...list.filter((r) => r.blamed),
+      ...list
+        .filter((r) => !r.blamed)
+        .map((r) => ({ ...r, text: `It also breaks ${r.column} = ${formulas.get(r.column)}, so ${r.column} needs no fix.` })),
+    ]);
   }
   const rows = [...reasons.keys()].sort((a, b) => a - b);
   const cells = await engine.rows(rows);
@@ -1364,7 +1387,7 @@ function derivedCard(d: Derived): HTMLElement {
         {},
         el("td", {}, String(x.row)),
         el("td", {}, fmt(x.actual)),
-        el("td", {}, fmt(x.expected)),
+        el("td", {}, fmt(toDecimals(x.expected, d))),
         el("td", { class: "muted" }, x.diagnosis ? x.diagnosis.description : ""),
       ),
     );

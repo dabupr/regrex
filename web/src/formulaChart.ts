@@ -307,7 +307,7 @@ export async function formulaChart(d: Derived, source: ChartSource): Promise<HTM
       if (g.rows === 0) return;
       const label = meta.groups.length === 1 ? "follows the formula" : g.label;
       legend.append(
-        toggle(label, `var(${groupVar(i, meta)})`, !hidden.has(i), () => (hidden.has(i) ? hidden.delete(i) : hidden.add(i)), count(g.rows, "row")),
+        toggle(label, `var(${groupVar(i, meta)})`, !hidden.has(i), () => (hidden.has(i) ? hidden.delete(i) : hidden.add(i)), count(g.rows - g.broken, "row")),
       );
     });
     const totalBroken = meta.groups.reduce((a, g) => a + g.broken, 0);

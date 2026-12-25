@@ -15,7 +15,7 @@ test("finds derived columns in the example invoices", async ({ page }) => {
   await expect(vat).toContainText("vat = 0.21 * net", { timeout: 45_000 });
   await expect(vat).toContainText("59 of 60 rows");
   await vat.getByText("1 row breaks the rule").click();
-  await expect(vat.locator("tbody tr")).toHaveText(["4229.9762.937used 0.1 instead of 0.21"]);
+  await expect(vat.locator("tbody tr")).toHaveText(["4229.9762.94used 0.1 instead of 0.21"]);
 
   await expect(page.locator('article[data-column="subtotal"]')).toContainText("✓ all 60 rows");
   // One card per relation: net = total - vat goes with total = net + vat.
@@ -40,7 +40,7 @@ test("finds derived columns in the example invoices", async ({ page }) => {
   // Row 17 has a wrong total, which also breaks net = total - vat: only the total is blamed.
   const row17 = page.locator('#suspicious-table tr[data-row="17"]');
   await expect(row17.locator("td.bad-cell")).toHaveText("94.3");
-  await expect(row17).toContainText("the total in this row looks wrong");
+  await expect(row17.locator("td.why")).toHaveText(/^total is 94\.3, the formula gives 89\.3It also breaks net = .*, so net needs no fix\.$/);
   const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export as CSV" }).click()]);
   expect(file.suggestedFilename()).toBe("invoices.suspicious.csv");
   const csv = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
