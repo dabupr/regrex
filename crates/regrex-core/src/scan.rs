@@ -1768,12 +1768,15 @@ fn best_formula(
     }
     // A formula too long for one search may be put together from smaller
     // ones (symmetries, separable pieces), searched on a spread of the rows.
+    // Like the long sums, only on a column given to many digits: one known
+    // to a few can't tell such pieces from a fit to its rounding.
     if config.search.decompose
         && candidates_cols.len() >= 2
         && rows.len() >= crate::decompose::MIN_ROWS
         && best
             .as_ref()
             .is_none_or(|(_, m)| (m.len() as f64) < config.min_match * rows.len() as f64)
+        && crate::sums::given_precisely(table, target, &spread(&rows, DECOMPOSE_ROWS), config)
     {
         let spread_rows = spread(&rows, DECOMPOSE_ROWS);
         let x: Vec<Vec<f64>> = candidates_cols
