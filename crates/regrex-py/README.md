@@ -36,6 +36,10 @@ print(info["structure"]["groups"], info["structure"]["order"])
 report = regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 print(report["joined"]["keys"], report["quick"]["sample_rows"])
 
+# For an AI agent: one column, at most 30 seconds, the compact agent report.
+report = regrex.scan_file("big.parquet", columns=["total"], time_limit=30, format="agent")
+print(report["found"], report.get("partial"))
+
 # Check a formula you suspect; names that are not columns are fitted.
 result = regrex.check(df, "vat", "rate * net")
 print(result["constants"], result["exception_rows"])  # {'rate': 0.21} [42]
