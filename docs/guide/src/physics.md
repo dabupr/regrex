@@ -32,6 +32,8 @@ target from q1, epsilon, r (1000 rows)
           11    0.971969         3%  target = 0.175 * q1 / (epsilon * exp(r))
 ```
 
+When no formula fits within the noise, `regrex fit` also looks around the best ones it found: it changes one operator, wraps a part in a function, multiplies, divides, adds or subtracts another column, or adds a constant, and keeps what fits better. That reaches formulas a step or two longer than the search builds on its own, such as `omega * sqrt(1 - v^2 / c^2) / (1 + v * cos(theta) / c)`. `regrex scan` doesn't do this, so it doesn't add formulas that only fit by being long.
+
 ## Measured data
 
 Real measurements are never exact. `--tolerance 0.01` lets a row match when the formula is within 1% of its value, for sensors, catalogues and lab data. How Regrex does on the 119 equations of SRBench, with and without noise, and next to PySR and gplearn, is in [docs/BENCHMARKS.md](https://github.com/dabupr/regrex/blob/main/docs/BENCHMARKS.md).

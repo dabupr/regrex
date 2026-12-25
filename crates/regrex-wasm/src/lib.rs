@@ -283,6 +283,13 @@ struct ReviewItem {
     more_formulas: Vec<ReviewOther>,
     #[serde(default)]
     copy_of: Option<String>,
+    /// For an approximate relation, its largest error.
+    #[serde(default)]
+    within: Option<f64>,
+    /// How the column is rounded ("truncated", "within 0.2"), which ends
+    /// `formula`.
+    #[serde(default)]
+    rounding: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -296,7 +303,15 @@ impl ReviewItem {
     fn rebuild(&self, table: &regrex_core::Table) -> Option<DerivedColumn> {
         let target = table.names.iter().position(|n| *n == self.column)?;
         let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-        let formula = parse_expr(&self.formula, &names).ok()?;
+        // "200 * z / (x + y), within 0.2" is the formula and how the column
+        // is rounded.
+        let text = self
+            .rounding
+            .as_ref()
+            .and_then(|r| self.formula.strip_suffix(r.as_str()))
+            .and_then(|f| f.strip_suffix(", "))
+            .unwrap_or(&self.formula);
+        let formula = parse_expr(text, &names).ok()?;
         let rows = |r: &[usize]| {
             r.iter()
                 .filter_map(|r| r.checked_sub(1))
@@ -326,6 +341,7 @@ impl ReviewItem {
         d.other = other;
         d.more = more;
         d.copy = self.copy_of.is_some();
+        d.within = self.within;
         Some(d)
     }
 }
@@ -720,7 +736,8 @@ impl Dataset {
     /// Checks a formula written by the user, such as `0.21 * net`, against
     /// `column`. Names that are not columns are constants to fit, so
     /// `rate * net` finds the rate. Returns the derived-column JSON even
-    /// when few rows match, so the page can show where the formula fails.
+    /// when few rows match, so the page can show where the formula fails,
+    /// with the names fitted as constants in `constants`.
     pub fn formula(&self, column: &str, text: &str) -> Result<String, JsError> {
         let table = &self.loaded.table;
         let target = index_of(table, column)?;
@@ -738,7 +755,11 @@ impl Dataset {
         }
         let found = fit_shape(table, target, &shape, &ScanConfig::default())
             .ok_or_else(|| js_error("could not fit the constants of this formula"))?;
-        serde_json::to_string(&DerivedJson::new(table, &found)).map_err(js_error)
+        // The names fitted as constants, so the page can say that a
+        // mistyped column name became one.
+        let mut json = serde_json::to_value(DerivedJson::new(table, &found)).map_err(js_error)?;
+        json["constants"] = serde_json::json!(params);
+        serde_json::to_string(&json).map_err(js_error)
     }
 
     /// Every formula found so far with the same `ignore` option, as a JSON
@@ -873,6 +894,7 @@ impl Dataset {
         config.max_size = options.max_size.unwrap_or(6).clamp(1, 9);
         config.max_results = options.results.unwrap_or(10).clamp(1, 50);
         config.relative = regrex_core::spans_orders_of_magnitude(&y);
+        config.local_search = true;
         let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
         let names: Vec<String> = inputs.iter().map(|&c| table.names[c].clone()).collect();
         Ok(FitReport::new(&table.names[t], &names, rows.len(), &found)
