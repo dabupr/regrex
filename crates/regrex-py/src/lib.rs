@@ -303,6 +303,44 @@ fn scan_file_json(
     with_export(json, loaded, &q.derived, target, &table_name)
 }
 
+/// fit_file(path, target, inputs, sheet, ignore, with_path, max_size, results, time_limit) -> JSON
+///
+/// Candidate formulas for one column of a file, as `regrex fit --json`.
+#[pyfunction]
+#[pyo3(signature = (path, target, inputs=Vec::new(), sheet=None, ignore=Vec::new(), with_path=None, max_size=7, results=10, time_limit=None))]
+#[allow(clippy::too_many_arguments)]
+fn fit_file_json(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    target: String,
+    inputs: Vec<String>,
+    sheet: Option<String>,
+    ignore: Vec<String>,
+    with_path: Option<std::path::PathBuf>,
+    max_size: usize,
+    results: usize,
+    time_limit: Option<f64>,
+) -> PyResult<String> {
+    check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
+    check_range("results", results, 1..=50)?;
+    let stop = match time_limit {
+        None => regrex_core::Stop::new(),
+        Some(t) if t > 0.0 && t.is_finite() => {
+            regrex_core::Stop::new().with_time_limit(std::time::Duration::from_secs_f64(t))
+        }
+        Some(t) => return Err(value_error(format!("time_limit must be above 0, got {t}"))),
+    };
+    let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
+        .map_err(value_error)?;
+    let loaded = &opened.loaded;
+    let report = py
+        .detach(|| {
+            regrex_io::fit::fit_column(loaded, &target, &inputs, max_size, results, &stop, true)
+        })
+        .map_err(value_error)?;
+    Ok(report.to_json())
+}
+
 /// check_report(path, report, report_name, sheet, with_path) -> JSON
 #[pyfunction]
 #[pyo3(signature = (path, report, report_name="report".to_string(), sheet=None, with_path=None))]
@@ -480,6 +518,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;

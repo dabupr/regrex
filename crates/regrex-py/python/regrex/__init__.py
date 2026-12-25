@@ -39,6 +39,7 @@ __all__ = [
     "search",
     "scan",
     "scan_file",
+    "fit_file",
     "check_report",
     "check",
     "fit_shape",
@@ -454,6 +455,46 @@ def scan_file(
         ),
     )
     return json.loads(report)
+
+
+def fit_file(
+    path: str,
+    target: str,
+    *,
+    inputs: Optional[Sequence[str]] = None,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = (),
+    with_: Optional[str] = None,
+    max_size: int = 7,
+    results: int = 10,
+    time_limit: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Candidate formulas for the column ``target`` of the file at ``path``,
+    from the other columns (or ``inputs``), simplest to most accurate, as
+    ``regrex fit --json`` and the MCP ``fit_formula`` tool.
+
+    The file is read as by :func:`scan_file` (units in headers, times,
+    percentages, spreadsheets, Parquet...). Rows with a missing cell are
+    left out; the target is never one of its inputs, and category columns
+    are neither the target nor inputs. ``time_limit`` (seconds) returns the
+    best formulas found by then.
+
+    Returns ``target``, ``inputs``, ``rows``, ``ranked_by`` and
+    ``candidates``, each with ``formula``, ``complexity``, ``mse``, ``r2``,
+    ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``.
+    """
+    out = _native.fit_file_json(
+        str(path),
+        target,
+        list(inputs or ()),
+        sheet,
+        list(ignore),
+        None if with_ is None else str(with_),
+        max_size,
+        results,
+        time_limit,
+    )
+    return json.loads(out)
 
 
 def check_report(

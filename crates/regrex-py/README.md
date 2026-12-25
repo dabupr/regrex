@@ -36,6 +36,10 @@ print(info["structure"]["groups"], info["structure"]["order"])
 report = regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 print(report["joined"]["keys"], report["quick"]["sample_rows"])
 
+# Candidate formulas for one column of a file, simplest first.
+for c in regrex.fit_file("invoices.csv", "vat", results=3)["candidates"]:
+    print(c["formula"], c["r2"])
+
 # Check a formula you suspect; names that are not columns are fitted.
 result = regrex.check(df, "vat", "rate * net")
 print(result["constants"], result["exception_rows"])  # {'rate': 0.21} [42]
