@@ -252,11 +252,11 @@ fn finish(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Result<Lo
     Ok(build_table(header, rows, sheets))
 }
 
-/// Parses CSV text, guessing the delimiter (`,`, `;` or tab) from the
+/// Parses CSV text, guessing the delimiter (`,`, `;`, tab or `|`) from the
 /// header line. Returns the header and the rows as text.
 pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     let first_line = text.lines().next().unwrap_or("");
-    let delimiter = b";\t,"
+    let delimiter = b"|;\t,"
         .iter()
         .copied()
         .max_by_key(|d| first_line.bytes().filter(|b| b == d).count())
@@ -295,7 +295,7 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadErr
         .map_err(|e| err(format!("cannot open the spreadsheet: {e}")))?;
     let sheets = workbook.sheet_names().to_vec();
     let name = match sheet {
-        Some(s) => s.to_string(),
+        Some(s) => pick_sheet(&sheets, s, "sheet", "the workbook")?,
         None => sheets
             .first()
             .cloned()
@@ -309,6 +309,31 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadErr
         .map(|r| r.iter().map(cell_text).collect::<Vec<String>>());
     let header = rows.next().ok_or_else(|| err("the sheet is empty"))?;
     Ok((header, rows.collect::<TextRows>(), sheets))
+}
+
+/// The name in `names` that `wanted` means: the same name, or else the only
+/// one that differs from it in case (`sales` for `Sales`). Otherwise an
+/// error that lists the names there are.
+pub(crate) fn pick_sheet(
+    names: &[String],
+    wanted: &str,
+    kind: &str,
+    holder: &str,
+) -> Result<String, LoadError> {
+    if names.iter().any(|n| n == wanted) {
+        return Ok(wanted.to_string());
+    }
+    let same_case: Vec<&String> = names
+        .iter()
+        .filter(|n| n.to_lowercase() == wanted.to_lowercase())
+        .collect();
+    if let [only] = same_case[..] {
+        return Ok(only.clone());
+    }
+    Err(err(format!(
+        "no {kind} named {wanted:?}; {holder} has: {}",
+        names.join(", ")
+    )))
 }
 
 fn cell_text(c: &Data) -> String {
@@ -624,6 +649,42 @@ mod tests {
         assert_eq!(loaded.table.names, vec!["price", "qty", "total"]);
         assert_eq!(loaded.table.columns[0], vec![1.5, 2.25, 10.0]);
         assert_eq!(loaded.table.decimals[0], Some(2));
+    }
+
+    #[test]
+    fn csv_with_pipes() {
+        // Database dumps often separate cells with `|`, with or without a
+        // decimal comma.
+        for text in [
+            "price|qty|total\n1.5|2|3\n2.25|4|9\n",
+            "price|qty|total\n1,5|2|3\n2,25|4|9\n",
+        ] {
+            let (header, rows) = parse_csv(text).unwrap();
+            let loaded = build_table(header, rows, Vec::new());
+            assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
+            assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_is_found_in_another_case_or_the_names_are_listed() {
+        let names = vec!["Cover".to_string(), "Sales".to_string()];
+        assert_eq!(
+            pick_sheet(&names, "Sales", "sheet", "the workbook").unwrap(),
+            "Sales"
+        );
+        assert_eq!(
+            pick_sheet(&names, "sales", "sheet", "the workbook").unwrap(),
+            "Sales"
+        );
+        let e = pick_sheet(&names, "Nope", "sheet", "the workbook").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "no sheet named \"Nope\"; the workbook has: Cover, Sales"
+        );
+        // Two names that differ only in case: neither is guessed.
+        let names = vec!["sales".to_string(), "SALES".to_string()];
+        assert!(pick_sheet(&names, "Sales", "sheet", "the workbook").is_err());
     }
 
     #[test]

@@ -75,7 +75,7 @@ Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix inc
 
 ## Files it reads
 
-CSV (comma, semicolon or tab; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
+CSV (comma, semicolon, tab or `|`; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
 
 ## Web app
 
