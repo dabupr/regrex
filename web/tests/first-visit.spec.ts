@@ -59,3 +59,10 @@ test("pressing Find derived columns brings the progress and the results into vie
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator("#results")).toBeInViewport({ timeout: 45_000 });
 });
+
+test("a file too short for any formula says so", async ({ page }) => {
+  await page.goto("./");
+  await page.locator("#file").setInputFiles({ name: "three.csv", mimeType: "text/csv", buffer: Buffer.from("a,b,c\n1,2,3\n4,5,9\n2,2,4\n") });
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".few-rows")).toContainText("The file has only 3 rows", { timeout: 45_000 });
+});

@@ -318,6 +318,9 @@ function renderStructure() {
   ui.removeOther.hidden = !joined;
 }
 
+/** Below this many rows, a search with no formula says that the file is too short. */
+const FEW_ROWS = 10;
+
 /** Columns of the preview shown before "Show all columns" on wide files. */
 const PREVIEW_COLUMNS = 30;
 
@@ -1544,6 +1547,17 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
             "No column could be computed from the others" +
               (next.length ? `. See below ${next.join(" and ")}.` : "."),
           ),
+          ...(state.info.rows < FEW_ROWS
+            ? [
+                el(
+                  "p",
+                  { class: "note few-rows" },
+                  `The file has only ${state.info.rows} rows. A formula is only shown when it holds on more rows ` +
+                    "than it has parts, otherwise it could fit by chance: even c = a + b needs 4 rows. " +
+                    "Try again with more rows.",
+                ),
+              ]
+            : []),
         ]
       : cards),
   );
