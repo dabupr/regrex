@@ -6,11 +6,11 @@
 //! reads the files it is asked about, inside the folders it was allowed to
 //! read ([`Access`]).
 
-use crate::{column_index, fit_column, scan_columns};
-use regrex_core::parse::{parse_expr, parse_template};
+use crate::{fit_column, scan_columns};
+use regrex_core::parse::parse_expr;
 use regrex_core::units::{dimension_of, parse_unit, Dim, Dimension};
-use regrex_core::{fit_shape, search, ScanConfig, ScanEvent, SearchConfig, Stop};
-use regrex_io::report::{DerivedJson, FitReport, ScanReport};
+use regrex_core::{search, ScanEvent, SearchConfig, Stop};
+use regrex_io::report::{FitReport, ScanReport};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -480,14 +480,15 @@ fn tools() -> Value {
         {
             "name": "check_formula",
             "title": "Check a formula against a file",
-            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate.",
+            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result).",
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({
-                    "target": { "type": "string", "description": "The column the formula should compute." },
-                    "formula": { "type": "string", "description": "Formula over column names, such as \"0.21 * net\", or a shape with constants to fit, such as \"a * x^b\"." },
+                    "target": { "type": "string", "description": "The column the formula should compute (not needed when the formula starts with it, as in \"vat = 0.21 * net\")." },
+                    "formula": { "type": "string", "description": "Formula over column names, such as \"0.21 * net\" or \"vat = 0.21 * net\", or a shape with constants to fit, such as \"a * x^b\"." },
+                    "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data: a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding." },
                 })),
-                "required": ["path", "target", "formula"],
+                "required": ["path", "formula"],
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
@@ -737,25 +738,17 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
         "check_formula" => {
             let (_, opened) = load(args, access)?;
             let table = &opened.loaded.table;
-            let target_name = string(args, "target")?;
-            let target = column_index(table, &target_name)?;
-            let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-            let (shape, params) =
-                parse_template(&string(args, "formula")?, &names).map_err(|e| e.to_string())?;
-            if shape.vars().contains(&target) {
-                // `total = total` matches every row and explains nothing.
-                return Err(format!("the formula uses {target_name} itself").into());
-            }
-            if params.len() > 4 {
-                return Err(format!(
-                    "unknown columns or too many constants to fit: {}",
-                    params.join(", ")
-                )
-                .into());
-            }
-            let check = fit_shape(table, target, &shape, &ScanConfig::default())
-                .ok_or_else(|| "could not fit the constants of this formula".to_string())?;
-            to_value(&DerivedJson::new(table, &check))
+            let target = optional_string(args, "target")?;
+            let own = regrex_io::own_formula::parse_own_formula(
+                &table.names,
+                target.as_deref(),
+                &string(args, "formula")?,
+            )?;
+            let tolerance = number(args, "tolerance")?;
+            let config =
+                crate::scan_config(regrex_core::Depth::Normal, 0.9, None, tolerance, None)?;
+            let (_, value) = regrex_io::own_formula::check_own_formula(table, &own, &config)?;
+            Ok(value)
         }
         "check_report" => {
             let report_path = optional_string(args, "report_path")?;
@@ -1332,6 +1325,41 @@ mod tests {
             let text = r["content"][0]["text"].as_str().unwrap();
             assert!(text.contains(expected), "{name}: {text}");
         }
+    }
+
+    #[test]
+    fn check_formula_warns_about_misspelled_columns() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-typo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tips.csv");
+        let mut csv = String::from("total_bill,tip\n");
+        for i in 1..=20 {
+            let bill = f64::from(i) * 10.0;
+            csv.push_str(&format!("{bill},{:.2}\n", 0.15 * bill));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let path = path.to_str().unwrap();
+
+        // A misspelled column is fitted as a constant, with a warning.
+        let r = call(
+            "check_formula",
+            json!({ "path": path, "target": "tip", "formula": "0.15 * totalbill" }),
+        );
+        let out = &r["structuredContent"];
+        assert!(out["constants"].get("totalbill").is_some(), "{r}");
+        let warning = out["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("did you mean total_bill?"), "{warning}");
+
+        // Another case is the column; the target can lead the formula.
+        let r = call(
+            "check_formula",
+            json!({ "path": path, "formula": "Tip = rate * Total_Bill" }),
+        );
+        let out = &r["structuredContent"];
+        assert_eq!(out["column"], "tip", "{r}");
+        assert_eq!(out["matched_rows"], 20, "{r}");
+        assert_eq!(out["constants"]["rate"], 0.15, "{r}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

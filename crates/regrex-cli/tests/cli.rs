@@ -905,6 +905,48 @@ fn fill_uses_a_saved_report_and_refuses_two_files() {
 }
 
 #[test]
+fn check_a_formula_you_suspect() {
+    // A constant to fit, and the column written in another case.
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        "tests/invoices.csv",
+        "--formula",
+        "vat = rate * Net",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(r["column"], "vat");
+    assert_eq!(r["formula"], "0.21 * net");
+    assert_eq!(r["exception_rows"], serde_json::json!([42]));
+    assert_eq!(r["constants"]["rate"], 0.21);
+    assert!(r["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("Net was read as the column net"));
+
+    // A misspelled column becomes a constant, with a warning first.
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        "tests/invoices.csv",
+        "-t",
+        "vat",
+        "--formula",
+        "0.21 * nett",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.starts_with("Warning: nett is not a column of the file, so it was fitted as a constant; did you mean net?"),
+        "{stdout}"
+    );
+
+    // Either a formula or a report.
+    let (ok, _, stderr) = regrex(&["check", "tests/invoices.csv"]);
+    assert!(!ok);
+    assert!(stderr.contains("--formula"), "{stderr}");
+}
+
+#[test]
 fn scan_some_columns_by_any_case_and_says_why_one_is_not_searched() {
     let (ok, stdout, stderr) = regrex(&[
         "scan",
