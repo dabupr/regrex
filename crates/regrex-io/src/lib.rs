@@ -196,16 +196,51 @@ fn parse_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Par
     } else if is_spreadsheet(file_name) {
         read_spreadsheet(bytes, sheet)?
     } else if is_json(file_name) {
-        let text = String::from_utf8_lossy(bytes);
+        let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = json::parse(text)?;
         (header, rows.into(), Vec::new())
     } else {
-        let text = String::from_utf8_lossy(bytes);
+        let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = parse_csv(text)?;
         (header, rows, Vec::new())
     })
+}
+
+/// The text of a CSV or JSON file: UTF-8, UTF-16 with a byte order mark
+/// (Excel's "Unicode text"), or else Windows-1252, the encoding of CSV
+/// files saved by Excel on Windows in western Europe, so `descripció` is
+/// not read as `descripci�`.
+fn decode_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let utf16 = |bytes: &[u8], word: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&c| word(c)).collect();
+        Cow::Owned(String::from_utf16_lossy(&units))
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => return utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => return utf16(rest, u16::from_be_bytes),
+        _ => {}
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()),
+    }
+}
+
+/// A byte of Windows-1252 as a character: Latin-1, except 0x80 to 0x9F,
+/// which hold the euro sign, curly quotes and dashes.
+fn windows_1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match b {
+        0x80..=0x9F => HIGH[(b - 0x80) as usize],
+        _ => b as char,
+    }
 }
 
 fn finish(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Result<Loaded, LoadError> {
@@ -500,6 +535,28 @@ mod tests {
         assert_eq!(parse_number(""), None);
         assert_eq!(parse_number("inf"), None);
         assert_eq!(parse_number_with("1,234", true), Some((1.234, 3)));
+    }
+
+    #[test]
+    fn csv_saved_by_excel_in_windows_1252_or_utf_16() {
+        // "descripció;preu" and "cafè;1,5" as Excel saves them on Windows.
+        let latin = b"descripci\xf3;preu\ncaf\xe8 \x80;1,5\n";
+        let loaded = load_bytes("a.csv", latin, None).unwrap();
+        assert_eq!(loaded.header, ["descripció", "preu"]);
+        assert_eq!(loaded.rows.cell(0, 0), "cafè €");
+        // "Unicode text": UTF-16 little endian with a byte order mark.
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(
+            "preu\tquantitat\n1,5\t2\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        let loaded = load_bytes("a.txt", &utf16, None).unwrap();
+        assert_eq!(loaded.header, ["preu", "quantitat"]);
+        assert_eq!(loaded.table.columns[0], [1.5]);
+        // UTF-8 is read as it is.
+        let loaded = load_bytes("a.csv", "descripció,preu\ncafè,1\n".as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["descripció", "preu"]);
     }
 
     #[test]
