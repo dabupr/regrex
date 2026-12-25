@@ -242,9 +242,12 @@ function renderData() {
   const { info, name } = state;
   // Leaving the start page: Back in the browser comes back to it.
   // It also starts at the top: the example clicked may sit low on the start page.
+  // Keyboard focus moves to the file name: the example or drop zone it was
+  // on is gone.
   if (!ui.start.hidden) {
     history.pushState({ view: "data" }, "");
     window.scrollTo(0, 0);
+    queueMicrotask(() => ui.fileName.focus({ preventScroll: true }));
   }
   ui.start.hidden = true;
   ui.how.hidden = true;
@@ -842,6 +845,10 @@ async function scanAll() {
       renderResults(checked, stopped && { why: stopped, skipped });
       suspectsShown = SUSPECTS_PAGE;
       renderSuspects();
+      // The button pressed was disabled during the search, which drops the
+      // keyboard focus: it goes on to the results.
+      if (document.activeElement === document.body || document.activeElement === ui.scan)
+        $("results-title").focus({ preventScroll: true });
       // The first chart opened is then drawn at once.
       engine.prepareCharts();
     }
