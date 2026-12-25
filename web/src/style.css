@@ -247,7 +247,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 .graph-wrap { overflow-x: auto; margin-top: 8px; }
-.chart.graph { max-width: none; }
+.chart.graph { max-width: 100%; height: auto; }
 .chart.graph .node rect { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
 .chart.graph .node.derived rect { stroke: var(--accent); stroke-width: 2; }
 .chart.graph .node text { fill: var(--text); font-size: 13px; }

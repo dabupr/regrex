@@ -118,6 +118,9 @@ export function dependencyGraph(derived: Derived[]): SVGSVGElement | null {
   const graph = svg("svg", {
     viewBox: `0 0 ${W} ${H}`,
     width: W,
+    // On a phone it shrinks to fit, down to 60 % of its size (smaller text
+    // would be hard to read); a wider graph then scrolls sideways.
+    style: `min-width: ${Math.round(0.6 * W)}px`,
     class: "chart graph",
     role: "img",
     "aria-label": `How the columns depend on each other: ${derived.map((d) => `${d.column} = ${d.formula}`).join("; ")}`,
