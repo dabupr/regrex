@@ -277,10 +277,23 @@ pub fn sparse_function_of_sum(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
+    sparse_function_of_sum_gated(table, inputs, target, rows, config, true)
+}
+
+/// [`sparse_function_of_sum`]; with `gate` false, also on a column not given precisely
+/// (see [`given_precisely`]), for `regrex fit` on noisy data.
+pub(crate) fn sparse_function_of_sum_gated(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    gate: bool,
+) -> Option<(Expr, Vec<usize>)> {
     let y = &table.columns[target];
     let step = rows.len().div_ceil(FIT_ROWS).max(1);
     let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
-    if !given_precisely(table, target, &fit, config) {
+    if gate && !given_precisely(table, target, &fit, config) {
         return None;
     }
     let mut best: Option<(Expr, Vec<usize>)> = None;
@@ -317,6 +330,19 @@ pub fn sparse_waves(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
+    sparse_waves_gated(table, inputs, target, rows, config, true)
+}
+
+/// [`sparse_waves`]; with `gate` false, also on a column not given precisely
+/// (see [`given_precisely`]), for `regrex fit` on noisy data.
+pub(crate) fn sparse_waves_gated(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    gate: bool,
+) -> Option<(Expr, Vec<usize>)> {
     let inputs: Vec<usize> = inputs
         .iter()
         .copied()
@@ -336,7 +362,7 @@ pub fn sparse_waves(
     let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
     if inputs.is_empty()
         || rows.len() < ROWS_PER_TERM * 3
-        || !given_precisely(table, target, &fit, config)
+        || gate && !given_precisely(table, target, &fit, config)
     {
         return None;
     }
