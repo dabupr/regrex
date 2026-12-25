@@ -69,8 +69,11 @@ pub struct SearchConfig {
     /// found: change one operator, wrap a part in a function, multiply or
     /// add another input, and so on. It finds
     /// formulas one or two steps longer than the enumeration reaches, at
-    /// the cost of a few hundred extra fits. Off by default; `regrex fit`
-    /// turns it on.
+    /// the cost of a few hundred extra fits. Also run the scan's sparse
+    /// searches (sums, quotients and waves of several terms), with rows
+    /// matching within a few percent of the target's spread, which finds
+    /// such formulas on noisy data. Off by default; `regrex fit` turns it
+    /// on.
     pub local_search: bool,
     /// Stops the search early and returns the formulas found so far; a scan
     /// with this configuration also leaves out the columns not started yet.
@@ -277,6 +280,17 @@ pub fn search(
         candidates.extend(found);
     }
 
+    // The scan's sparse searches (sums, quotients and waves of many terms)
+    // need rows that match; on noisy data, let them match within a few
+    // percent of the target's spread, and rank what they find here.
+    if config.local_search && !stop.is_stopped() && !candidates.iter().any(|c| c.within_noise) {
+        for e in sparse_candidates(inputs, target) {
+            if let Some(e) = ctx.refit(&e) {
+                candidates.extend(ctx.affine_variants(&e, &mut front));
+            }
+        }
+    }
+
     // A function kept in its near-linear range (`sin(1e-8 * q)` for `q`)
     // fits as well as the simple term it stands in for: offer that term.
     if !stop.is_stopped() {
@@ -384,6 +398,8 @@ pub fn decompose_search(
             candidates.extend(ctx.affine_variants(&e, &mut front));
         }
     }
+    let near_linear = near_linear_variants(&ctx, &candidates, &mut front);
+    candidates.extend(near_linear);
     let mut out = pareto_front(candidates, config.exact_tolerance);
     out.sort_by(|a, b| {
         a.score
@@ -626,6 +642,70 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
     product_of_powers(&exponents)
 }
 
+/// Share of the target's standard deviation within which a row matches
+/// in [`sparse_candidates`].
+const SPARSE_MATCH: f64 = 0.03;
+
+/// Constants of terms this close (relative) are tried as one factor in
+/// [`sparse_candidates`].
+const SPARSE_SAME_FACTOR: f64 = 0.02;
+
+/// Formulas the scan's sparse searches find for `target`, with rows matching
+/// within [`SPARSE_MATCH`] of its spread rather than within its rounding.
+fn sparse_candidates(inputs: &[Vec<f64>], target: &[f64]) -> Vec<Expr> {
+    let n = target.len();
+    if n < 40 || inputs.is_empty() {
+        return Vec::new();
+    }
+    let mean = target.iter().sum::<f64>() / n as f64;
+    let sd = (target.iter().map(|y| (y - mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+    if !(sd > 0.0 && sd.is_finite()) {
+        return Vec::new();
+    }
+    // Scaled so that the rounding of whole numbers, half a unit, is the
+    // tolerance wanted.
+    let unit = 2.0 * SPARSE_MATCH * sd;
+    let mut columns = inputs.to_vec();
+    columns.push(target.iter().map(|y| y / unit).collect());
+    let k = inputs.len();
+    let mut decimals = vec![None; k];
+    decimals.push(Some(0));
+    let table = crate::scan::Table {
+        names: (0..=k).map(|i| format!("x{i}")).collect(),
+        columns,
+        decimals,
+        ..crate::scan::Table::default()
+    };
+    let config = crate::scan::ScanConfig {
+        min_match: 0.8,
+        ..crate::scan::ScanConfig::default()
+    };
+    let rows = sample_rows(n, 500);
+    let cols: Vec<usize> = (0..k).collect();
+    let found = [
+        crate::sums::sparse_sum(&table, &cols, k, &rows, &config),
+        crate::sums::sparse_quotient(&table, &cols, k, &rows, &config),
+        crate::sums::sparse_function_of_sum(&table, &cols, k, &rows, &config),
+        crate::sums::sparse_waves(&table, &cols, k, &rows, &config),
+    ];
+    found
+        .into_iter()
+        .flatten()
+        .flat_map(|(e, _)| {
+            // Rounded on noisy rows, the terms' constants differ a little
+            // where the formula has one (`6.64 * U - 6.6 * U * cos(k * d)`):
+            // also try them as one.
+            let merged = factor_scale_within(&e, SPARSE_SAME_FACTOR).1;
+            let mut out = vec![canonicalize(&e)];
+            let merged = canonicalize(&merged);
+            if !out.contains(&merged) {
+                out.push(merged);
+            }
+            out
+        })
+        .collect()
+}
+
 /// The largest argument (or distance from 1, for `log`) for which a
 /// function counts as near-linear. Its first Taylor terms are then within
 /// about 0.2 % of it, and the refit absorbs most of the rest.
@@ -801,7 +881,13 @@ fn strip_offset(e: &Expr) -> Expr {
 /// `s`. Formulas put together from pieces carry one scale per piece; merged,
 /// they can be fitted and snapped (`0.5 * m * (u^2 + v^2)`).
 pub(crate) fn factor_scale(e: &Expr) -> (f64, Expr) {
-    let same = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a.abs().max(b.abs());
+    factor_scale_within(e, 1e-4)
+}
+
+/// [`factor_scale`], with factors counted as the same within `tolerance`
+/// (relative).
+fn factor_scale_within(e: &Expr, tolerance: f64) -> (f64, Expr) {
+    let same = |a: f64, b: f64| (a - b).abs() <= tolerance * a.abs().max(b.abs());
     let scaled = |s: f64, x: Expr| {
         if s == 1.0 {
             x
@@ -811,35 +897,44 @@ pub(crate) fn factor_scale(e: &Expr) -> (f64, Expr) {
     };
     match e {
         Expr::Unary(UnaryOp::Neg, a) => {
-            let (s, x) = factor_scale(a);
+            let (s, x) = factor_scale_within(a, tolerance);
             (-s, x)
         }
         Expr::Binary(BinaryOp::Mul, a, b) => match (&**a, &**b) {
             (Expr::Const(c), x) | (x, Expr::Const(c)) => {
-                let (s, x) = factor_scale(x);
+                let (s, x) = factor_scale_within(x, tolerance);
                 (c * s, x)
             }
             _ => {
-                let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+                let ((sa, a), (sb, b)) = (
+                    factor_scale_within(a, tolerance),
+                    factor_scale_within(b, tolerance),
+                );
                 (sa * sb, Expr::binary(BinaryOp::Mul, a, b))
             }
         },
         Expr::Binary(BinaryOp::Div, a, b) => match (&**a, &**b) {
             (x, Expr::Const(c)) if *c != 0.0 => {
-                let (s, x) = factor_scale(x);
+                let (s, x) = factor_scale_within(x, tolerance);
                 (s / c, x)
             }
             (Expr::Const(c), x) => {
-                let (s, x) = factor_scale(x);
+                let (s, x) = factor_scale_within(x, tolerance);
                 (c / s, Expr::binary(BinaryOp::Div, Expr::Const(1.0), x))
             }
             _ => {
-                let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+                let ((sa, a), (sb, b)) = (
+                    factor_scale_within(a, tolerance),
+                    factor_scale_within(b, tolerance),
+                );
                 (sa / sb, Expr::binary(BinaryOp::Div, a, b))
             }
         },
         Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) => {
-            let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+            let ((sa, a), (sb, b)) = (
+                factor_scale_within(a, tolerance),
+                factor_scale_within(b, tolerance),
+            );
             if a.has_vars() && b.has_vars() && same(sa, sb) {
                 (sa, Expr::binary(*op, a, b))
             } else if a.has_vars() && b.has_vars() && same(sa, -sb) {
@@ -854,7 +949,7 @@ pub(crate) fn factor_scale(e: &Expr) -> (f64, Expr) {
             }
         }
         Expr::Unary(UnaryOp::Sqrt, a) => {
-            let (s, x) = factor_scale(a);
+            let (s, x) = factor_scale_within(a, tolerance);
             if s > 0.0 {
                 (s.sqrt(), Expr::unary(UnaryOp::Sqrt, x))
             } else {
@@ -862,15 +957,18 @@ pub(crate) fn factor_scale(e: &Expr) -> (f64, Expr) {
             }
         }
         Expr::Unary(UnaryOp::Square, a) => {
-            let (s, x) = factor_scale(a);
+            let (s, x) = factor_scale_within(a, tolerance);
             (s * s, Expr::unary(UnaryOp::Square, x))
         }
         Expr::Unary(op, a) => {
-            let (s, x) = factor_scale(a);
+            let (s, x) = factor_scale_within(a, tolerance);
             (1.0, Expr::unary(*op, scaled(s, x)))
         }
         Expr::Binary(op, a, b) => {
-            let ((sa, a), (sb, b)) = (factor_scale(a), factor_scale(b));
+            let ((sa, a), (sb, b)) = (
+                factor_scale_within(a, tolerance),
+                factor_scale_within(b, tolerance),
+            );
             (1.0, Expr::binary(*op, scaled(sa, a), scaled(sb, b)))
         }
         Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => (1.0, e.clone()),
@@ -1876,6 +1974,42 @@ mod tests {
         let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
         assert!(found[0].exact, "{shown:?}");
         assert_eq!(found[0].expr.vars(), vec![0, 1], "{shown:?}");
+    }
+
+    #[test]
+    fn noisy_waves_are_found_by_the_sparse_searches() {
+        // y = 2 * U * (1 - cos(k * d)) plus noise of 1 % of its RMS: the
+        // noise is too small for the smooth model to measure, and the
+        // rows never match within their rounding.
+        let n = 400;
+        let u: Vec<f64> = (0..n)
+            .map(|i| 1.0 + 0.01 * f64::from((i * 37) % 400))
+            .collect();
+        let k: Vec<f64> = (0..n)
+            .map(|i| 1.0 + 0.01 * f64::from((i * 53) % 397))
+            .collect();
+        let d: Vec<f64> = (0..n)
+            .map(|i| 1.0 + 0.01 * f64::from((i * 29) % 389))
+            .collect();
+        let clean: Vec<f64> = (0..n as usize)
+            .map(|i| 2.0 * u[i] * (1.0 - (k[i] * d[i]).cos()))
+            .collect();
+        let rms = (clean.iter().map(|y| y * y).sum::<f64>() / f64::from(n)).sqrt();
+        let y: Vec<f64> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.01 * rms * (((i * 7919) % 1000) as f64 / 500.0 - 1.0))
+            .collect();
+        let inputs = vec![u, k, d];
+        let config = SearchConfig {
+            max_size: 5,
+            local_search: true,
+            ..SearchConfig::default()
+        };
+        let found = search(&inputs, &y, &config).unwrap();
+        let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
+        assert!(found[0].r2 > 0.999, "{shown:?}");
+        assert_eq!(found[0].expr.vars(), vec![0, 1, 2], "{shown:?}");
     }
 
     #[test]
