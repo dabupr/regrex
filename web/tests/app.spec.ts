@@ -627,3 +627,16 @@ test("shows the trends of a table with no formula", async ({ page }) => {
   await expect(trends).toContainText("total_bill");
   await expect(trends).toContainText(/explains \d+% of it/);
 });
+
+test("forms of one approximate relation are shown once", async ({ page }) => {
+  await page.goto("./");
+  // z = depth * (x + y) / 200 holds within the rounding of the file, which
+  // the form solved for depth misses on other rows than the form for z.
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("./fixtures/diamonds_150.csv", import.meta.url)));
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#summary")).toContainText("1 formula found", { timeout: 45_000 });
+  const card = page.locator("#cards article");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("within");
+  await expect(card).toContainText("Also 1 other form of the same relation");
+});

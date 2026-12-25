@@ -927,9 +927,21 @@ function wrongRows(d: Derived): number[] {
 /** Rows that break a formula followed by almost every other row, with their cells. */
 async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
   const reasons = new Map<number, Suspect["reasons"]>();
+  // The rows where the form shown of a relation holds are no mistakes, even
+  // when another form misses them by rounding (depth = 200 * z / (x + y)
+  // next to z = 0.005 * depth * (x + y), within 0.015).
+  const shownHolds = new Map<Derived, (row: number) => boolean>();
+  for (const shown of derived) {
+    const wrong = new Set(wrongRows(shown));
+    for (const e of shown.equivalent ?? []) {
+      const form = derived.find((d) => d !== shown && d.column === e.column && d.formula === e.formula);
+      if (form) shownHolds.set(form, (row) => !wrong.has(row));
+    }
+  }
   for (const d of derived.filter(fewExceptions)) {
     const details = new Map(d.exceptions.map((x) => [x.row, x]));
     for (const row of wrongRows(d)) {
+      if (shownHolds.get(d)?.(row)) continue;
       const x = details.get(row);
       const why = x
         ? x.diagnosis?.kind === "other_cell"

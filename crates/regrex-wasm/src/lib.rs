@@ -283,6 +283,13 @@ struct ReviewItem {
     more_formulas: Vec<ReviewOther>,
     #[serde(default)]
     copy_of: Option<String>,
+    /// For an approximate relation, its largest error.
+    #[serde(default)]
+    within: Option<f64>,
+    /// How the column is rounded ("truncated", "within 0.2"), which ends
+    /// `formula`.
+    #[serde(default)]
+    rounding: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -296,7 +303,15 @@ impl ReviewItem {
     fn rebuild(&self, table: &regrex_core::Table) -> Option<DerivedColumn> {
         let target = table.names.iter().position(|n| *n == self.column)?;
         let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-        let formula = parse_expr(&self.formula, &names).ok()?;
+        // "200 * z / (x + y), within 0.2" is the formula and how the column
+        // is rounded.
+        let text = self
+            .rounding
+            .as_ref()
+            .and_then(|r| self.formula.strip_suffix(r.as_str()))
+            .and_then(|f| f.strip_suffix(", "))
+            .unwrap_or(&self.formula);
+        let formula = parse_expr(text, &names).ok()?;
         let rows = |r: &[usize]| {
             r.iter()
                 .filter_map(|r| r.checked_sub(1))
@@ -326,6 +341,7 @@ impl ReviewItem {
         d.other = other;
         d.more = more;
         d.copy = self.copy_of.is_some();
+        d.within = self.within;
         Some(d)
     }
 }

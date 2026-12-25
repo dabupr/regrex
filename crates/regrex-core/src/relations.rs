@@ -6,7 +6,7 @@
 //! rearrangements of another one, so a report can show the relation once,
 //! with the other forms as alternatives.
 
-use crate::scan::{matching_rows, row_tolerance, DerivedColumn, ScanConfig, Table};
+use crate::scan::{DerivedColumn, Table};
 
 /// Share of the rows a formula matches on which another must hold too to be
 /// the same relation.
@@ -35,7 +35,7 @@ const SAME_ROWS: f64 = 0.9;
 ///     ..Table::default()
 /// };
 /// let found = scan(&table, &ScanConfig::default());
-/// let same = same_relations(&table, &found, &ScanConfig::default());
+/// let same = same_relations(&table, &found);
 /// let shown: Vec<&str> = found
 ///     .iter()
 ///     .zip(&same)
@@ -44,11 +44,7 @@ const SAME_ROWS: f64 = 0.9;
 ///     .collect();
 /// assert_eq!(shown, ["m * v"]);
 /// ```
-pub fn same_relations(
-    table: &Table,
-    derived: &[DerivedColumn],
-    config: &ScanConfig,
-) -> Vec<Option<usize>> {
+pub fn same_relations(table: &Table, derived: &[DerivedColumn]) -> Vec<Option<usize>> {
     let n = derived.len();
     let plain = |d: &DerivedColumn| !d.copy && d.regime.is_none() && !d.steps && d.other.is_none();
     let columns = |d: &DerivedColumn| {
@@ -59,20 +55,20 @@ pub fn same_relations(
         c
     };
     let sets: Vec<Vec<usize>> = derived.iter().map(columns).collect();
-    // Rows each formula holds on.
+    // Rows each formula holds on: the rows it could be checked on, less its
+    // exceptions. The exceptions already account for an approximate
+    // relation's error and for how the column is rounded ("truncated",
+    // "within 0.2"), which the plain tolerance of the column does not.
     let holds: Vec<Vec<usize>> = derived
         .iter()
         .map(|d| {
-            let rows: Vec<usize> = (0..table.n_rows()).collect();
-            let tolerance = row_tolerance(table, d.target, config);
-            let y = &table.columns[d.target];
-            let rows: Vec<usize> = rows
-                .into_iter()
+            (0..table.n_rows())
                 .filter(|&r| {
-                    y[r].is_finite() && d.inputs.iter().all(|&c| table.columns[c][r].is_finite())
+                    table.columns[d.target][r].is_finite()
+                        && d.inputs.iter().all(|&c| table.columns[c][r].is_finite())
+                        && d.exceptions.binary_search(&r).is_err()
                 })
-                .collect();
-            matching_rows(&d.formula, table, &rows, y, &tolerance)
+                .collect()
         })
         .collect();
     let same = |i: usize, j: usize| {
@@ -145,7 +141,7 @@ fn better(table: &Table, a: &DerivedColumn, b: &DerivedColumn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan;
+    use crate::{scan, ScanConfig};
 
     fn table(names: &[&str], columns: Vec<Vec<f64>>) -> Table {
         Table {
@@ -158,7 +154,7 @@ mod tests {
     fn shown(t: &Table) -> Vec<String> {
         let config = ScanConfig::default();
         let found = scan(t, &config);
-        let same = same_relations(t, &found, &config);
+        let same = same_relations(t, &found);
         found
             .iter()
             .zip(&same)
@@ -199,6 +195,28 @@ mod tests {
         // vat and total are both proportional to net here: several
         // relations, never all of them folded into one.
         assert!(found.len() >= 2, "{found:?}");
+    }
+
+    #[test]
+    fn approximate_forms_of_one_relation_are_shown_once() {
+        // b is 2a up to an error the plain tolerance would not accept: the
+        // two forms hold on the same rows because their exceptions say so,
+        // as for `z = 0.005 * depth * (x + y), within 0.015`.
+        let n = 50;
+        let a = noise(n, 5);
+        let b: Vec<f64> = a
+            .iter()
+            .enumerate()
+            .map(|(i, x)| 2.0 * x + 0.01 * (i % 3) as f64)
+            .collect();
+        let t = table(&["a", "b"], vec![a, b]);
+        let parse = |text: &str| crate::parse::parse_expr(text, &["a", "b"]).unwrap();
+        let mut b_of_a = DerivedColumn::new(1, parse("2 * a"), &t.names, n, n);
+        b_of_a.within = Some(0.02);
+        let mut a_of_b = DerivedColumn::new(0, parse("0.5 * b"), &t.names, n - 1, n);
+        a_of_b.exceptions = vec![7];
+        a_of_b.within = Some(0.01);
+        assert_eq!(same_relations(&t, &[b_of_a, a_of_b]), [None, Some(0)]);
     }
 
     #[test]
