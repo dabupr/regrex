@@ -5,14 +5,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use regrex_core::parse::parse_expr;
 use regrex_core::units::parse_unit;
-<<<<<<< HEAD
 use regrex_core::{
-    explain_column_detailed, find_copies, fit_shape, scan_detailed, search, Depth, DerivedColumn,
-    ScanConfig, SearchConfig, Table,
+    explain_column_detailed, find_copies, scan_detailed, search, Depth, DerivedColumn, ScanConfig,
+    SearchConfig, Table,
 };
-=======
-use regrex_core::{scan_detailed, search, Depth, DerivedColumn, ScanConfig, SearchConfig, Table};
->>>>>>> origin/main
 use regrex_formulas::Library;
 use regrex_io::report::{FitReport, ScanReport};
 
