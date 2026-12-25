@@ -4,9 +4,9 @@
 //! by nature, not by a calculation (a penguin's mass and its flipper
 //! length). A scan then finds no formula, yet a strong simple relation is
 //! worth telling. A trend is the best of a few simple shapes (a line in
-//! one or two inputs, a power law, a logarithm), fitted on three rows in
-//! four and judged on the fourth, and reported only when it explains much
-//! of the column there. It is never a formula: it is said apart, with how
+//! one or two inputs, a power law, a logarithm), judged by 4-fold
+//! cross-validation (each row predicted by a fit on the other three
+//! quarters), and reported only when it explains much of the column there. It is never a formula: it is said apart, with how
 //! much it explains and its typical error.
 
 use crate::scan::{DerivedColumn, Table};
@@ -20,8 +20,8 @@ pub struct Trend {
     pub inputs: Vec<usize>,
     /// The shape and its constants.
     pub shape: Shape,
-    /// Share of the column's variation it explains on the held-out rows
-    /// (R², from 0 to 1).
+    /// Share of the column's variation it explains on rows held out of the
+    /// fit (cross-validated R², from 0 to 1).
     pub r2: f64,
     /// Median absolute error on the held-out rows, in the column's units.
     pub typical_error: f64,
@@ -165,6 +165,14 @@ pub fn trends(table: &Table, derived: &[DerivedColumn]) -> Vec<Trend> {
         .filter(|&c| measured(c) && !counter(c))
         .filter(|&c| is_measurement(table, c))
         .collect();
+    // An order whose values repeat (the year of a panel of countries) is
+    // the time a measurement follows: an input, never a target. A unique
+    // row counter is left out, since in a file sorted by value it would
+    // give a fake trend.
+    let times: Vec<usize> = (0..table.columns.len())
+        .filter(|&c| profile.role(c) == Some(crate::profile::Role::Order))
+        .filter(|&c| is_measurement(table, c) && repeats(table, c))
+        .collect();
     let all = measurements
         .iter()
         .copied()
@@ -174,6 +182,7 @@ pub fn trends(table: &Table, derived: &[DerivedColumn]) -> Vec<Trend> {
             // formula already (`vat = 0.21 * net` is no trend of net).
             let inputs: Vec<usize> = measurements
                 .iter()
+                .chain(&times)
                 .copied()
                 .filter(|&c| {
                     !derived
@@ -185,6 +194,20 @@ pub fn trends(table: &Table, derived: &[DerivedColumn]) -> Vec<Trend> {
         })
         .collect();
     once_per_pair(all)
+}
+
+/// Whether some value of column `c` is on more than one row.
+fn repeats(table: &Table, c: usize) -> bool {
+    let mut values: Vec<f64> = table.columns[c]
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .take(MAX_ROWS)
+        .collect();
+    let n = values.len();
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    values.len() < n
 }
 
 /// Says each relation once: of `x ≈ f(y)` and `y ≈ g(x)`, keeps the one
@@ -234,18 +257,26 @@ fn correlation(x: &[f64], y: &[f64]) -> f64 {
     }
 }
 
-/// Held-out rows: every fourth one.
-fn held_out(i: usize) -> bool {
-    i % 4 == 3
+/// Rounds of cross-validation: each row is held out in one of them.
+const FOLDS: usize = 4;
+
+/// The round in which row `i` is held out: one row in each block of four,
+/// at a place that a hash of the block picks. Always holding out the fourth
+/// row would line up with a period in the rows (6 interleaved groups put
+/// rows 3, 7, 11... in only 3 of them).
+fn fold(i: usize) -> usize {
+    let block = (i / FOLDS) as u64;
+    let shift = (block.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 62) as usize;
+    (i + shift) % FOLDS
 }
 
-/// Least squares `y ≈ a + Σ b_k x_k` on the training rows. `None` when the
-/// inputs are collinear.
-fn fit_linear(xs: &[&[f64]], y: &[f64]) -> Option<Vec<f64>> {
+/// Least squares `y ≈ a + Σ b_k x_k` on the rows not held out in round
+/// `skip` (on every row when `None`). `None` when the inputs are collinear.
+fn fit_linear(xs: &[&[f64]], y: &[f64], skip: Option<usize>) -> Option<Vec<f64>> {
     let k = xs.len() + 1;
     let mut m = vec![vec![0.0; k + 1]; k];
     let mut row = vec![0.0; k];
-    for i in (0..y.len()).filter(|&i| !held_out(i)) {
+    for i in (0..y.len()).filter(|&i| skip != Some(fold(i))) {
         row[0] = 1.0;
         for (j, x) in xs.iter().enumerate() {
             row[j + 1] = x[i];
@@ -281,51 +312,72 @@ fn fit_linear(xs: &[&[f64]], y: &[f64]) -> Option<Vec<f64>> {
         .then_some(coefficients)
 }
 
-/// R² and median absolute error of `predicted` on the held-out rows.
-fn judge(predicted: &[f64], y: &[f64]) -> Option<(f64, f64)> {
-    let test: Vec<usize> = (0..y.len()).filter(|&i| held_out(i)).collect();
-    if test.len() < MIN_ROWS / 4 || test.iter().any(|&i| !predicted[i].is_finite()) {
+/// A linear fit of `fitted` (the column, or its log) in `xs`, mapped back
+/// to the column by `back`: its constants on every row, with the R² and
+/// median absolute error of the column's values predicted for each row by
+/// the fit of the round that held that row out.
+fn cross_validated(
+    xs: &[&[f64]],
+    fitted: &[f64],
+    back: fn(f64) -> f64,
+    y: &[f64],
+) -> Option<(Vec<f64>, f64, f64)> {
+    let n = y.len();
+    if n < MIN_ROWS {
         return None;
     }
-    let mean = test.iter().map(|&i| y[i]).sum::<f64>() / test.len() as f64;
-    let sst: f64 = test.iter().map(|&i| (y[i] - mean).powi(2)).sum();
+    let mut predicted = vec![f64::NAN; n];
+    for round in 0..FOLDS {
+        let c = fit_linear(xs, fitted, Some(round))?;
+        for i in (0..n).filter(|&i| fold(i) == round) {
+            let v = c[0] + xs.iter().zip(&c[1..]).map(|(x, b)| b * x[i]).sum::<f64>();
+            predicted[i] = back(v);
+        }
+    }
+    if predicted.iter().any(|p| !p.is_finite()) {
+        return None;
+    }
+    let mean = y.iter().sum::<f64>() / n as f64;
+    let sst: f64 = y.iter().map(|v| (v - mean).powi(2)).sum();
     if sst <= 0.0 {
         return None;
     }
-    let sse: f64 = test.iter().map(|&i| (y[i] - predicted[i]).powi(2)).sum();
-    let mut errors: Vec<f64> = test.iter().map(|&i| (y[i] - predicted[i]).abs()).collect();
+    let sse: f64 = y.iter().zip(&predicted).map(|(v, p)| (v - p).powi(2)).sum();
+    let mut errors: Vec<f64> = y
+        .iter()
+        .zip(&predicted)
+        .map(|(v, p)| (v - p).abs())
+        .collect();
     errors.sort_by(f64::total_cmp);
-    Some((1.0 - sse / sst, errors[errors.len() / 2]))
+    let constants = fit_linear(xs, fitted, None)?;
+    Some((constants, 1.0 - sse / sst, errors[n / 2]))
 }
 
 /// The best single-input shape of `y` in `x`.
 fn best_single(x: &[f64], y: &[f64]) -> Option<(Shape, f64, f64)> {
     let mut best: Option<(Shape, f64, f64)> = None;
-    let mut consider = |shape: Shape, predicted: Vec<f64>| {
-        if let Some((r2, err)) = judge(&predicted, y) {
-            if best.as_ref().is_none_or(|b| r2 > b.1) {
-                best = Some((shape, r2, err));
-            }
+    let mut consider = |shape: Shape, r2: f64, err: f64| {
+        if best.as_ref().is_none_or(|b| r2 > b.1) {
+            best = Some((shape, r2, err));
         }
     };
-    if let Some(c) = fit_linear(&[x], y) {
-        let shape = Shape::Line { a: c[0], b: c[1] };
-        consider(shape, x.iter().map(|v| c[0] + c[1] * v).collect());
+    let same = |v: f64| v;
+    if let Some((c, r2, err)) = cross_validated(&[x], y, same, y) {
+        consider(Shape::Line { a: c[0], b: c[1] }, r2, err);
     }
     if x.iter().all(|&v| v > 0.0) {
         let lx: Vec<f64> = x.iter().map(|v| v.ln()).collect();
-        if let Some(c) = fit_linear(&[&lx], y) {
-            let shape = Shape::Log { a: c[0], b: c[1] };
-            consider(shape, lx.iter().map(|v| c[0] + c[1] * v).collect());
+        if let Some((c, r2, err)) = cross_validated(&[&lx], y, same, y) {
+            consider(Shape::Log { a: c[0], b: c[1] }, r2, err);
         }
         if y.iter().all(|&v| v > 0.0) {
             let ly: Vec<f64> = y.iter().map(|v| v.ln()).collect();
-            if let Some(c) = fit_linear(&[&lx], &ly) {
+            if let Some((c, r2, err)) = cross_validated(&[&lx], &ly, f64::exp, y) {
                 let shape = Shape::Power {
                     a: c[0].exp(),
                     b: c[1],
                 };
-                consider(shape, x.iter().map(|v| c[0].exp() * v.powf(c[1])).collect());
+                consider(shape, r2, err);
             }
         }
     }
@@ -384,13 +436,7 @@ fn best_trend(table: &Table, target: usize, measurements: &[usize]) -> Option<Tr
         let x: Vec<f64> = rows.iter().map(|&r| table.columns[first][r]).collect();
         let z: Vec<f64> = rows.iter().map(|&r| table.columns[c][r]).collect();
         let y: Vec<f64> = rows.iter().map(|&r| table.columns[target][r]).collect();
-        let Some(k) = fit_linear(&[&x, &z], &y) else {
-            continue;
-        };
-        let predicted: Vec<f64> = (0..y.len())
-            .map(|i| k[0] + k[1] * x[i] + k[2] * z[i])
-            .collect();
-        if let Some((r2, err)) = judge(&predicted, &y) {
+        if let Some((k, r2, err)) = cross_validated(&[&x, &z], &y, |v| v, &y) {
             if r2 >= base_r2 + MIN_GAIN && best.as_ref().is_some_and(|b| r2 > b.r2) {
                 best = Some(Trend {
                     target,
@@ -460,6 +506,60 @@ mod tests {
                 || text.starts_with("flipper ≈ 0.0"),
             "{text}"
         );
+    }
+
+    /// A panel: 6 countries, one row each per year (as in healthexp),
+    /// with a life expectancy that rises with the year from a level of its
+    /// own in each country, and a spending unrelated to it.
+    fn panel() -> Table {
+        let (mut year, mut country, mut life, mut spending) = (vec![], vec![], vec![], vec![]);
+        for y in 0..45 {
+            for c in 0..6 {
+                year.push(1970.0 + y as f64);
+                country.push(c as f64);
+                let level = [70.0, 72.0, 71.0, 73.5, 69.0, 72.5][c];
+                life.push(level + 0.2 * y as f64 + 0.3 * noise(y * 6 + c));
+                spending.push(spread(y * 6 + c, 100.0, 5000.0));
+            }
+        }
+        let mut t = table(
+            &["year", "country", "life", "spending"],
+            vec![year, country, life, spending],
+        );
+        t.labels = vec![
+            None,
+            Some((0..6).map(|c| format!("C{c}")).collect()),
+            None,
+            None,
+        ];
+        t
+    }
+
+    #[test]
+    fn a_panel_year_is_an_input_never_a_target() {
+        let t = panel();
+        let p = crate::profile::profile(&t);
+        assert_eq!(p.role(0), Some(crate::profile::Role::Order), "{p:?}");
+        let found = trends(&t, &[]);
+        assert!(found.iter().all(|f| f.target != 0), "{found:?}");
+        let life = found
+            .iter()
+            .find(|f| f.target == 2)
+            .expect("a trend of life");
+        assert_eq!(life.inputs, vec![0], "{found:?}");
+        assert!(life.r2 > 0.6, "{life:?}");
+    }
+
+    #[test]
+    fn rows_held_out_cover_every_group() {
+        // Every fourth row would only ever hold out countries 1, 3 and 5.
+        let held: std::collections::BTreeSet<usize> =
+            (0..270).filter(|&i| fold(i) == 0).map(|i| i % 6).collect();
+        assert_eq!(held.len(), 6, "{held:?}");
+        for round in 0..FOLDS {
+            let count = (0..400).filter(|&i| fold(i) == round).count();
+            assert_eq!(count, 100, "each round holds out a quarter");
+        }
     }
 
     #[test]

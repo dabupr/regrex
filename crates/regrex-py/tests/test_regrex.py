@@ -247,6 +247,17 @@ def test_check_fits_a_rate():
     assert result["exception_rows"] == [42]
 
 
+def test_check_warns_about_a_misspelled_column():
+    with pytest.warns(UserWarning, match="did you mean net"):
+        result = regrex.check(_invoices(), "vat", "0.21 * nett")
+    assert "nett" in result["constants"]
+    # Another case is the column itself, and the column may lead the formula.
+    result = regrex.check(_invoices(), "VAT", "vat = rate * Net")
+    assert result["formula"] == "0.21 * net"
+    assert result["constants"] == {"rate": pytest.approx(0.21)}
+    assert "Net was read as the column net" in result["warnings"][0]
+
+
 def test_fit_shape_finds_a_power_law():
     x = [1.0 + 0.37 * i for i in range(40)]
     y = [2.5 * v**1.5 for v in x]

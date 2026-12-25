@@ -1,0 +1,300 @@
+//! Formulas written by a person or an AI agent to be checked against a
+//! file, such as `vat = rate * net`.
+//!
+//! Names that are not columns are constants to fit, which is how
+//! `rate * net` finds the VAT rate. A mistyped column name would become a
+//! constant the same way and pass unnoticed, so this module resolves names
+//! that differ from a column only in case, lists the names fitted as
+//! constants, and warns about those that look like a misspelled column.
+
+use regrex_core::{fit_shape, parse::parse_template, DerivedColumn, Expr, ScanConfig, Table};
+use serde_json::{json, Map, Value};
+
+/// At most this many constants are fitted in a formula given by hand.
+pub const MAX_CONSTANTS: usize = 4;
+
+/// A formula given by hand, parsed over the columns of a table.
+#[derive(Debug, Clone)]
+pub struct OwnFormula {
+    /// The column the formula computes.
+    pub target: usize,
+    /// The formula, with [`Expr::Param`] for the constants to fit.
+    pub shape: Expr,
+    /// The names fitted as constants, in the order of their parameters.
+    pub constants: Vec<String>,
+    /// Notes for the caller: names read as another column's case, and
+    /// constants that look like a misspelled column.
+    pub warnings: Vec<String>,
+}
+
+/// Splits `column = formula` into the column and the formula. `None` for
+/// the column when the text has no `=` at the top.
+pub fn split_target(text: &str) -> (Option<&str>, &str) {
+    match text.split_once('=') {
+        Some((left, right)) if !left.trim().is_empty() => (Some(left.trim()), right.trim()),
+        _ => (None, text.trim()),
+    }
+}
+
+/// The column named `name`, or the only one named so ignoring case.
+fn find_column(names: &[String], name: &str) -> Option<usize> {
+    names.iter().position(|n| n == name).or_else(|| {
+        let mut found = names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    })
+}
+
+/// Parses `text`, a formula over the columns of `names` for the column
+/// `target` (a name, or `None` when the text is `column = formula`).
+///
+/// A `column =` before the formula is accepted when it names the target.
+/// Names that match a column only ignoring case are that column. Fails
+/// when the formula uses the target itself, or has more than
+/// [`MAX_CONSTANTS`] constants to fit.
+pub fn parse_own_formula(
+    names: &[String],
+    target: Option<&str>,
+    text: &str,
+) -> Result<OwnFormula, String> {
+    let (left, formula) = split_target(text);
+    let target_name = match (target, left) {
+        (Some(t), Some(l)) => {
+            if find_column(names, l) == find_column(names, t) {
+                t
+            } else {
+                // `=` inside the formula is not supported; say so plainly.
+                return Err(format!(
+                    "the formula is written for {l}, but the column to check is {t}"
+                ));
+            }
+        }
+        (Some(t), None) => t,
+        (None, Some(l)) => l,
+        (None, None) => {
+            return Err(format!(
+                "say which column the formula computes, as in \"column = {}\"",
+                text.trim()
+            ))
+        }
+    };
+    let target = find_column(names, target_name).ok_or_else(|| {
+        let hint = likely_column(target_name, names)
+            .map(|c| format!(" Did you mean {c}?"))
+            .unwrap_or_default();
+        format!(
+            "no column named {target_name:?}.{hint} Columns: {}",
+            names.join(", ")
+        )
+    })?;
+
+    let variables: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_, first) = parse_template(formula, &variables).map_err(|e| e.to_string())?;
+    // Names written in another case than their column: parsed as extra
+    // variables, then mapped to the column.
+    let mut warnings = Vec::new();
+    let mut aliases: Vec<(String, usize)> = Vec::new();
+    for name in &first {
+        if let Some(c) = find_column(names, name) {
+            warnings.push(format!("{name} was read as the column {}", names[c]));
+            aliases.push((name.clone(), c));
+        }
+    }
+    let mut shape;
+    let constants;
+    if aliases.is_empty() {
+        (shape, constants) = parse_template(formula, &variables).map_err(|e| e.to_string())?;
+    } else {
+        let mut extended = variables.clone();
+        extended.extend(aliases.iter().map(|(a, _)| a.as_str()));
+        (shape, constants) = parse_template(formula, &extended).map_err(|e| e.to_string())?;
+        let map: Vec<usize> = (0..names.len())
+            .chain(aliases.iter().map(|&(_, c)| c))
+            .collect();
+        shape = remap_vars(&shape, &map);
+    }
+    if shape.vars().contains(&target) {
+        // `total = total` matches every row and explains nothing.
+        return Err(format!("the formula uses {} itself", names[target]));
+    }
+    if constants.len() > MAX_CONSTANTS {
+        return Err(format!(
+            "too many constants to fit ({}): {}; names that are not columns are fitted as constants, so check the spelling of the column names (columns: {})",
+            constants.len(),
+            constants.join(", "),
+            names.join(", ")
+        ));
+    }
+    for name in &constants {
+        if let Some(c) = likely_column(name, names) {
+            warnings.push(format!(
+                "{name} is not a column of the file, so it was fitted as a constant; did you mean {c}?"
+            ));
+        }
+    }
+    Ok(OwnFormula {
+        target,
+        shape,
+        constants,
+        warnings,
+    })
+}
+
+/// Replaces `Var(i)` by `Var(map[i])`.
+fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
+    match e {
+        Expr::Var(i) => Expr::Var(map[*i]),
+        Expr::Const(_) | Expr::Param(_) => e.clone(),
+        Expr::Unary(op, a) => Expr::unary(*op, remap_vars(a, map)),
+        Expr::Binary(op, a, b) => Expr::binary(*op, remap_vars(a, map), remap_vars(b, map)),
+    }
+}
+
+/// The column a mistyped name most likely stands for, if one is close:
+/// the same letters without case, spaces, `_` and `-`, or one edit away in
+/// a short name and two in a longer one. Names of one or two letters (`a`,
+/// `k`, `c0`) are taken as constants on purpose.
+pub fn likely_column<'a>(name: &str, names: &'a [String]) -> Option<&'a str> {
+    let squash = |s: &str| -> Vec<char> {
+        s.chars()
+            .filter(|c| !matches!(c, '_' | '-' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = squash(name);
+    if wanted.len() < 3 {
+        return None;
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for column in names {
+        let have = squash(column);
+        let d = edit_distance(&wanted, &have);
+        let allowed = if wanted.len().min(have.len()) <= 4 {
+            1
+        } else {
+            2
+        };
+        if d <= allowed && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, column));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = previous[j] + usize::from(ca != cb);
+            current.push(substitution.min(previous[j + 1] + 1).min(current[j] + 1));
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+/// The values the constants of `shape` took in `found`, in the order of
+/// the shape's parameters, by matching the two trees. `None` where the
+/// formula was rewritten and the constant cannot be found again.
+pub fn fitted_constants(shape: &Expr, found: &DerivedColumn) -> Vec<Option<f64>> {
+    fn walk(shape: &Expr, fitted: &Expr, out: &mut Vec<Option<f64>>) {
+        match (shape, fitted) {
+            (Expr::Param(i), Expr::Const(c)) => out[*i] = Some(*c),
+            (Expr::Unary(op, a), Expr::Unary(op2, b)) if op == op2 => walk(a, b, out),
+            (Expr::Binary(op, a, b), Expr::Binary(op2, c, d)) if op == op2 => {
+                walk(a, c, out);
+                walk(b, d, out);
+            }
+            _ => {}
+        }
+    }
+    let mut out = vec![None; shape.num_params()];
+    walk(shape, &found.formula, &mut out);
+    out
+}
+
+/// Checks `own` on `table`: the derived-column JSON of a scan report, even
+/// when few rows match, with the fitted `constants` (name to value) and the
+/// `warnings` added.
+pub fn check_own_formula(
+    table: &Table,
+    own: &OwnFormula,
+    config: &ScanConfig,
+) -> Result<(DerivedColumn, Value), String> {
+    let found = fit_shape(table, own.target, &own.shape, config)
+        .ok_or_else(|| "could not fit the constants of this formula".to_string())?;
+    let mut value = serde_json::to_value(crate::report::DerivedJson::new(table, &found))
+        .map_err(|e| e.to_string())?;
+    if !own.constants.is_empty() {
+        let fitted = fitted_constants(&own.shape, &found);
+        value["constants"] = own
+            .constants
+            .iter()
+            .zip(fitted)
+            .map(|(name, v)| (name.clone(), json!(v)))
+            .collect::<Map<_, _>>()
+            .into();
+    }
+    value["warnings"] = json!(own.warnings);
+    Ok((found, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Vec<String> {
+        ["total_bill", "tip", "size"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn warns_about_a_misspelled_column() {
+        let own = parse_own_formula(&names(), Some("tip"), "0.15 * totalbill").unwrap();
+        assert_eq!(own.constants, ["totalbill"]);
+        assert_eq!(own.warnings.len(), 1);
+        assert!(own.warnings[0].contains("did you mean total_bill?"));
+    }
+
+    #[test]
+    fn reads_another_case_as_the_column() {
+        let own = parse_own_formula(&names(), None, "Tip = 0.15 * Total_Bill").unwrap();
+        assert_eq!(own.target, 1);
+        assert!(own.constants.is_empty());
+        assert_eq!(own.shape.vars(), [0]);
+        assert!(own.warnings[0].contains("read as the column total_bill"));
+    }
+
+    #[test]
+    fn short_constants_are_not_mistaken_for_columns() {
+        let own = parse_own_formula(&names(), Some("tip"), "a * total_bill + b").unwrap();
+        assert_eq!(own.constants, ["a", "b"]);
+        assert!(own.warnings.is_empty());
+        let own = parse_own_formula(&names(), Some("tip"), "rate * total_bill").unwrap();
+        assert!(own.warnings.is_empty(), "{:?}", own.warnings);
+    }
+
+    #[test]
+    fn rejects_the_target_itself_and_another_column_before_equals() {
+        assert!(parse_own_formula(&names(), Some("tip"), "tip * 1").is_err());
+        let e = parse_own_formula(&names(), Some("tip"), "size = 2 * tip").unwrap_err();
+        assert!(e.contains("written for size"), "{e}");
+        let e = parse_own_formula(&names(), None, "tipp = 0.15 * total_bill").unwrap_err();
+        assert!(e.contains("Did you mean tip?"), "{e}");
+    }
+
+    #[test]
+    fn edit_distance_counts_edits() {
+        let c = |s: &str| s.chars().collect::<Vec<_>>();
+        assert_eq!(edit_distance(&c("kitten"), &c("sitting")), 3);
+        assert_eq!(edit_distance(&c("net"), &c("nett")), 1);
+    }
+}

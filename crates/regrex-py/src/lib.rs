@@ -3,13 +3,11 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use regrex_core::parse::{parse_expr, parse_template};
+use regrex_core::parse::parse_expr;
 use regrex_core::units::parse_unit;
-use regrex_core::{
-    fit_shape, scan_detailed, search, Depth, DerivedColumn, ScanConfig, SearchConfig, Table,
-};
+use regrex_core::{scan_detailed, search, Depth, DerivedColumn, ScanConfig, SearchConfig, Table};
 use regrex_formulas::Library;
-use regrex_io::report::{DerivedJson, FitReport, ScanReport};
+use regrex_io::report::{FitReport, ScanReport};
 
 fn value_error(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -190,66 +188,16 @@ fn check_json(
     tolerance: Option<f64>,
 ) -> PyResult<String> {
     let table = table_from(names, columns, None, decimals)?;
-    let target_name = target;
-    let target = table
-        .names
-        .iter()
-        .position(|n| *n == target_name)
-        .ok_or_else(|| value_error(format!("no column named {target_name:?}")))?;
-    let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-    let (shape, params) = parse_template(&formula, &names).map_err(value_error)?;
-    if shape.vars().contains(&target) {
-        // `total = total` matches every row and explains nothing.
-        return Err(value_error(format!(
-            "the formula uses {target_name} itself"
-        )));
-    }
-    if params.len() > 4 {
-        return Err(value_error(format!(
-            "unknown columns or too many constants to fit: {}",
-            params.join(", ")
-        )));
-    }
+    let own = regrex_io::own_formula::parse_own_formula(&table.names, Some(&target), &formula)
+        .map_err(value_error)?;
     let config = scan_config(&Options {
         tolerance,
         ..Options::default()
     })?;
-    let found = py
-        .detach(|| fit_shape(&table, target, &shape, &config))
-        .ok_or_else(|| value_error("could not fit the constants of this formula"))?;
-    let mut json = serde_json::to_value(DerivedJson::new(&table, &found)).map_err(value_error)?;
-    // The fitted constants, by the names they had in the shape.
-    if !params.is_empty() {
-        let fitted = fitted_constants(&shape, &found);
-        json["constants"] = params
-            .iter()
-            .zip(fitted)
-            .map(|(name, value)| (name.clone(), serde_json::json!(value)))
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-    }
+    let (_, json) = py
+        .detach(|| regrex_io::own_formula::check_own_formula(&table, &own, &config))
+        .map_err(value_error)?;
     serde_json::to_string(&json).map_err(value_error)
-}
-
-/// The values the constants of `shape` took in `found`, in the order of the
-/// shape's parameters, by matching the two trees. `None` where the formula
-/// was rewritten and the constant cannot be found again.
-fn fitted_constants(shape: &regrex_core::Expr, found: &DerivedColumn) -> Vec<Option<f64>> {
-    use regrex_core::Expr;
-    fn walk(shape: &Expr, fitted: &Expr, out: &mut Vec<Option<f64>>) {
-        match (shape, fitted) {
-            (Expr::Param(i), Expr::Const(c)) => out[*i] = Some(*c),
-            (Expr::Unary(op, a), Expr::Unary(op2, b)) if op == op2 => walk(a, b, out),
-            (Expr::Binary(op, a, b), Expr::Binary(op2, c, d)) if op == op2 => {
-                walk(a, c, out);
-                walk(b, d, out);
-            }
-            _ => {}
-        }
-    }
-    let mut out = vec![None; shape.num_params()];
-    walk(shape, &found.formula, &mut out);
-    out
 }
 
 /// evaluate(names, columns, formula) -> values
