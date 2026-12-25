@@ -18,6 +18,6 @@ With a client configured by a JSON file (Claude Desktop, Cursor):
 }
 ```
 
-Then ask in plain words: *"Which columns of invoices.csv are computed from others, and which rows look wrong?"* The assistant calls `scan_dataset`, reads the report written for agents, and can follow up with `fit_formula`, `check_formula` or `check_report`.
+Then ask in plain words: *"Which columns of invoices.csv are computed from others, and which rows look wrong?"* The assistant calls `scan_dataset`, reads the report written for agents, and can follow up with `fit_formula`, `check_formula`, `check_report` or `fill_table`.
 
 The server only reads files in the folders you allow, keeps no state and never uses the network. The tools, their arguments and the limits are in [docs/mcp.md](https://github.com/dabupr/regrex/blob/main/docs/mcp.md).

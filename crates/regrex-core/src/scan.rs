@@ -1921,7 +1921,7 @@ pub fn fit_shape(
     }
     let tolerance = row_tolerance(table, target, config);
     let sample_size = SMALL_SUBSET.max(2 * n_params + 2);
-    let (formula, matched_rows) = robust_constants(
+    let mut best = robust_constants(
         table,
         target,
         shape,
@@ -1929,7 +1929,27 @@ pub fn fit_shape(
         &tolerance,
         sample_size,
         config.small_samples.max(4),
-    )?;
+    );
+    // Rows of two kinds (two tax rates) spoil almost every sample of a few
+    // rows: refit on tiny samples, as the scan does, and keep the better fit.
+    let enough = |m: usize| m as f64 >= config.min_match * rows.len() as f64;
+    if best.as_ref().is_none_or(|(_, m)| !enough(m.len())) {
+        let tiny = robust_constants(
+            table,
+            target,
+            shape,
+            &rows,
+            &tolerance,
+            n_params + 1,
+            TINY_SAMPLES,
+        );
+        if let Some((f, m)) = tiny {
+            if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                best = Some((f, m));
+            }
+        }
+    }
+    let (formula, matched_rows) = best?;
     Some(derived(table, target, formula, &rows, &matched_rows))
 }
 
@@ -3681,6 +3701,37 @@ mod tests {
             "3 * x^2"
         );
         assert_eq!(fit.exceptions, vec![4, 17]);
+    }
+
+    #[test]
+    fn fits_a_shape_on_rows_of_two_rates() {
+        use crate::parse::parse_template;
+        // 36 rows at 21% VAT, 24 at 10%: almost every sample of 8 rows is
+        // mixed, so only the tiny samples find the most common rate.
+        let net: Vec<f64> = (1..=60).map(|i| 10.0 + 3.0 * i as f64).collect();
+        let vat: Vec<f64> = net
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let rate = if i % 5 < 3 { 0.21 } else { 0.1 };
+                (rate * n * 100.0_f64).round() / 100.0
+            })
+            .collect();
+        let table = Table {
+            names: vec!["net".into(), "vat".into()],
+            columns: vec![net, vat],
+            decimals: vec![Some(2), Some(2)],
+            units: vec![None, None],
+            timestamps: Vec::new(),
+            labels: Vec::new(),
+        };
+        let (shape, _) = parse_template("rate * net", &["net", "vat"]).unwrap();
+        let fit = fit_shape(&table, 1, &shape, &ScanConfig::default()).unwrap();
+        assert_eq!(
+            fit.formula.display_with(&table.names).to_string(),
+            "0.21 * net"
+        );
+        assert_eq!(fit.matched, 36);
     }
 
     #[test]
