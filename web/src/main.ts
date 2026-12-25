@@ -118,6 +118,13 @@ const ui = {
 };
 
 let settings: Settings = loadSettings();
+/**
+ * The visitor's own advanced settings while an example's ones are applied,
+ * or null. An example's tolerance holds for that example only: it is never
+ * saved, and the next file or example gets the visitor's settings back.
+ */
+let userAdvanced: Settings["advanced"] | null = null;
+
 
 /**
  * When at most this share of the rows break a formula, they are treated as
@@ -466,12 +473,21 @@ function renderSettings() {
     select.value = String(settings.advanced[select.name as keyof Settings["advanced"]]);
   }
   const domainName = ui.domain.selectedOptions[0]?.value ? ui.domain.selectedOptions[0].textContent ?? undefined : undefined;
-  ui.settingsSummary.textContent = `(${describe(settings, domainName)})`;
+  ui.settingsSummary.textContent = `(${describe(settings, domainName)}${userAdvanced ? ", set by the example" : ""})`;
 }
 
 function updateSettings(change: Partial<Settings>) {
   settings = { ...settings, ...change };
-  saveSettings(settings);
+  // Once the visitor sets an advanced limit, the advanced settings are theirs.
+  if (change.advanced) userAdvanced = null;
+  saveSettings(userAdvanced ? { ...settings, advanced: userAdvanced } : settings);
+  renderSettings();
+}
+
+function applyExampleAdvanced(advanced: Partial<Settings["advanced"]> | undefined) {
+  const own = userAdvanced ?? settings.advanced;
+  settings = { ...settings, advanced: advanced ? { ...own, ...advanced } : own };
+  userAdvanced = advanced ? own : null;
   renderSettings();
 }
 
@@ -1573,6 +1589,7 @@ async function readFile(file: File) {
     showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
     return;
   }
+  applyExampleAdvanced(undefined);
   await openFile(file.name, await file.arrayBuffer());
 }
 
@@ -1604,8 +1621,8 @@ async function fetchExample(file: string): Promise<ArrayBuffer> {
 }
 async function openExample(ex: Example) {
   // Measured data needs a tolerance: the example sets it, visibly, in the
-  // advanced settings ("Reset to the defaults" undoes it).
-  if (ex.advanced) updateSettings({ advanced: { ...settings.advanced, ...ex.advanced } });
+  // advanced settings, for this example only.
+  applyExampleAdvanced(ex.advanced);
   try {
     const [bytes, other] = await Promise.all([fetchExample(ex.file), ex.with ? fetchExample(ex.with) : undefined]);
     await openFile(ex.file, bytes, undefined, ex.with && other ? { name: ex.with, bytes: other } : undefined);
@@ -1645,6 +1662,7 @@ document.addEventListener("paste", (e) => {
   const text = e.clipboardData?.getData("text/plain") ?? "";
   if (!text.trim()) return;
   e.preventDefault();
+  applyExampleAdvanced(undefined);
   void openFile("pasted cells", new TextEncoder().encode(text).buffer as ArrayBuffer);
 });
 ui.sheet.addEventListener("change", () => {

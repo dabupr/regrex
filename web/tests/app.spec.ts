@@ -586,6 +586,31 @@ test("finds Kepler's third law in the exoplanet example with a tolerance", async
   await expect(period).toContainText("semimajoraxis^1.5 / sqrt(hoststar_mass)", { timeout: 60_000 });
 });
 
+test("an example's tolerance holds for that example only", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /2,519 exoplanets/ }).click();
+  await expect(page.locator("#settings-summary")).toContainText("set by the example");
+  await expect(page.locator("#opt-rel_tolerance")).toHaveValue("0.05");
+
+  // After a reload, the next example gets the visitor's own settings back.
+  await page.reload();
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await expect(page.locator("#settings-summary")).toHaveText("(Normal)");
+  await expect(page.locator("#opt-rel_tolerance")).not.toHaveValue("0.05");
+
+  // A limit the visitor sets on an example is theirs and is kept.
+  await page.goto("./");
+  await page.getByRole("button", { name: /2,519 exoplanets/ }).click();
+  await page.getByText("Search settings").click();
+  await page.getByText("Advanced", { exact: true }).click();
+  await page.locator("#opt-max_inputs").selectOption("3");
+  await expect(page.locator("#settings-summary")).not.toContainText("set by the example");
+  await page.reload();
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await expect(page.locator("#opt-max_inputs")).toHaveValue("3");
+  await expect(page.locator("#opt-rel_tolerance")).toHaveValue("0.05");
+});
+
 test("copies the formulas as SQL, Python and Excel", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("./");
