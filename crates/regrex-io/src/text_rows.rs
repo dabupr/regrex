@@ -27,6 +27,17 @@ impl TextRows {
         Self::default()
     }
 
+    /// No rows, with room for `rows` rows, `cells` cells and `bytes` of
+    /// text, so that reading a large file does not grow (and copy) them
+    /// again and again.
+    pub fn with_capacity(rows: usize, cells: usize, bytes: usize) -> Self {
+        TextRows {
+            text: String::with_capacity(bytes),
+            ends: Vec::with_capacity(cells),
+            starts: Vec::with_capacity(rows),
+        }
+    }
+
     /// Adds a row at the end.
     pub fn push<S: AsRef<str>>(&mut self, cells: impl IntoIterator<Item = S>) {
         let from = self.text.len();

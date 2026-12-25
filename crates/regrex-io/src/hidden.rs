@@ -192,7 +192,7 @@ fn fraction(name: &str, cells: &[&str], present: usize, comma_decimal: bool) -> 
             return None;
         }
         let (a, d) = (number(a, comma_decimal)?, number(d, comma_decimal)?);
-        (d != 0.0).then(|| a / d)
+        (d != 0.0).then_some(a / d)
     };
     let values: Vec<Option<f64>> = cells.iter().map(|s| find(s)).collect();
     let found = values.iter().flatten().count();

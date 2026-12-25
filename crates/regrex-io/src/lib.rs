@@ -235,7 +235,10 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
         .iter()
         .map(str::to_string)
         .collect();
-    let mut rows = TextRows::new();
+    // Room for every row at once: the cells hold at most the file's bytes,
+    // and most rows have as many cells as the header.
+    let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
+    let mut rows = TextRows::with_capacity(lines, lines * header.len(), text.len());
     let mut record = csv::StringRecord::new();
     loop {
         match reader.read_record(&mut record) {
