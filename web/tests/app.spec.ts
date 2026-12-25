@@ -631,3 +631,17 @@ test("shows the trends of a table with no formula", async ({ page }) => {
   await expect(trends).toContainText("total_bill");
   await expect(trends).toContainText(/explains \d+% of it/);
 });
+
+test("a column set by a rule on text columns is not listed as without formula", async ({ page }) => {
+  await page.goto("./");
+  const lines = ["alive,survived,age,fare"];
+  for (let i = 1; i <= 60; i++) {
+    const alive = (i * 7) % 3 === 0 ? "yes" : "no";
+    lines.push(`${alive},${alive === "yes" ? 1 : 0},${18 + ((i * 17) % 50)},${(5 + ((i * 31) % 97) / 3).toFixed(2)}`);
+  }
+  await page.locator("#file").setInputFiles({ name: "people.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n")) });
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#text-list")).toContainText("survived = 1 when alive = yes", { timeout: 45_000 });
+  await expect(page.locator("#summary")).toContainText("1 relation between text columns, flags and categories");
+  await expect(page.locator("#independent")).toContainText("No formula found for: age, fare.");
+});
