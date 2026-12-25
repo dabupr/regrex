@@ -96,6 +96,7 @@ CSV (comma, semicolon or tab; decimal point or comma), Excel and OpenDocument (`
 | `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations, and the conditions that set yes/no columns and categories (`alone = 1 when sibsp = 0 and parch = 0`). Takes about as long as reading the file. |
 | `regrex fit FILE --target y` | Lists candidate formulas for one column, ranked by error and complexity. |
 | `regrex check NEW_FILE --report SAVED.json` | Checks the formulas of a saved scan on new data, without searching again. |
+| `regrex check FILE --formula "vat = rate * net"` | Checks a formula you suspect: the rows that follow it and those that break it. Names that are not columns are constants to fit (here the rate); one that looks like a misspelled column is warned about. |
 | `regrex fill FILE -o repaired.csv` | Fills the empty cells of computed columns from their formula, written the way the column writes its values, and lists the cells that break it. `--flag` adds a `<column>_regrex` column (`filled`, `breaks`, `replaced`, `ok`), `--overwrite` also replaces the cells that break the formula, `--report SAVED.json` uses saved formulas instead of scanning, `--min-confidence sure` uses only the surest ones (default `likely`). |
 | `regrex mcp` | Runs the MCP server for AI assistants. It reads files only in the folders given with `--allow` (default: the current folder) and up to `--max-file-size` (default 2GB). |
 
