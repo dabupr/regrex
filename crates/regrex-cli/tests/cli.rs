@@ -141,6 +141,16 @@ fn helpful_errors() {
 }
 
 #[test]
+fn a_sheet_for_a_file_without_sheets_fails() {
+    let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--sheet", "Sheet1"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("is a CSV file, which has no sheets"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn out_of_range_options_fail_before_reading_the_file() {
     // The file does not exist: the option error must come first, so these
     // never reach the reader.
@@ -944,14 +954,4 @@ fn check_a_formula_you_suspect() {
     let (ok, _, stderr) = regrex(&["check", "tests/invoices.csv"]);
     assert!(!ok);
     assert!(stderr.contains("--formula"), "{stderr}");
-}
-
-#[test]
-fn a_sheet_for_a_file_without_sheets_fails() {
-    let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--sheet", "Sheet1"]);
-    assert!(!ok);
-    assert!(
-        stderr.contains("is a CSV file, which has no sheets"),
-        "{stderr}"
-    );
 }
