@@ -50,8 +50,11 @@ const QUOTIENT_BEAM: usize = 20;
 const WAVE_INPUTS: usize = 4;
 const MIN_TURN: f64 = 1.0;
 /// Most inputs for [`sparse_scaled`], and the largest degree of a term
-/// of the sum there.
-const SCALED_INPUTS: usize = 6;
+/// of the sum there. The equations it was built for have up to five
+/// (`sqrt(2 * (E - U - L^2 / (2 * m * r^2)) / m)`); with six, each of its
+/// up to six searches took 2.6 s on a table of stock prices with no formula
+/// at all (#260).
+const SCALED_INPUTS: usize = 5;
 const SCALED_DEGREE: i32 = 6;
 /// The largest tolerance, as a share of the column, on the middle row
 /// for [`sparse_scaled`].
@@ -555,6 +558,15 @@ fn scales(table: &Table, inputs: &[usize], fit: &[usize], z: &dyn Fn(usize) -> f
         .map(|(&c, p)| (c, p.round().clamp(-4.0, 4.0) as i32))
         .filter(|f| f.1 != 0)
         .collect();
+    // A product of high powers of many inputs (`x1^-4 * x3^-2 * x8^4 *
+    // x9^-4 * x10^4` for a stock price) says the column does not grow like
+    // a product at all: the fit is only using the inputs' correlation.
+    // Twice the degree of a term is left, since under a square root the
+    // powers of the column itself are doubled.
+    let degree: i32 = whole.iter().map(|f| f.1.abs()).sum();
+    if degree > 2 * SCALED_DEGREE {
+        return Vec::new();
+    }
     let mut out: Vec<Term> = Vec::new();
     if !whole.is_empty() {
         out.push(whole.clone());
