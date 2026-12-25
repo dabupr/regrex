@@ -279,7 +279,6 @@ fn scan_file_json(
         path.file_stem()
             .map_or("data".to_string(), |s| s.to_string_lossy().into_owned())
     });
-    regrex_io::open::check_sheet(&path, sheet.as_deref()).map_err(value_error)?;
     let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
         .map_err(value_error)?;
     let loaded = &opened.loaded;
@@ -316,7 +315,6 @@ fn check_report_json(
     with_path: Option<std::path::PathBuf>,
 ) -> PyResult<String> {
     let saved: serde_json::Value = serde_json::from_str(&report).map_err(value_error)?;
-    regrex_io::open::check_sheet(&path, sheet.as_deref()).map_err(value_error)?;
     let opened =
         regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &[]).map_err(value_error)?;
     let source = path.display().to_string();
@@ -334,7 +332,6 @@ fn describe_file_json(
     sheet: Option<String>,
     with_path: Option<std::path::PathBuf>,
 ) -> PyResult<String> {
-    regrex_io::open::check_sheet(&path, sheet.as_deref()).map_err(value_error)?;
     let opened =
         regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &[]).map_err(value_error)?;
     let source = path.display().to_string();
