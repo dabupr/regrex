@@ -87,7 +87,8 @@ export interface Structure {
 export interface ExceptionDetail {
   row: number;
   actual: number;
-  expected: number;
+  /** null where the formula has no value, such as 0 / 0. */
+  expected: number | null;
   diagnosis: Diagnosis | null;
 }
 

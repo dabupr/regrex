@@ -1032,6 +1032,9 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
     for (const row of wrongRows(d)) {
       if (shownHolds.get(d)?.(row)) continue;
       const x = details.get(row);
+      // Where the formula has no value, such as 0 / 0 for a country with no
+      // cases, the row tells nothing: it is no mistake.
+      if (x && !Number.isFinite(x.expected)) continue;
       const why = x
         ? x.diagnosis?.kind === "other_cell"
           ? `${d.column}: ${x.diagnosis.description}`
@@ -1602,7 +1605,7 @@ function highlight(rows: number[]) {
 
 /** A number for display. The engine sends a value it could not compute (a division by zero) as null. */
 function fmt(x: number | null): string {
-  if (x === null || !Number.isFinite(x)) return "not a number";
+  if (x === null || !Number.isFinite(x)) return "no value";
   return Number.isInteger(x) ? String(x) : String(Number(x.toPrecision(8)));
 }
 
