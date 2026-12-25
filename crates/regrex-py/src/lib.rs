@@ -437,6 +437,56 @@ fn render(
     serde_json::to_string_pretty(&value).map_err(value_error)
 }
 
+/// fill_file(path, report, sheet, ignore, overwrite, min_confidence) -> JSON
+///
+/// Fills the empty cells of the computed columns of a file from their
+/// formula (found by a scan, or those of a saved report).
+#[pyfunction]
+#[pyo3(signature = (path, report=None, sheet=None, ignore=Vec::new(), overwrite=false, min_confidence="likely".to_string()))]
+fn fill_file_json(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    report: Option<String>,
+    sheet: Option<String>,
+    ignore: Vec<String>,
+    overwrite: bool,
+    min_confidence: String,
+) -> PyResult<String> {
+    use regrex_core::confidence::Confidence;
+    let min_confidence = match min_confidence.as_str() {
+        "sure" => Confidence::Sure,
+        "likely" => Confidence::Likely,
+        "doubtful" => Confidence::Doubtful,
+        other => {
+            return Err(value_error(format!(
+                "min_confidence must be sure, likely or doubtful, got {other:?}"
+            )))
+        }
+    };
+    let saved: Option<serde_json::Value> = report
+        .map(|r| serde_json::from_str(&r).map_err(value_error))
+        .transpose()?;
+    let opened = regrex_io::open(&path, sheet.as_deref(), None, &ignore).map_err(value_error)?;
+    let loaded = &opened.loaded;
+    let derived = match &saved {
+        Some(saved) => regrex_io::recheck::saved_derived(loaded, saved).map_err(value_error)?,
+        None => {
+            py.detach(|| scan_detailed(&loaded.table, &ScanConfig::default(), &|_| {}))
+                .derived
+        }
+    };
+    let options = regrex_io::fill::FillOptions {
+        flag: false,
+        overwrite,
+        min_confidence,
+    };
+    let filled = py.detach(|| regrex_io::fill::fill(loaded, &derived, options));
+    let mut value = filled.to_json_value(loaded, usize::MAX);
+    value["header"] = serde_json::json!(filled.header);
+    value["rows"] = serde_json::json!(filled.rows);
+    serde_json::to_string(&value).map_err(value_error)
+}
+
 /// check_report(path, report, report_name, sheet, with_path) -> JSON
 #[pyfunction]
 #[pyo3(signature = (path, report, report_name="report".to_string(), sheet=None, with_path=None))]
@@ -655,6 +705,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;

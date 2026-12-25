@@ -132,6 +132,7 @@ fn normalize(path: &Path) -> PathBuf {
             other => out.push(other),
         }
     }
+
     out
 }
 
@@ -507,6 +508,26 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
         {
+            "name": "fill_table",
+            "title": "Fill the gaps of computed columns",
+            "description": "Fills the empty cells of the columns computed from others with their formula, written the way the column writes its values (decimals, or a rounding rule such as truncated to cents), and finds the cells that break it, as regrex fill. Writes no file: returns columns (for each formula: filled, breaks with breaks_rows, replaced, ambiguous, or skipped with the reason) and changes (row from 1, column, status filled or replaced, before, after), so the caller can apply them. Only formulas at least min_confidence change cells. Formulas come from a scan, or from a saved report (report or report_path) to skip it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": file["path"].clone(),
+                    "sheet": file["sheet"].clone(),
+                    "ignore": file["ignore"].clone(),
+                    "report": { "type": "object", "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
+                    "overwrite": { "type": "boolean", "description": "Also replace the cells that break a formula, when the row tells which cell is wrong (default false: they are only listed)." },
+                    "min_confidence": { "type": "string", "enum": ["sure", "likely", "doubtful"], "description": "The least confidence a formula needs to change cells (default likely)." },
+                    "max_changes": { "type": "integer", "minimum": 1, "description": "At most this many changed cells in changes (default 500); changes_total counts them all." },
+                },
+                "required": ["path"],
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        },
+        {
             "name": "check_units",
             "title": "Check units of a formula",
             "description": "Computes the unit dimension of a formula from the units of its variables, and whether it matches an expected unit.",
@@ -784,6 +805,57 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
             };
             to_value(&report)
+        }
+        "fill_table" => {
+            let overwrite = optional_bool(args, "overwrite")?.unwrap_or(false);
+            let min_confidence = match optional_string(args, "min_confidence")? {
+                None => regrex_core::confidence::Confidence::Likely,
+                Some(level) => crate::parse_confidence(&level)?,
+            };
+            let max_changes = size(args, "max_changes", 500, 1_000_000)?;
+            let report_path = optional_string(args, "report_path")?;
+            let report = args.get("report").filter(|r| !r.is_null());
+            if report.is_some_and(|r| !r.is_object()) {
+                return Err(
+                    "\"report\" must be an object: the JSON a scan_dataset call returned"
+                        .to_string()
+                        .into(),
+                );
+            }
+            if args.get("with").is_some_and(|w| !w.is_null()) {
+                return Err("fill works on one file: with is not supported"
+                    .to_string()
+                    .into());
+            }
+            let (_, opened) = load(args, access)?;
+            let loaded = &opened.loaded;
+            let derived = match (report, report_path) {
+                (Some(saved), _) => regrex_io::recheck::saved_derived(loaded, saved)?,
+                (None, Some(saved)) => {
+                    let saved = access.check(Path::new(&saved))?;
+                    let text = std::fs::read_to_string(&saved)
+                        .map_err(|e| format!("cannot read {}: {e}", saved.display()))?;
+                    let value: Value = serde_json::from_str(&text)
+                        .map_err(|e| format!("{} is not JSON: {e}", saved.display()))?;
+                    regrex_io::recheck::saved_derived(loaded, &value)?
+                }
+                (None, None) => {
+                    let mut config = regrex_core::ScanConfig::default();
+                    config.search.stop = call.stop.clone();
+                    let found = scan_columns(loaded, &[], &config, &|_| {})?;
+                    if call.stop.is_stopped() {
+                        return Err("cancelled".to_string().into());
+                    }
+                    found.derived
+                }
+            };
+            let options = regrex_io::fill::FillOptions {
+                flag: false,
+                overwrite,
+                min_confidence,
+            };
+            let filled = regrex_io::fill::fill(loaded, &derived, options);
+            Ok(filled.to_json_value(loaded, max_changes))
         }
         "check_units" => check_units(args),
         _ => Err(ToolError::Unknown),
@@ -1069,6 +1141,7 @@ mod tests {
                 "fit_values",
                 "check_formula",
                 "check_report",
+                "fill_table",
                 "check_units"
             ]
         );
@@ -1359,6 +1432,33 @@ mod tests {
         assert_eq!(out["column"], "tip", "{r}");
         assert_eq!(out["matched_rows"], 20, "{r}");
         assert_eq!(out["constants"]["rate"], 0.15, "{r}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fill_table_fills_gaps_without_writing() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-fill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invoices.csv");
+        let mut csv = String::from("net,vat\n");
+        for i in 1..=30 {
+            let net = f64::from(i) * 10.0;
+            if i == 7 {
+                csv.push_str(&format!("{net},\n"));
+            } else {
+                csv.push_str(&format!("{net},{:.2}\n", 0.21 * net));
+            }
+        }
+        std::fs::write(&path, &csv).unwrap();
+        let r = call("fill_table", json!({ "path": path.to_str().unwrap() }));
+        let out = &r["structuredContent"];
+        assert_eq!(out["changes_total"], 1, "{r}");
+        assert_eq!(
+            out["changes"][0],
+            json!({ "row": 7, "column": "vat", "status": "filled", "after": "14.70" })
+        );
+        // The file is left as it was.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

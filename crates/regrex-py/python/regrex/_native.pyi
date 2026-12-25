@@ -39,6 +39,14 @@ def check_report_json(
     sheet: Optional[str] = None,
     with_path: Optional[str] = None,
 ) -> str: ...
+def fill_file_json(
+    path: str,
+    report: Optional[str] = None,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = ...,
+    overwrite: bool = False,
+    min_confidence: str = "likely",
+) -> str: ...
 def describe_file_json(
     path: str, sheet: Optional[str] = None, with_path: Optional[str] = None
 ) -> str: ...

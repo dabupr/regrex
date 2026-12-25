@@ -307,6 +307,26 @@ def test_fit_shape_finds_a_power_law():
     assert result["matched_rows"] == 40
 
 
+
+
+def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
+    gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
+    report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])
+    result = regrex.fill_file(str(gaps), report=report, overwrite=True)
+    filled = [c for c in result["changes"] if c["status"] == "filled"]
+    assert {c["column"] for c in filled} == {"total"}
+    assert result["changes_total"] == len(result["changes"])
+    total = next(c for c in result["columns"] if c["column"] == "total")
+    assert total["filled"] == 2
+    # The repaired table, with the filled cells in it.
+    header, rows = result["header"], result["rows"]
+    col = header.index("total")
+    for c in filled:
+        assert rows[c["row"] - 1][col] == c["after"]
+    with pytest.raises(ValueError, match="min_confidence"):
+        regrex.fill_file(str(gaps), min_confidence="maybe")
+
+
 def test_check_rejects_unknown_columns():
     with pytest.raises(ValueError):
         regrex.check({"x": [1.0, 2.0]}, "y", "x")

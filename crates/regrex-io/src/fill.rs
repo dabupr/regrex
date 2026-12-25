@@ -365,3 +365,56 @@ impl Filled {
         s
     }
 }
+
+/// One cell that [`fill`] changed.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellChange {
+    /// Row, counted from 1 after the header.
+    pub row: usize,
+    /// The column.
+    pub column: String,
+    /// `filled` (the cell was empty) or `replaced` (it broke the formula).
+    pub status: &'static str,
+    /// The value before, when the cell was not empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// The value now, written the way the column writes its values.
+    pub after: String,
+}
+
+impl Filled {
+    /// The cells of the file's own columns that differ from `loaded`, row
+    /// by row.
+    pub fn changes(&self, loaded: &Loaded) -> Vec<CellChange> {
+        let mut out = Vec::new();
+        for (r, (before, after)) in loaded.rows.iter().zip(&self.rows).enumerate() {
+            for (c, name) in loaded.header.iter().enumerate() {
+                let old = before.get(c).unwrap_or("");
+                let new = after.get(c).map_or("", String::as_str);
+                if old != new {
+                    let empty = old.trim().is_empty();
+                    out.push(CellChange {
+                        row: r + 1,
+                        column: name.clone(),
+                        status: if empty { "filled" } else { "replaced" },
+                        before: (!empty).then(|| old.to_string()),
+                        after: new.to_string(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The JSON summary for programs and AI agents: `columns` (what was
+    /// done to each derived column), `changes` (the first `max_changes`
+    /// cells changed, see [`Filled::changes`]) and `changes_total`.
+    pub fn to_json_value(&self, loaded: &Loaded, max_changes: usize) -> serde_json::Value {
+        let changes = self.changes(loaded);
+        serde_json::json!({
+            "columns": self.columns,
+            "changes_total": changes.len(),
+            "changes": changes.iter().take(max_changes).collect::<Vec<_>>(),
+        })
+    }
+}

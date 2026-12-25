@@ -587,7 +587,7 @@ fn print_export(
 }
 
 /// Parses `--min-confidence`.
-fn parse_confidence(text: &str) -> Result<regrex_core::confidence::Confidence, String> {
+pub(crate) fn parse_confidence(text: &str) -> Result<regrex_core::confidence::Confidence, String> {
     use regrex_core::confidence::Confidence;
     match text {
         "sure" => Ok(Confidence::Sure),
