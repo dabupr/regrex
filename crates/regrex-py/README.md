@@ -41,6 +41,11 @@ result = regrex.check(df, "vat", "rate * net")
 print(result["constants"], result["exception_rows"])  # {'rate': 0.21} [42]
 regrex.fit_shape(df, "period", "a * axis^b")["constants"]
 
+# Fill the empty cells of computed columns from their formula (nothing is written).
+fixed = regrex.fill_file("invoices_gaps.csv", report=report, overwrite=True)
+print(fixed["changes"])  # [{'row': 3, 'column': 'total', 'status': 'filled', 'after': '8.39'}, ...]
+df_fixed = pd.DataFrame(fixed["rows"], columns=fixed["header"])
+
 # Only the formulas of the built-in library (fast, and each has a name).
 regrex.scan(df, library_only=True, domain="finance")
 regrex.library("finance")  # what it tries

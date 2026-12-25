@@ -47,6 +47,7 @@ __all__ = [
     "Check",
     "LibraryFormula",
     "describe_file",
+    "fill_file",
     "ScanReport",
     "Description",
     "Structure",
@@ -483,6 +484,48 @@ def check_report(
         text = json.dumps(report)
     out = _native.check_report_json(
         str(path), text, name, sheet, None if with_ is None else str(with_)
+    )
+    return json.loads(out)
+
+
+def fill_file(
+    path: str,
+    *,
+    report: Any = None,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = (),
+    overwrite: bool = False,
+    min_confidence: str = "likely",
+) -> Dict[str, Any]:
+    """Fills the empty cells of the columns of the file at ``path`` that are
+    computed from others, from their formula, written the way the column
+    writes its values (its decimals, or a rounding rule such as truncated
+    to cents), and finds the cells that break it, as ``regrex fill``.
+
+    The formulas come from a scan of the file, or from ``report``: what
+    :func:`scan` or :func:`scan_file` returned (or the JSON of
+    ``regrex scan --json`` / ``--agent``), or the path of such a file.
+    ``overwrite=True`` also replaces the cells that break a formula when the
+    row tells which cell is wrong. Only formulas at least
+    ``min_confidence`` (``"sure"``, ``"likely"`` or ``"doubtful"``) change
+    cells.
+
+    Returns ``columns`` (for each formula: ``filled``, ``breaks`` with
+    ``breaks_rows``, ``replaced``, ``ambiguous``, or ``skipped`` with the
+    reason), ``changes`` (``row`` from 1, ``column``, ``status`` ``filled``
+    or ``replaced``, ``before``, ``after``), ``changes_total``, and the
+    repaired table as ``header`` and ``rows`` of text:
+    ``pandas.DataFrame(result["rows"], columns=result["header"])``. Nothing
+    is written to disk.
+    """
+    text = None
+    if isinstance(report, (str, os.PathLike)):
+        with open(report, encoding="utf-8") as f:
+            text = f.read()
+    elif report is not None:
+        text = json.dumps(report)
+    out = _native.fill_file_json(
+        str(path), text, sheet, list(ignore), overwrite, min_confidence
     )
     return json.loads(out)
 
