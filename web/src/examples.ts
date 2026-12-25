@@ -45,7 +45,7 @@ export const EXAMPLES: ExampleGroup[] = [
       {
         file: "diamonds.csv",
         title: "500 diamonds",
-        finds: "z = depth × (x + y) / 200, and 21 rows rounded differently",
+        finds: "z = depth × (x + y) / 200, within the rounding of the file",
         source: "ggplot2 diamonds sample",
         slow: true,
       },
@@ -58,7 +58,7 @@ export const EXAMPLES: ExampleGroup[] = [
       {
         file: "covid_countries.csv",
         title: "COVID-19 by country",
-        finds: "deaths per million = cases per million × deaths / cases, 3 rows off in the last digit",
+        finds: "deaths per million = cases per million × deaths / cases, within the rounding of the file",
         source: "Our World in Data, CC BY 4.0",
       },
       {
