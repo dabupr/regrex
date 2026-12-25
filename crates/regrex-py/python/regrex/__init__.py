@@ -154,6 +154,11 @@ class ScanReport(_ScanReport, total=False):
     joined: Joined
     #: The relative tolerance rows were matched with, when one was given.
     tolerance: float
+    #: When ``time_limit`` stopped the scan: ``reason`` and the columns
+    #: ``not_searched``.
+    partial: Dict[str, Any]
+    #: The formulas as code, when ``export`` was given.
+    export: Dict[str, Any]
 
 
 class _Description(TypedDict):
@@ -234,8 +239,16 @@ def _options(
     library_only: bool = False,
     domain: Optional[str] = None,
     export: Optional[str] = None,
+    columns: Optional[Sequence[str]] = None,
+    time_limit: Optional[float] = None,
+    format: str = "report",
 ) -> Dict[str, Any]:
+    if isinstance(columns, str):
+        columns = [columns]
     return {
+        "columns": None if columns is None else list(columns),
+        "time_limit": None if time_limit is None else float(time_limit),
+        "format": format,
         "export": export,
         "depth": depth,
         "min_match": min_match,
@@ -267,6 +280,15 @@ _SCAN_OPTIONS_DOC = """
     formula, a function ``add_regrex_columns(df)`` for pandas, or Excel
     formulas for row 2) and ``columns`` (each column's code, or a note on
     why it cannot be exported).
+
+    ``columns`` scans only those columns (names in any case), as
+    ``regrex scan --columns``. ``time_limit`` (seconds) starts no new search
+    once it has passed: the report then has ``partial`` with
+    ``reason: "time_limit"`` and the columns ``not_searched``.
+    ``format="agent"`` returns the compact report for AI agents (as
+    ``regrex scan --agent``): every column with what it holds, each formula
+    with its errors, the near misses and the inputs tried for the columns
+    left unexplained.
 """
 
 
@@ -328,6 +350,9 @@ def scan(
     library_only: bool = False,
     domain: Optional[str] = None,
     export: Optional[str] = None,
+    columns: Optional[Sequence[str]] = None,
+    time_limit: Optional[float] = None,
+    format: str = "report",
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
@@ -380,6 +405,9 @@ def scan(
             library_only=library_only,
             domain=domain,
             export=export,
+            columns=columns,
+            time_limit=time_limit,
+            format=format,
         ),
     )
     return json.loads(report)
@@ -407,6 +435,9 @@ def scan_file(
     library_only: bool = False,
     domain: Optional[str] = None,
     export: Optional[str] = None,
+    columns: Optional[Sequence[str]] = None,
+    time_limit: Optional[float] = None,
+    format: str = "report",
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
@@ -429,8 +460,10 @@ def scan_file(
     report's ``quick`` lists what was searched on the sample only.
 
     ``depth``, ``tolerance``, ``max_formulas``, ``max_inputs``, ``max_params``,
-    ``operators``, ``library_only``, ``domain`` and ``export`` are as in
-    :func:`scan`.
+    ``operators``, ``library_only``, ``domain``, ``export``, ``columns``,
+    ``time_limit`` and ``format`` are as in :func:`scan` (``columns`` cannot
+    be combined with ``quick``). A missing file raises
+    :class:`FileNotFoundError`.
     """
     report = _native.scan_file_json(
         str(path),
@@ -451,6 +484,9 @@ def scan_file(
             library_only=library_only,
             domain=domain,
             export=export,
+            columns=columns,
+            time_limit=time_limit,
+            format=format,
         ),
     )
     return json.loads(report)

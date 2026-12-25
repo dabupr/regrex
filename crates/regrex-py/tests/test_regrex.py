@@ -225,6 +225,46 @@ def test_check_report_on_a_new_file(tmp_path):
         regrex.check_report(str(new), {"nothing": []})
 
 
+
+
+def test_scan_file_some_columns_time_limit_and_agent_format():
+    path = str(DATA / "invoices.csv")
+    report = regrex.scan_file(path, ignore=["invoice"], columns=["VAT"])
+    assert [d["column"] for d in report["derived"]] == ["vat"]
+    assert report["derived"][0]["formula"] == "0.21 * net"
+
+    agent = regrex.scan_file(path, ignore=["invoice"], columns=["vat"], format="agent")
+    assert agent["agent_schema_version"] == 1
+    assert [f["column"] for f in agent["found"]] == ["vat"]
+
+    # A limit that has passed before the first search: nothing is searched,
+    # and the report says so.
+    stopped = regrex.scan_file(path, ignore=["invoice"], time_limit=1e-9)
+    assert stopped["partial"]["reason"] == "time_limit"
+    assert stopped["partial"]["not_searched"]
+
+    frame = _invoices()
+    assert [d["column"] for d in regrex.scan(frame, columns=["vat"])["derived"]] == ["vat"]
+
+    with pytest.raises(ValueError, match="quick cannot be combined with columns"):
+        regrex.scan_file(path, columns=["vat"], quick=True)
+    with pytest.raises(ValueError, match="format"):
+        regrex.scan_file(path, format="table")
+    with pytest.raises(ValueError, match="no numeric column"):
+        regrex.scan_file(path, columns=["nope"])
+
+
+
+
+def test_a_missing_file_is_file_not_found():
+    with pytest.raises(FileNotFoundError):
+        regrex.scan_file("does-not-exist.csv")
+    with pytest.raises(FileNotFoundError):
+        regrex.describe_file("does-not-exist.csv")
+    with pytest.raises(ValueError, match="has no sheets"):
+        regrex.scan_file(str(DATA / "invoices.csv"), sheet="Sheet1")
+
+
 def _invoices():
     import csv
 
