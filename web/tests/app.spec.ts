@@ -545,6 +545,7 @@ test("switches given as points are matched to the nearest point of the track", a
   await page.goto("./");
   const data = new URL("../../benchmarks/data/", import.meta.url);
   await page.locator("#file").setInputFiles(fileURLToPath(new URL("track.csv", data)));
+  await page.getByText("Two files or a saved report").click();
   await expect(page.locator("#add-other")).toBeVisible();
   await page.locator("#other-file").setInputFiles(fileURLToPath(new URL("switches.csv", data)));
   await expect(page.locator("#joined")).toContainText(
