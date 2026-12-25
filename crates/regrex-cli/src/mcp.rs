@@ -575,6 +575,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 .map(|t| regrex_io::export::Target::parse(&t))
                 .transpose()?;
             let (path, opened) = load(args, access)?;
+            let columns = crate::own_names(&opened.loaded.table, &columns)?;
             let table_name = match optional_string(args, "sheet")? {
                 Some(sheet) => sheet,
                 None => PathBuf::from(&path)
@@ -699,7 +700,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                     .with_join(joined)
                     .with_tolerance(tolerance);
                 if !columns.is_empty() {
-                    report = report.only_columns(&columns);
+                    report = report.with_requested(table, &columns);
                 }
                 to_value(&report)
             }?;
