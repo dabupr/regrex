@@ -873,6 +873,7 @@ impl Dataset {
         config.max_size = options.max_size.unwrap_or(6).clamp(1, 9);
         config.max_results = options.results.unwrap_or(10).clamp(1, 50);
         config.relative = regrex_core::spans_orders_of_magnitude(&y);
+        config.local_search = true;
         let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
         let names: Vec<String> = inputs.iter().map(|&c| table.names[c].clone()).collect();
         Ok(FitReport::new(&table.names[t], &names, rows.len(), &found)

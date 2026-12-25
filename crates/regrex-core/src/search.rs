@@ -65,6 +65,13 @@ pub struct SearchConfig {
     /// noise then rank by simplicity alone, and the search stops looking
     /// for more complex ones.
     pub noise_variance: Option<f64>,
+    /// When no formula is within the noise, look around the best ones
+    /// found: change one operator, wrap a part in a function, multiply or
+    /// add another input, and so on. It finds
+    /// formulas one or two steps longer than the enumeration reaches, at
+    /// the cost of a few hundred extra fits. Off by default; `regrex fit`
+    /// turns it on.
+    pub local_search: bool,
     /// Stops the search early and returns the formulas found so far; a scan
     /// with this configuration also leaves out the columns not started yet.
     /// Never, by default.
@@ -89,6 +96,7 @@ impl Default for SearchConfig {
             relative: false,
             decompose: true,
             noise_variance: None,
+            local_search: false,
             stop: crate::Stop::default(),
         }
     }
@@ -253,6 +261,27 @@ pub fn search(
                 candidates.extend(ctx.affine_variants(&e, &mut front));
             }
         }
+    }
+
+    // With units on every column, the relation is one between fewer
+    // dimensionless groups (Buckingham π): search those.
+    if let (Some(dims), Some(target_dim)) = (&config.input_dims, config.target_dim) {
+        if !stop.is_stopped() && !candidates.iter().any(|c| c.within_noise) {
+            let found = pi_search(&ctx, dims, target_dim, &mut front);
+            candidates.extend(found);
+        }
+    }
+
+    if config.local_search && !stop.is_stopped() && !candidates.iter().any(|c| c.within_noise) {
+        let found = local_search(&ctx, &candidates, &mut front, stop);
+        candidates.extend(found);
+    }
+
+    // A function kept in its near-linear range (`sin(1e-8 * q)` for `q`)
+    // fits as well as the simple term it stands in for: offer that term.
+    if !stop.is_stopped() {
+        let near_linear = near_linear_variants(&ctx, &candidates, &mut front);
+        candidates.extend(near_linear);
     }
 
     let mut front = pareto_front(candidates, config.exact_tolerance);
@@ -595,6 +624,111 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
         exponents.push(snapped);
     }
     product_of_powers(&exponents)
+}
+
+/// The largest argument (or distance from 1, for `log`) for which a
+/// function counts as near-linear. Its first Taylor terms are then within
+/// about 0.2 % of it, and the refit absorbs most of the rest.
+const NEAR_LINEAR: f64 = 0.1;
+
+/// How many of the best formulas with a function are checked for one in
+/// its near-linear range.
+const NEAR_LINEAR_CANDIDATES: usize = 8;
+
+/// The best formulas whose `sin`, `cos`, `exp` or `log` stays in its
+/// near-linear range on every row, with those functions replaced by the
+/// first terms of their Taylor series and refitted (see [`near_linear`]).
+fn near_linear_variants(
+    ctx: &Context<'_>,
+    candidates: &[Candidate],
+    front: &mut Front,
+) -> Vec<Candidate> {
+    let mut with_functions: Vec<&Candidate> = candidates
+        .iter()
+        .filter(|c| has_smooth_function(&c.expr))
+        .collect();
+    with_functions.sort_by(|a, b| a.score.total_cmp(&b.score));
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for c in with_functions.into_iter().take(NEAR_LINEAR_CANDIDATES) {
+        let Some(e) = near_linear(&c.expr, ctx.inputs, ctx.n()) else {
+            continue;
+        };
+        if let Some(e) = ctx.refit(&e) {
+            if !seen.contains(&e) {
+                out.extend(ctx.affine_variants(&e, front));
+                seen.push(e);
+            }
+        }
+    }
+    out
+}
+
+fn has_smooth_function(e: &Expr) -> bool {
+    match e {
+        Expr::Unary(op, a) => {
+            matches!(
+                op,
+                UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Exp | UnaryOp::Log
+            ) || has_smooth_function(a)
+        }
+        Expr::Binary(_, a, b) => has_smooth_function(a) || has_smooth_function(b),
+        _ => false,
+    }
+}
+
+/// `e` with each function whose argument stays in its near-linear range on
+/// these rows replaced by the first terms of its Taylor series: `sin(u)` by
+/// `u`, `exp(u)` by `1 + u`, `cos(u)` by `1 - u^2 / 2` and `log(u)` by
+/// `u - 1`. Inner functions are replaced first, so `log(cos(u))` becomes
+/// `-u^2 / 2`. `None` when no function is in that range.
+pub(crate) fn near_linear(e: &Expr, inputs: &[Vec<f64>], n: usize) -> Option<Expr> {
+    fn go(e: &Expr, inputs: &[Vec<f64>], n: usize, changed: &mut bool) -> Expr {
+        match e {
+            Expr::Unary(op, a) => {
+                let a = go(a, inputs, n, changed);
+                let within = |centre: f64| {
+                    a.eval(inputs, &[], n)
+                        .iter()
+                        .all(|u| (u - centre).abs() <= NEAR_LINEAR)
+                };
+                let one = || Expr::Const(1.0);
+                let replaced = match op {
+                    UnaryOp::Sin if within(0.0) => Some(a.clone()),
+                    UnaryOp::Exp if within(0.0) => {
+                        Some(Expr::binary(BinaryOp::Add, one(), a.clone()))
+                    }
+                    UnaryOp::Cos if within(0.0) => Some(Expr::binary(
+                        BinaryOp::Sub,
+                        one(),
+                        Expr::binary(
+                            BinaryOp::Mul,
+                            Expr::Const(0.5),
+                            Expr::unary(UnaryOp::Square, a.clone()),
+                        ),
+                    )),
+                    UnaryOp::Log if within(1.0) => {
+                        Some(Expr::binary(BinaryOp::Sub, a.clone(), one()))
+                    }
+                    _ => None,
+                };
+                match replaced {
+                    Some(r) => {
+                        *changed = true;
+                        r
+                    }
+                    None => Expr::unary(*op, a),
+                }
+            }
+            Expr::Binary(op, a, b) => {
+                Expr::binary(*op, go(a, inputs, n, changed), go(b, inputs, n, changed))
+            }
+            _ => e.clone(),
+        }
+    }
+    let mut changed = false;
+    let out = go(e, inputs, n, &mut changed);
+    changed.then(|| canonicalize(&out))
 }
 
 /// `e` with its constants refitted on these rows (see `Context::refit`).
@@ -1266,6 +1400,346 @@ fn sum_of_squares(residuals: &impl Fn(&[f64], &mut Vec<f64>) -> bool, p: &[f64])
     }
 }
 
+/// The search over the dimensionless groups of the inputs and the target
+/// (see [`crate::units::dimensionless_groups`]), its formulas written back
+/// in the columns: `target = f(π_1, …) / Π x_i^e_i` (#69). Only when there
+/// are fewer groups than inputs, and at least one.
+fn pi_search(
+    ctx: &Context<'_>,
+    dims: &[Dim],
+    target_dim: Dim,
+    front: &mut Front,
+) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let Some(groups) = crate::units::dimensionless_groups(dims, target_dim) else {
+        return out;
+    };
+    let m = groups.groups.len();
+    if m == 0 || m >= ctx.inputs.len() {
+        return out;
+    }
+    let n = ctx.n();
+    let group_exprs: Vec<Expr> = groups.groups.iter().map(|g| monomial(g)).collect();
+    let target_scale = monomial(&groups.target_exponents);
+    let columns: Vec<Vec<f64>> = group_exprs
+        .iter()
+        .map(|g| g.eval(ctx.inputs, &[], n))
+        .collect();
+    let scale = target_scale.eval(ctx.inputs, &[], n);
+    let pi_target: Vec<f64> = ctx.target.iter().zip(&scale).map(|(y, s)| y * s).collect();
+    if columns
+        .iter()
+        .chain([&pi_target])
+        .any(|c| c.iter().any(|v| !v.is_finite()))
+    {
+        return out;
+    }
+    let mut sub = ctx.config.clone();
+    sub.input_dims = None;
+    sub.target_dim = None;
+    sub.relative = spans_orders_of_magnitude(&pi_target);
+    let Ok(found) = search(&columns, &pi_target, &sub) else {
+        return out;
+    };
+    for c in found {
+        let in_columns = Expr::binary(
+            BinaryOp::Div,
+            substitute_vars(&c.expr, &group_exprs),
+            target_scale.clone(),
+        );
+        let e = canonicalize(&tidy(&in_columns));
+        if let Some(e) = ctx.refit(&e) {
+            out.extend(ctx.affine_variants(&e, front));
+        }
+    }
+    out
+}
+
+/// `Π x_i^exponents[i]`, as a quotient of the inputs with positive and
+/// negative exponents.
+fn monomial(exponents: &[f64]) -> Expr {
+    let power = |i: usize, e: f64| {
+        if e == 1.0 {
+            Expr::Var(i)
+        } else if e == 0.5 {
+            Expr::unary(UnaryOp::Sqrt, Expr::Var(i))
+        } else if e == 2.0 {
+            Expr::unary(UnaryOp::Square, Expr::Var(i))
+        } else {
+            Expr::binary(BinaryOp::Pow, Expr::Var(i), Expr::Const(e))
+        }
+    };
+    let product = |sign: f64| {
+        exponents
+            .iter()
+            .enumerate()
+            .filter(|(_, &e)| e * sign > 0.0)
+            .map(|(i, &e)| power(i, e * sign))
+            .reduce(|a, b| Expr::binary(BinaryOp::Mul, a, b))
+    };
+    match (product(1.0), product(-1.0)) {
+        (Some(num), Some(den)) => Expr::binary(BinaryOp::Div, num, den),
+        (Some(num), None) => num,
+        (None, Some(den)) => Expr::binary(BinaryOp::Div, Expr::Const(1.0), den),
+        (None, None) => Expr::Const(1.0),
+    }
+}
+
+/// `e` with each variable `j` replaced by `with[j]`.
+fn substitute_vars(e: &Expr, with: &[Expr]) -> Expr {
+    match e {
+        Expr::Var(j) => with[*j].clone(),
+        Expr::Const(_) | Expr::Param(_) => e.clone(),
+        Expr::Unary(op, a) => Expr::unary(*op, substitute_vars(a, with)),
+        Expr::Binary(op, a, b) => {
+            Expr::binary(*op, substitute_vars(a, with), substitute_vars(b, with))
+        }
+    }
+}
+
+/// Formulas the local search starts from, the best scored first.
+const LOCAL_SEEDS: usize = 4;
+/// Rounds of the local search: the best formulas of one round are the
+/// starting points of the next.
+const LOCAL_ROUNDS: usize = 3;
+/// Fits the local search may do in all (each on the fit rows).
+const LOCAL_FITS: usize = 4000;
+/// The largest formula (in nodes) the local search builds.
+const LOCAL_MAX_SIZE: usize = 17;
+/// The most fitted constants inside a formula of the local search.
+const LOCAL_MAX_PARAMS: usize = 4;
+
+/// Iterated local search around the best formulas found (#182).
+///
+/// The enumeration stops at `max_size` nodes, so a formula a step or two
+/// longer than the best one found (`exp(-x^2 / 2) / s` when
+/// `exp(-x^2 / 2)` is found) is never tried. This takes the best
+/// candidates, builds every formula one change away from each:
+///
+/// - another operator in place of one (`sin` for `cos`, `/` for `*`),
+/// - a part wrapped in a function, or a function dropped,
+/// - a part multiplied, divided, added to or taken from an input,
+/// - a part times, plus or to the power of a new constant,
+/// - one input in place of another,
+///
+/// fits their constants on the fit rows (starting from the values they
+/// had), and refits on all rows those that beat where they started. The
+/// best of a round are the starting points of the next. Deterministic:
+/// the neighbours come in a fixed order and the work is counted in fits,
+/// not seconds.
+fn local_search(
+    ctx: &Context<'_>,
+    candidates: &[Candidate],
+    front: &mut Front,
+    stop: &crate::Stop,
+) -> Vec<Candidate> {
+    let mut found = Vec::new();
+    let mut seeds: Vec<&Candidate> = candidates.iter().filter(|c| c.expr.has_vars()).collect();
+    seeds.sort_by(|a, b| {
+        a.score
+            .total_cmp(&b.score)
+            .then(a.complexity.cmp(&b.complexity))
+    });
+    let mut seen: std::collections::HashSet<u128> = std::collections::HashSet::new();
+    let mut starts: Vec<Expr> = Vec::new();
+    for c in seeds {
+        let (_, inner) = factor_scale(&strip_offset(&c.expr));
+        if seen.insert(crate::simplify::structural_hash(&canonicalize(&inner))) {
+            starts.push(inner);
+        }
+        if starts.len() >= LOCAL_SEEDS {
+            break;
+        }
+    }
+    let Some(best_start) = candidates.iter().map(|c| c.score).min_by(f64::total_cmp) else {
+        return found;
+    };
+    let mut best_score = best_start;
+    let mut fits = 0usize;
+    let n_vars = ctx.inputs.len();
+    let unary = &ctx.config.unary_ops;
+    let binary: Vec<BinaryOp> = ctx
+        .config
+        .binary_ops
+        .iter()
+        .copied()
+        .filter(|op| BinaryOp::ALL.contains(op))
+        .collect();
+    let fit_n = ctx.fit_target.len() as f64;
+    for _ in 0..LOCAL_ROUNDS {
+        let mut improved: Vec<(f64, Expr)> = Vec::new();
+        for start in &starts {
+            let (shape, values) = constants_as_params(start);
+            for (neighbour, extra) in neighbours(&shape, values.len(), n_vars, unary, &binary) {
+                if fits >= LOCAL_FITS || stop.is_stopped() {
+                    break;
+                }
+                if neighbour.size() > LOCAL_MAX_SIZE
+                    || neighbour.num_params() > LOCAL_MAX_PARAMS
+                    || !neighbour.has_vars()
+                {
+                    continue;
+                }
+                if let Some(dims) = &ctx.config.input_dims {
+                    if dimension_of(&neighbour, dims) == Dimension::Invalid {
+                        continue;
+                    }
+                }
+                if !seen.insert(crate::simplify::structural_hash(&canonicalize(&neighbour))) {
+                    continue;
+                }
+                let mut p = values.clone();
+                p.extend(std::iter::repeat_n(1.0, extra));
+                fits += 1;
+                let residuals = residuals_for(&neighbour, &ctx.fit_inputs, &ctx.fit_target);
+                let Some((p, sse)) = levenberg_marquardt_into(&residuals, p, 30) else {
+                    continue;
+                };
+                // Worth all rows only if it would beat the best score so
+                // far on the fit rows, before paying for its length.
+                let nmse = sse / fit_n / ctx.scale;
+                let complexity = neighbour.complexity();
+                let rough = nmse.max(ctx.tol).ln() + ctx.parsimony * complexity as f64;
+                if rough.is_nan() || rough >= best_score {
+                    continue;
+                }
+                let Some(e) = ctx.refit(&neighbour.substitute_params(&p)) else {
+                    continue;
+                };
+                for c in ctx.affine_variants(&e, front) {
+                    if c.score < best_score {
+                        best_score = c.score;
+                    }
+                    improved.push((c.score, e.clone()));
+                    found.push(c);
+                }
+            }
+        }
+        if found.iter().any(|c| c.within_noise) || improved.is_empty() {
+            break;
+        }
+        improved.sort_by(|a, b| a.0.total_cmp(&b.0));
+        starts.clear();
+        for (_, e) in improved {
+            let (_, inner) = factor_scale(&strip_offset(&e));
+            if !starts.contains(&inner) {
+                starts.push(inner);
+            }
+            if starts.len() >= LOCAL_SEEDS {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// The formulas one change away from `shape` (see [`local_search`]), each
+/// with how many new constants it adds; they are numbered after the
+/// `params` that `shape` has.
+fn neighbours(
+    shape: &Expr,
+    params: usize,
+    n_vars: usize,
+    unary: &[UnaryOp],
+    binary: &[BinaryOp],
+) -> Vec<(Expr, usize)> {
+    let mut out = Vec::new();
+    let mut at = |path: &[usize], node: &Expr| {
+        let mut put = |replacement: Expr, extra: usize| {
+            out.push((replace_at(shape, path, replacement), extra));
+        };
+        let new_param = Expr::Param(params);
+        // Another operator, or none.
+        match node {
+            Expr::Unary(op, child) => {
+                put((**child).clone(), 0);
+                for &u in unary {
+                    if u != *op {
+                        put(Expr::unary(u, (**child).clone()), 0);
+                    }
+                }
+            }
+            Expr::Binary(op, a, b) => {
+                for &o in binary {
+                    if o != *op
+                        && (o != BinaryOp::Pow || matches!(**b, Expr::Param(_) | Expr::Const(_)))
+                    {
+                        put(Expr::binary(o, (**a).clone(), (**b).clone()), 0);
+                    }
+                }
+            }
+            Expr::Var(i) => {
+                for j in (0..n_vars).filter(|j| j != i) {
+                    put(Expr::Var(j), 0);
+                }
+            }
+            Expr::Const(_) | Expr::Param(_) => {}
+        }
+        // Wrapped in a function.
+        for &u in unary {
+            put(Expr::unary(u, node.clone()), 0);
+        }
+        // Combined with an input.
+        for j in 0..n_vars {
+            for op in [BinaryOp::Mul, BinaryOp::Div, BinaryOp::Add, BinaryOp::Sub] {
+                if binary.contains(&op) {
+                    put(Expr::binary(op, node.clone(), Expr::Var(j)), 0);
+                    if !op.is_commutative() {
+                        put(Expr::binary(op, Expr::Var(j), node.clone()), 0);
+                    }
+                }
+            }
+        }
+        // Combined with a new constant.
+        if !matches!(node, Expr::Const(_) | Expr::Param(_)) {
+            for op in [BinaryOp::Mul, BinaryOp::Add, BinaryOp::Pow] {
+                if binary.contains(&op) {
+                    put(Expr::binary(op, node.clone(), new_param.clone()), 1);
+                }
+            }
+        }
+    };
+    visit(shape, &mut Vec::new(), &mut at);
+    out
+}
+
+/// Calls `f` on every node of `e` with its path (the child taken at each
+/// level: 0 for the only or left child, 1 for the right).
+fn visit(e: &Expr, path: &mut Vec<usize>, f: &mut impl FnMut(&[usize], &Expr)) {
+    f(path, e);
+    match e {
+        Expr::Unary(_, a) => {
+            path.push(0);
+            visit(a, path, f);
+            path.pop();
+        }
+        Expr::Binary(_, a, b) => {
+            path.push(0);
+            visit(a, path, f);
+            path.pop();
+            path.push(1);
+            visit(b, path, f);
+            path.pop();
+        }
+        _ => {}
+    }
+}
+
+/// `e` with the node at `path` replaced by `with`.
+fn replace_at(e: &Expr, path: &[usize], with: Expr) -> Expr {
+    let Some((&first, rest)) = path.split_first() else {
+        return with;
+    };
+    match e {
+        Expr::Unary(op, a) => Expr::unary(*op, replace_at(a, rest, with)),
+        Expr::Binary(op, a, b) if first == 0 => {
+            Expr::binary(*op, replace_at(a, rest, with), (**b).clone())
+        }
+        Expr::Binary(op, a, b) => Expr::binary(*op, (**a).clone(), replace_at(b, rest, with)),
+        _ => with,
+    }
+}
+
 /// `a·g + b`, leaving out `a` when it is 1 and `b` when it is 0.
 fn build(g: &Expr, a: f64, b: f64) -> Expr {
     let mut e = g.clone();
@@ -1376,6 +1850,95 @@ mod tests {
         assert!(text.ends_with("* a^1.5 / sqrt(m)"), "{text}");
         let pred = e.eval(&x, &[], y.len());
         assert!(share_within_1pct(&pred, &y) >= 0.85, "{text}");
+    }
+
+    #[test]
+    fn local_search_reaches_a_formula_one_step_past_the_enumeration() {
+        // `x0 * exp(-x1)` has 5 nodes; with formulas of 3 at most the
+        // enumeration stops at `exp(-x1)`.
+        let x0: Vec<f64> = (0..60).map(|i| 1.0 + f64::from((i * 7) % 13)).collect();
+        let x1: Vec<f64> = (0..60).map(|i| 0.05 * f64::from(i)).collect();
+        let y: Vec<f64> = x0.iter().zip(&x1).map(|(a, b)| a * (-b).exp()).collect();
+        let inputs = vec![x0, x1];
+        let config = SearchConfig {
+            max_size: 3,
+            max_params: 0,
+            decompose: false,
+            ..SearchConfig::default()
+        };
+        let plain = search(&inputs, &y, &config).unwrap();
+        assert!(!plain.iter().any(|c| c.exact), "{}", plain[0].expr);
+        let local = SearchConfig {
+            local_search: true,
+            ..config
+        };
+        let found = search(&inputs, &y, &local).unwrap();
+        let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
+        assert!(found[0].exact, "{shown:?}");
+        assert_eq!(found[0].expr.vars(), vec![0, 1], "{shown:?}");
+    }
+
+    #[test]
+    fn units_reduce_the_search_to_dimensionless_groups() {
+        // A pendulum's period: T = 2 * pi * sqrt(L / g) * (1 + theta^2 / 16),
+        // with a mass that plays no part. Four inputs, but one group
+        // (theta) besides T * sqrt(g / L): too long to enumerate, short in
+        // the groups.
+        use crate::units::Dim;
+        let n = 120;
+        let l: Vec<f64> = (0..n)
+            .map(|i| 0.1 + 0.04 * f64::from((i * 37) % 120))
+            .collect();
+        let g: Vec<f64> = (0..n)
+            .map(|i| 1.0 + 0.2 * f64::from((i * 53) % 113))
+            .collect();
+        let theta: Vec<f64> = (0..n)
+            .map(|i| 0.05 + 0.008 * f64::from((i * 29) % 119))
+            .collect();
+        let mass: Vec<f64> = (0..n)
+            .map(|i| 0.1 + 0.1 * f64::from((i * 17) % 97))
+            .collect();
+        let t: Vec<f64> = (0..n as usize)
+            .map(|i| {
+                2.0 * std::f64::consts::PI
+                    * (l[i] / g[i]).sqrt()
+                    * (1.0 + theta[i] * theta[i] / 16.0)
+            })
+            .collect();
+        let (metre, kg, second) = (Dim::base(0), Dim::base(1), Dim::base(2));
+        let config = SearchConfig {
+            input_dims: Some(vec![metre, metre / second.powi(2), Dim::NONE, kg]),
+            target_dim: Some(second),
+            ..SearchConfig::default()
+        };
+        let found = search(&[l, g, theta, mass], &t, &config).unwrap();
+        let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
+        assert!(found[0].exact, "{shown:?}");
+        assert!(!found[0].expr.vars().contains(&3), "{shown:?}");
+    }
+
+    #[test]
+    fn neighbours_change_one_thing() {
+        let e = Expr::binary(
+            BinaryOp::Mul,
+            Expr::Var(0),
+            Expr::unary(UnaryOp::Sin, Expr::Var(1)),
+        );
+        let all = neighbours(&e, 0, 2, &[UnaryOp::Sin, UnaryOp::Cos], &BinaryOp::ALL);
+        let texts: Vec<String> = all.iter().map(|(n, _)| n.to_string()).collect();
+        // Another function, another operator, another input, one more factor.
+        for want in [
+            "x0 * cos(x1)",
+            "x0 + sin(x1)",
+            "x1 * sin(x1)",
+            "x0 * sin(x1) / x0",
+        ] {
+            assert!(texts.iter().any(|t| t == want), "{want} not in {texts:?}");
+        }
+        // A new constant is numbered after the existing ones.
+        assert!(all
+            .iter()
+            .any(|(n, extra)| *extra == 1 && n.num_params() == 1));
     }
 
     #[test]
@@ -1503,6 +2066,29 @@ mod tests {
                 row: 0
             }
         ));
+    }
+
+    #[test]
+    fn functions_in_their_near_linear_range_become_simple_terms() {
+        let x: Vec<f64> = (1..=20).map(|i| i as f64).collect();
+        let k: Vec<f64> = (1..=20).map(|i| 1.0 + (i % 7) as f64).collect();
+        let inputs = [x, k];
+        let names = ["x", "k"];
+        let p = |t: &str| crate::parse::parse_expr(t, &names).unwrap();
+        let shown = |e: &Expr| {
+            let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+            e.display_with(&names).to_string()
+        };
+        // sin(e x) is e x, log(cos(e x)) is -(e x)^2 / 2, exp(e x) is 1 + e x.
+        let e = near_linear(&p("67704805 * sin(1.477e-8 * x) * k"), &inputs, 20).unwrap();
+        assert!(!has_smooth_function(&e), "{}", shown(&e));
+        let e = near_linear(&p("-25008196 * k * log(cos(0.0002 * x))"), &inputs, 20).unwrap();
+        assert!(!has_smooth_function(&e), "{}", shown(&e));
+        let e = near_linear(&p("21486 * exp(2.3e-5 * k * x^2) - 21486"), &inputs, 20).unwrap();
+        assert!(!has_smooth_function(&e), "{}", shown(&e));
+        // Out of that range, nothing changes.
+        assert!(near_linear(&p("sin(0.5 * x) * k"), &inputs, 20).is_none());
+        assert!(near_linear(&p("log(x) + k"), &inputs, 20).is_none());
     }
 
     #[test]
