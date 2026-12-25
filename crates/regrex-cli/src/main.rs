@@ -328,6 +328,15 @@ pub(crate) fn scan_config(
     Ok(config)
 }
 
+/// The table's own names of the columns asked for (`Tip` is `tip`), so
+/// that the report keeps what is about them.
+pub(crate) fn own_names(table: &Table, columns: &[String]) -> Result<Vec<String>, String> {
+    columns
+        .iter()
+        .map(|c| column_index(table, c).map(|i| table.names[i].clone()))
+        .collect()
+}
+
 /// Runs a scan of every column, or of the given ones, telling `on_event`
 /// what the search is doing.
 pub(crate) fn scan_columns(
@@ -695,6 +704,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let opened = load(&file)?;
             let loaded = &opened.loaded;
             let table = &loaded.table;
+            let columns = own_names(table, &columns)?;
             let name = file.file.display().to_string();
             let stopped: Vec<usize>;
             let export_json: Option<serde_json::Value>;
@@ -800,7 +810,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             report = report.with_join(opened.joined.as_ref());
             if !columns.is_empty() {
-                report = report.only_columns(&columns);
+                report = report.with_requested(table, &columns);
             }
             if file.json {
                 let partial = partial_note(table, &stopped);

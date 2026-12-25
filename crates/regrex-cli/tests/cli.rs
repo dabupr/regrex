@@ -246,6 +246,29 @@ fn scan_mermaid_diagram() {
 }
 
 #[test]
+fn scan_some_columns_by_any_case_and_says_why_one_is_not_searched() {
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/invoices.csv",
+        "--columns",
+        "VAT,Product",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(derived(&r, "vat")["formula"], "0.21 * net");
+    assert_eq!(r["not_searched"][0]["column"], "product");
+    assert_eq!(r["not_searched"][0]["reason"], "category");
+
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/invoices.csv", "--columns", "product"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("Not searched: product is text read as"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn mcp_server_over_stdio() {
     use std::io::Write;
     use std::process::Stdio;
