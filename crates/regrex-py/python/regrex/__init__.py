@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict
 
 from . import _native
@@ -529,6 +530,9 @@ class Check(_Check, total=False):
     #: The fitted value of each constant of the shape, by name (``None``
     #: where the formula was simplified and it cannot be told apart).
     constants: Dict[str, Optional[float]]
+    #: Names read as a column written in another case, and constants that
+    #: look like a misspelled column (``nett ... did you mean net?``).
+    warnings: List[str]
 
 
 class LibraryFormula(TypedDict):
@@ -558,19 +562,28 @@ def check(
     from the values, or given in ``decimals``), or within ``tolerance``
     (``0.01`` = 1 %) for measured data.
 
+    The formula may start with the column, as in ``"vat = 0.21 * net"``.
+    Names written in another case than their column (``Net``) are that
+    column. A name fitted as a constant that looks like a misspelled column
+    (``nett``) is listed in ``warnings`` and raised as a
+    :class:`UserWarning`, so a typo does not pass for a constant.
+
     Returns the ``formula`` with its constants, ``matched_rows``,
     ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
     diagnosis of each in ``exceptions``.
     """
     cols = _columns(data)
-    if column not in cols:
-        raise ValueError(f"no numeric column named {column!r}")
     names = list(cols)
     decimal_list = [decimals.get(n) for n in names] if decimals else None
-    out = _native.check_json(
-        names, [cols[n] for n in names], column, formula, decimal_list, tolerance
+    out = json.loads(
+        _native.check_json(
+            names, [cols[n] for n in names], column, formula, decimal_list, tolerance
+        )
     )
-    return json.loads(out)
+    for message in out.get("warnings", []):
+        if "did you mean" in message:
+            warnings.warn(message, UserWarning, stacklevel=2)
+    return out
 
 
 def fit_shape(

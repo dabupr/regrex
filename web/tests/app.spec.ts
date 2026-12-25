@@ -89,6 +89,15 @@ test("searches the formula library", async ({ page }) => {
   await expect(page.locator("#count")).toContainText(/of \d+ formulas/);
   await page.getByLabel("Search").fill("kinetic");
   await expect(page.locator("article:not([hidden]) h2").first()).toContainText(/kinetic/i);
+  // Words match from their start ("vat" is not in "activation"), initials
+  // find a name, and formulas named after the search come first.
+  await page.getByLabel("Search").fill("vat");
+  await expect(page.locator("#arrhenius")).toBeHidden();
+  await expect(page.locator("article:not([hidden]) h2").first()).toContainText("VAT");
+  await page.getByLabel("Search").fill("bmi");
+  await expect(page.locator("article:not([hidden]) h2").first()).toHaveText("Body mass index");
+  await page.getByLabel("Search").fill("speed");
+  await expect(page.locator("article:not([hidden]) h2").first()).toContainText(/speed/i);
   await page.getByLabel("Search").fill("");
   await page.getByLabel("Domain").selectOption("finance");
   await expect(page.locator("#line_total")).toBeVisible();
@@ -655,10 +664,28 @@ test("shows the trends of a table with no formula", async ({ page }) => {
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const trends = page.locator("#trends");
   await expect(trends).toBeVisible({ timeout: 45_000 });
-  await trends.locator("summary").click();
+  // With no formula, the summary says so plainly and the trends are open.
+  await expect(page.locator("#summary")).toHaveText("No formula found");
+  await expect(page.locator("#cards")).toContainText("No column could be computed from the others. See below");
+  await expect(page.locator("#reading-guide")).toBeHidden();
+  await expect(trends).toHaveAttribute("open", "");
   await expect(trends.locator("li").first()).toContainText("≈");
   await expect(trends).toContainText("total_bill");
   await expect(trends).toContainText(/explains \d+% of it/);
+});
+
+test("a column set by a rule on text columns is not listed as without formula", async ({ page }) => {
+  await page.goto("./");
+  const lines = ["alive,survived,age,fare"];
+  for (let i = 1; i <= 60; i++) {
+    const alive = (i * 7) % 3 === 0 ? "yes" : "no";
+    lines.push(`${alive},${alive === "yes" ? 1 : 0},${18 + ((i * 17) % 50)},${(5 + ((i * 31) % 97) / 3).toFixed(2)}`);
+  }
+  await page.locator("#file").setInputFiles({ name: "people.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n")) });
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#text-list")).toContainText("survived = 1 when alive = yes", { timeout: 45_000 });
+  await expect(page.locator("#summary")).toContainText("1 relation between text columns, flags and categories");
+  await expect(page.locator("#independent")).toContainText("No formula found for: age, fare.");
 });
 
 test("forms of one approximate relation are shown once", async ({ page }) => {

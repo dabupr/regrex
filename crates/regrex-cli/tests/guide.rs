@@ -41,6 +41,37 @@ fn commands(page: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The words of a command line, with `"..."` kept as one word (as in
+/// `--formula "vat = rate * net"`).
+fn shell_words(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut started = false;
+    for c in cmd.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            c => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
 #[test]
 fn the_guide_shows_what_regrex_prints() {
     let dir = repo().join("docs/guide/src");
@@ -61,9 +92,15 @@ fn the_guide_shows_what_regrex_prints() {
                 Some((cmd, name)) => (cmd.to_string(), Some(name.trim().to_string())),
                 None => (cmd, None),
             };
-            let mut words = cmd.split_whitespace();
-            assert_eq!(words.next(), Some("regrex"), "{}: {cmd}", page.display());
-            let args: Vec<String> = words
+            let words = shell_words(&cmd);
+            assert_eq!(
+                words.first().map(String::as_str),
+                Some("regrex"),
+                "{}: {cmd}",
+                page.display()
+            );
+            let args: Vec<String> = words[1..]
+                .iter()
                 .map(|w| {
                     saved
                         .get(w)

@@ -772,7 +772,7 @@ fn explain_part(
         let step = part.len().div_ceil(SEARCH_ROWS).max(1);
         let sample: Vec<usize> = part.iter().copied().step_by(step).collect();
         let sub = crate::progressive::sub_table(table, &sample);
-        if let Some(d) = explain_column_skipping(&sub, target, config, skip) {
+        if let Some(d) = explain_column_skipping(&sub, target, &part_search(config), skip) {
             if d.other.is_none() {
                 let rows = matching_rows(&d.formula, table, part, y, &tolerance);
                 let text = d.formula_text.clone();
@@ -792,6 +792,20 @@ fn explain_part(
         }
     }
     best
+}
+
+/// The settings of the search of one part or run: those of a fast look
+/// (formulas of up to 4 nodes, no long sums), except in a deep scan. A
+/// formula per regime is a simple one (a tax rate per year, a radius per
+/// curve type), and each part searched costs as much as a scan of the
+/// column: in full, the parts were two thirds of the scan of a measured
+/// table such as mpg.
+fn part_search(config: &ScanConfig) -> ScanConfig {
+    if config.depth == crate::scan::Depth::Deep {
+        config.clone()
+    } else {
+        config.fast_look()
+    }
 }
 
 /// A constant, a line and the inverse of a line in the order column (the
@@ -839,7 +853,7 @@ fn searched_shapes(
     longest.sort_by_key(|r| std::cmp::Reverse(r.len()));
     for run in longest.into_iter().take(SHAPE_RUNS) {
         let sub = crate::progressive::sub_table(table, run);
-        if let Some(d) = explain_column_skipping(&sub, target, config, skip) {
+        if let Some(d) = explain_column_skipping(&sub, target, &part_search(config), skip) {
             let shape = parametrize(&d.formula);
             if (1..=2).contains(&shape.num_params()) && !shapes.contains(&shape) {
                 shapes.push(shape);
