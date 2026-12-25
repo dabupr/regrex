@@ -492,11 +492,60 @@ async function checkOwnFormula() {
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
   try {
     const d = await engine.formula(column, text);
-    ui.ownResult.replaceChildren(derivedCard(d));
+    const names = state.info.columns.map((c) => c.name);
+    ui.ownResult.replaceChildren(...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
     showOwnError((e as Error).message);
   }
+}
+
+/**
+ * Says which names of a formula written by the user were fitted as
+ * constants, so that a mistyped column name (`distnce * 2`) does not pass
+ * silently for one, and names the column it most likely meant.
+ */
+function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
+  if (constants.length === 0) return [];
+  const parts = constants.map((name) => {
+    const meant = likelyColumn(name, columns);
+    return meant ? `${name} (did you mean ${meant}?)` : name;
+  });
+  const list = parts.join(", ");
+  const text =
+    constants.length === 1
+      ? `${list} is not a column of the file, so Regrex fitted it as a constant.`
+      : `${list} are not columns of the file, so Regrex fitted them as constants.`;
+  const mistyped = constants.some((name) => likelyColumn(name, columns));
+  return [el("p", { class: mistyped ? "own-note warn" : "own-note muted" }, text)];
+}
+
+/** The column a mistyped name most likely stands for, if one is close. */
+function likelyColumn(name: string, columns: string[]): string | undefined {
+  const lower = name.toLowerCase();
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const c of columns) {
+    const d = editDistance(lower, c.toLowerCase());
+    // One edit in a short name, two in a longer one.
+    if (d < bestDistance && d <= (Math.min(lower.length, c.length) <= 4 ? 1 : 2)) {
+      best = c;
+      bestDistance = d;
+    }
+  }
+  return best;
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length];
 }
 
 /** The options of a scan with the current settings. */

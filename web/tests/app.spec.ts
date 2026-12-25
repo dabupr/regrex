@@ -153,6 +153,14 @@ test("tests a formula written by the user, fitting its constants", async ({ page
   const card = page.locator("#own-result article");
   await expect(card).toContainText("vat = 0.21 * net");
   await expect(card).toContainText("59 of 60 rows");
+  await expect(page.locator("#own-result .own-note")).toHaveText("rate is not a column of the file, so Regrex fitted it as a constant.");
+
+  // A mistyped column name is fitted as a constant too, and the page says so.
+  await page.getByLabel("Formula", { exact: true }).fill("0.21 * nett");
+  await page.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(page.locator("#own-result .own-note")).toHaveText(
+    "nett (did you mean net?) is not a column of the file, so Regrex fitted it as a constant.",
+  );
 
   await page.getByLabel("Formula", { exact: true }).fill("price * (");
   await page.getByRole("button", { name: "Check", exact: true }).click();
