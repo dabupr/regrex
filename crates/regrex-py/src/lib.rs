@@ -334,7 +334,8 @@ fn scan_file_json(
     )
 }
 
-/// Reads a file, with a missing file raised as `FileNotFoundError`.
+/// Reads a file, with a missing file raised as `FileNotFoundError` and a
+/// `sheet` for a file without sheets refused.
 fn open_file(
     path: &std::path::Path,
     sheet: Option<&str>,
@@ -346,6 +347,22 @@ fn open_file(
             return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
                 "no such file: {}",
                 p.display()
+            )));
+        }
+    }
+    if let Some(sheet) = sheet {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "csv" | "tsv" | "txt" | "json" | "ndjson" | "jsonl" | "parquet" | "arrow" | "feather"
+        ) {
+            return Err(value_error(format!(
+                "{} has no sheets (sheet {sheet:?} was given); sheets apply to spreadsheets (.xlsx, .xls, .ods) and tables to SQLite databases",
+                path.display()
             )));
         }
     }
