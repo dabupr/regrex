@@ -639,7 +639,8 @@ test("rows where the formula has no value are not suspicious", async ({ page }) 
   }
   await page.locator("#file").setInputFiles({ name: "rates.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n")) });
   await page.getByRole("button", { name: "Find derived columns" }).click();
-  const rate = page.locator('#cards article[data-column="rate"]');
-  await expect(rate).toContainText("rate = deaths / cases", { timeout: 45_000 });
+  // Shown as rate = deaths / cases or as deaths = cases * rate.
+  await expect(page.locator("#summary")).toContainText("1 formula found", { timeout: 45_000 });
+  await expect(page.locator("#cards article")).toContainText(/rate = deaths \/ cases|deaths = cases \* rate/);
   await expect(page.locator("#summary")).toContainText("No suspicious rows");
 });
