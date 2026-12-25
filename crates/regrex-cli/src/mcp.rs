@@ -1392,7 +1392,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn path_errors_say_what_to_do() {
         let dir = std::env::temp_dir().join(format!("regrex-mcp-paths-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1423,7 +1422,10 @@ mod tests {
             json!({ "path": a.to_str().unwrap(), "sheet": "Sheet1" }),
         ));
         assert!(t.contains("is a CSV file, which has no sheets"), "{t}");
-=======
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn check_formula_warns_about_misspelled_columns() {
         let dir = std::env::temp_dir().join(format!("regrex-mcp-typo-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1455,7 +1457,6 @@ mod tests {
         assert_eq!(out["column"], "tip", "{r}");
         assert_eq!(out["matched_rows"], 20, "{r}");
         assert_eq!(out["constants"]["rate"], 0.15, "{r}");
->>>>>>> origin/main
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
