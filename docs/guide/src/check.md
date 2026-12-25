@@ -28,7 +28,21 @@ Rows whose inputs fall outside the values a formula was found on are listed too 
 
 ## A formula you already know
 
-To test a formula of your own, open **Test your own formula** in the browser, pick the column and type the formula with column names, such as `rate * net`: any other name is a constant that Regrex fits for you. Assistants do the same with the MCP tool `check_formula`.
+To test a formula of your own, give it to `regrex check` with `--formula`, written with column names. Any other name is a constant that Regrex fits for you:
+
+```console
+$ regrex check examples/data/invoices.csv --formula "vat = rate * net"
+examples/data/invoices.csv: 60 rows, 8 numeric columns
+Text read as categories: product
+Rows in order of invoice. Codes: product.
+
+  vat = 0.21 * net   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+        known formula: Tax amount with t = 0.21
+
+Fitted constants: rate = 0.21
+```
+
+A name written in another case (`Net`) is read as the column, and a constant that looks like a misspelled column is warned about first (`nett is not a column of the file, so it was fitted as a constant; did you mean net?`), so a typo does not pass for a constant. In the browser, open **Test your own formula**, pick the column and type the formula. Assistants do the same with the MCP tool `check_formula`, and Python with `regrex.check`.
 
 ## Fill the gaps and fix the wrong cells
 
