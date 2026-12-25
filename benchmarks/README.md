@@ -27,6 +27,8 @@ A reported formula counts for a relation when every column it uses belongs to th
 
 36 of 36 relations found, no false positive, 133 s in total on 4 cores (30 s of it on `diamonds_2000.csv`, 18 s on `track.csv`, 15 s on `mpg.csv`). The last one missing, Feynman I.15.3x `(x - u*t) / sqrt(1 - u^2/c^2)`, is found since its squared numerator can be a sum of two terms ([#48](https://github.com/dabupr/regrex/issues/48)). The goals for 1.0.0 are in [`docs/ROADMAP.md`](../docs/ROADMAP.md).
 
+On 2026-12-25 the scan of everyday tables got 3-4 times faster with the same results: 36 of 36, no false positive, 122 s in total (180 s on main the same day on the same machine), with mpg at 5.5 s instead of 20 s and diamonds at 9 s instead of 35 s.
+
 ### By depth (2026-12-18, 4 cores)
 
 | `--depth` | Relations found | False positives | Time |

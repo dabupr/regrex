@@ -277,7 +277,25 @@ pub fn sparse_function_of_sum(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
+    sparse_function_of_sum_gated(table, inputs, target, rows, config, true)
+}
+
+/// [`sparse_function_of_sum`]; with `gate` false, also on a column not given precisely
+/// (see [`given_precisely`]), for `regrex fit` on noisy data.
+pub(crate) fn sparse_function_of_sum_gated(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    gate: bool,
+) -> Option<(Expr, Vec<usize>)> {
     let y = &table.columns[target];
+    let step = rows.len().div_ceil(FIT_ROWS).max(1);
+    let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
+    if gate && !given_precisely(table, target, &fit, config) {
+        return None;
+    }
     let mut best: Option<(Expr, Vec<usize>)> = None;
     for outer in [UnaryOp::Sqrt, UnaryOp::Exp] {
         let fits = match outer {
@@ -312,6 +330,19 @@ pub fn sparse_waves(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
+    sparse_waves_gated(table, inputs, target, rows, config, true)
+}
+
+/// [`sparse_waves`]; with `gate` false, also on a column not given precisely
+/// (see [`given_precisely`]), for `regrex fit` on noisy data.
+pub(crate) fn sparse_waves_gated(
+    table: &Table,
+    inputs: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    gate: bool,
+) -> Option<(Expr, Vec<usize>)> {
     let inputs: Vec<usize> = inputs
         .iter()
         .copied()
@@ -327,7 +358,12 @@ pub fn sparse_waves(
         })
         .take(WAVE_INPUTS)
         .collect();
-    if inputs.is_empty() || rows.len() < ROWS_PER_TERM * 3 {
+    let step = rows.len().div_ceil(FIT_ROWS).max(1);
+    let fit: Vec<usize> = rows.iter().copied().step_by(step).collect();
+    if inputs.is_empty()
+        || rows.len() < ROWS_PER_TERM * 3
+        || gate && !given_precisely(table, target, &fit, config)
+    {
         return None;
     }
     // The angles, as expressions of the inputs.
@@ -431,6 +467,33 @@ pub fn sparse_waves(
     ((matched.len() as f64) >= config.min_match * rows.len() as f64).then_some((formula, matched))
 }
 
+/// Whether column `target` is given to many digits on `rows`: its median
+/// tolerance is at most [`SCALED_PRECISION`] of its value. The searches
+/// through many terms ([`sparse_function_of_sum`], [`sparse_waves`],
+/// [`sparse_scaled`]) only run on such a column: one known to a few digits
+/// can't tell a sum of four of their terms from a fit to its rounding, and
+/// searching it was half the scan of a measured table such as mpg.
+pub(crate) fn given_precisely(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> bool {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let mut relative: Vec<f64> = rows
+        .iter()
+        .map(|&r| tolerance(r) / y[r].abs())
+        .filter(|v| !v.is_nan())
+        .collect();
+    if relative.is_empty() {
+        return false;
+    }
+    let middle = relative.len() / 2;
+    let (_, median, _) = relative.select_nth_unstable_by(middle, f64::total_cmp);
+    *median <= SCALED_PRECISION
+}
+
 /// A sum of a few terms or a quotient of two, or the square root of
 /// one, times a product of inputs: `sqrt((2 * E - 2 * U - L^2 / (m *
 /// r^2)) / m)`, `m * c^2 / sqrt(1 - v^2 / c^2)`. Such a product makes the
@@ -455,18 +518,7 @@ pub fn sparse_scaled(
     // The terms here are many, and a sum of four of them can follow a
     // column known to a few digits: only a column given to many digits
     // can tell such a sum from a fit to its rounding.
-    let tolerance = row_tolerance(table, target, config);
-    let mut relative: Vec<f64> = fit
-        .iter()
-        .map(|&r| tolerance(r) / y[r].abs())
-        .filter(|v| !v.is_nan())
-        .collect();
-    if relative.is_empty() {
-        return None;
-    }
-    let middle = relative.len() / 2;
-    let (_, median, _) = relative.select_nth_unstable_by(middle, f64::total_cmp);
-    if *median > SCALED_PRECISION {
+    if !given_precisely(table, target, &fit, config) {
         return None;
     }
     let mut best: Option<(Expr, Vec<usize>)> = None;

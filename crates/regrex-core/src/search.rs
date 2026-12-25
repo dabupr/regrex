@@ -685,8 +685,8 @@ fn sparse_candidates(inputs: &[Vec<f64>], target: &[f64]) -> Vec<Expr> {
     let found = [
         crate::sums::sparse_sum(&table, &cols, k, &rows, &config),
         crate::sums::sparse_quotient(&table, &cols, k, &rows, &config),
-        crate::sums::sparse_function_of_sum(&table, &cols, k, &rows, &config),
-        crate::sums::sparse_waves(&table, &cols, k, &rows, &config),
+        crate::sums::sparse_function_of_sum_gated(&table, &cols, k, &rows, &config, false),
+        crate::sums::sparse_waves_gated(&table, &cols, k, &rows, &config, false),
     ];
     found
         .into_iter()

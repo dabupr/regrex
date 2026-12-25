@@ -57,6 +57,7 @@ const ui = {
   progress: $("progress"),
   meter: $("meter-fill"),
   progressText: $("progress-text"),
+  readingGuide: $("reading-guide"),
   progressLive: $("progress-live"),
   almost: $<HTMLDetailsElement>("almost"),
   almostCount: $("almost-count"),
@@ -797,6 +798,7 @@ async function scanAll() {
       state.derived = state.derived.map((d, i) =>
         reviewed[i] ? { ...d, exceptions: reviewed[i].exceptions, equivalent: reviewed[i].equivalent } : d,
       );
+      state.derived = foldRegimeForms(state.derived);
       // One card per relation: `m = target / (g * z)` goes with `target = m * g * z`.
       // Every form still tells which cell of a row is wrong.
       state.allForms = state.derived;
@@ -835,6 +837,28 @@ async function scanAll() {
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
   }
+}
+
+/**
+ * A formula per category that restates a column with two formulas told
+ * apart by that category: `net` per year (4.761 * vat, …, 10 * vat) next to
+ * `vat = 0.21 * net`, and `0.1 * net` where year >= 2023. It becomes another
+ * form of the relation instead of a card of its own.
+ */
+function foldRegimeForms(derived: Derived[]): Derived[] {
+  const columns = (d: Derived, extra: string) => [...new Set([d.column, ...d.inputs, extra])].sort().join("\u0000");
+  const extra = new Map<Derived, { column: string; formula: string }[]>();
+  for (const b of derived) {
+    if (!b.regime) continue;
+    const by = b.regime.column;
+    const a = derived.find(
+      (a) => a !== b && !a.regime && a.other?.split?.column === by && columns(a, by) === columns(b, by),
+    );
+    if (!a) continue;
+    const pieces = b.regime.pieces.map((p) => `${p.formula} for ${by} = ${p.value}`).join("; ");
+    extra.set(a, [...(extra.get(a) ?? []), { column: b.column, formula: pieces }]);
+  }
+  return derived.map((d) => (extra.has(d) ? { ...d, equivalent: [...(d.equivalent ?? []), ...extra.get(d)!] } : d));
 }
 
 /** The approximate trends of the columns with no formula. */
@@ -1033,7 +1057,14 @@ function renderSuspects() {
     el("span", {}, found === 1 ? "1 formula found" : `${found} formulas found`),
   ];
   if (copies) parts.push(el("span", { class: "muted" }, copies === 1 ? "1 copy of another column" : `${copies} copies of other columns`));
-  if (n === 0) {
+  const textRelations = info.text_relations.length + info.rules.length;
+  if (textRelations) {
+    const link = el("a", { href: "#text-relations" }, textRelations === 1 ? "1 relation" : `${textRelations} relations`);
+    parts.push(el("span", { class: "muted" }, link, " between text columns, flags and categories"));
+  }
+  if (found === 0 && copies === 0) {
+    parts[0] = el("span", {}, "No formula found");
+  } else if (n === 0) {
     parts.push(el("span", { class: "ok" }, "✓ No suspicious rows"));
   } else {
     const link = el("a", { href: "#suspicious" }, "See them");
@@ -1474,16 +1505,38 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
   const copies = state.derived.filter((d) => d.copy_of);
   const cards = main.map(derivedCard);
   for (const d of state.derived) highlight(d.exception_rows);
+  const none = cards.length === 0 && copies.length === 0;
+  const trends = state.trends ?? [];
+  const next = [
+    state.info.text_relations.length + state.info.rules.length ? "the relations between text columns" : "",
+    state.nearMisses.length ? "the formulas that hold on part of the rows" : "",
+    trends.length ? "the trends between columns" : "",
+  ].filter(Boolean);
   ui.cards.replaceChildren(
-    ...(cards.length || copies.length ? cards : [el("p", {}, "No column could be computed from the others.")]),
+    ...(none
+      ? [
+          el(
+            "p",
+            { class: "nothing" },
+            "No column could be computed from the others" +
+              (next.length ? `. See below ${next.join(" and ")}.` : "."),
+          ),
+        ]
+      : cards),
   );
+  // With no formula there is nothing to read in the guide.
+  ui.readingGuide.hidden = none;
   renderCopies(copies);
   renderTextRelations();
   renderNearMisses(state.nearMisses);
-  renderTrends(state.trends ?? []);
+  renderTrends(trends);
+  // The trends are then the answer: open them.
+  if (none && trends.length) (ui.trends as HTMLDetailsElement).open = true;
   renderGraph(main);
   renderCopyAll();
   const found = new Set(state.derived.flatMap((d) => [d.column, ...(d.equivalent ?? []).map((e) => e.column)]));
+  // A column set by a rule, such as survived = 1 when alive = yes, has its answer there.
+  for (const r of [...state.info.text_relations, ...state.info.rules]) found.add(r.column);
   const rest = columns.filter((c) => !found.has(c));
   const notes = rest.length ? [`No formula found for: ${rest.join(", ")}.`] : [];
   if (stopped) {
