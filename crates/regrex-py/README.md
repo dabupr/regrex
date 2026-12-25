@@ -36,10 +36,22 @@ print(info["structure"]["groups"], info["structure"]["order"])
 report = regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 print(report["joined"]["keys"], report["quick"]["sample_rows"])
 
+# For an AI agent: one column, at most 30 seconds, the compact agent report.
+report = regrex.scan_file("big.parquet", columns=["total"], time_limit=30, format="agent")
+print(report["found"], report.get("partial"))
+# Candidate formulas for one column of a file, simplest first.
+for c in regrex.fit_file("invoices.csv", "vat", results=3)["candidates"]:
+    print(c["formula"], c["r2"])
+
 # Check a formula you suspect; names that are not columns are fitted.
 result = regrex.check(df, "vat", "rate * net")
 print(result["constants"], result["exception_rows"])  # {'rate': 0.21} [42]
 regrex.fit_shape(df, "period", "a * axis^b")["constants"]
+
+# Fill the empty cells of computed columns from their formula (nothing is written).
+fixed = regrex.fill_file("invoices_gaps.csv", report=report, overwrite=True)
+print(fixed["changes"])  # [{'row': 3, 'column': 'total', 'status': 'filled', 'after': '8.39'}, ...]
+df_fixed = pd.DataFrame(fixed["rows"], columns=fixed["header"])
 
 # Only the formulas of the built-in library (fast, and each has a name).
 regrex.scan(df, library_only=True, domain="finance")

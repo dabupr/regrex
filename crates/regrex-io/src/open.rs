@@ -168,6 +168,31 @@ pub fn default_sample(rows: usize) -> usize {
     (rows / 20).max(2000)
 }
 
+/// Fails when a `sheet` is given for a file that has none (CSV, JSON,
+/// Parquet, Arrow), told by its extension, so that a caller who meant to
+/// pick a sheet learns that the whole file is read.
+pub fn check_sheet(path: &Path, sheet: Option<&str>) -> Result<(), String> {
+    let Some(sheet) = sheet else {
+        return Ok(());
+    };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "csv" | "tsv" | "txt" => "a CSV file",
+        "json" | "ndjson" | "jsonl" => "a JSON file",
+        "parquet" | "pq" => "a Parquet file",
+        "arrow" | "feather" | "arrows" | "ipc" => "an Arrow file",
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "{} is {kind}, which has no sheets (sheet {sheet:?} was given); sheets apply to spreadsheets (.xlsx, .xls, .ods) and tables to SQLite databases",
+        path.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
