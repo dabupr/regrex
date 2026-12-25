@@ -622,7 +622,11 @@ test("shows the trends of a table with no formula", async ({ page }) => {
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const trends = page.locator("#trends");
   await expect(trends).toBeVisible({ timeout: 45_000 });
-  await trends.locator("summary").click();
+  // With no formula, the summary says so plainly and the trends are open.
+  await expect(page.locator("#summary")).toHaveText("No formula found");
+  await expect(page.locator("#cards")).toContainText("No column could be computed from the others. See below");
+  await expect(page.locator("#reading-guide")).toBeHidden();
+  await expect(trends).toHaveAttribute("open", "");
   await expect(trends.locator("li").first()).toContainText("≈");
   await expect(trends).toContainText("total_bill");
   await expect(trends).toContainText(/explains \d+% of it/);
