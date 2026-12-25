@@ -21,12 +21,14 @@ use std::sync::{mpsc, Mutex};
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Regrex finds the formulas behind tabular data. \
-Use scan_dataset to find which columns of a CSV or spreadsheet are computed from \
-other columns, and which rows break those formulas. Use fit_formula to find \
-candidate formulas for one column, fit_values for numbers you already have, \
-check_formula to test a formula you suspect, check_report to check the formulas of a saved scan on a new file (next month's export), and check_units to see whether a \
-formula is dimensionally consistent. Formulas use + - * / ^, sqrt, exp, log, \
-sin, cos, and the constants pi and e.";
+Use describe_table to see what a file holds without searching, and scan_dataset to find \
+which columns of a CSV or spreadsheet are computed from other columns, and which rows \
+break those formulas. Use fit_formula to find candidate formulas for one column, \
+fit_values for numbers you already have, check_formula to test a formula you suspect, \
+check_report to check the formulas of a saved scan on a new file (next month's export), \
+fill_table to fill the empty cells of computed columns (it returns the changed cells and \
+writes no file), and check_units to see whether a formula is dimensionally consistent. \
+Formulas use + - * / ^, div, mod, sqrt, exp, log, sin, cos, and the constants pi and e.";
 
 /// Which files the server may open: those inside the allowed folders, up to
 /// a size limit. Paths are resolved (`..` and symbolic links) before they are

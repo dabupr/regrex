@@ -138,6 +138,12 @@ fn helpful_errors() {
     let (ok, _, stderr) = regrex(&["scan", "tests/missing.csv"]);
     assert!(!ok);
     assert!(stderr.contains("cannot read"), "{stderr}");
+
+    let header_only = std::env::temp_dir().join("regrex-header-only.csv");
+    std::fs::write(&header_only, "price,quantity\n").unwrap();
+    let (ok, _, stderr) = regrex(&["scan", header_only.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(stderr.contains("no rows of data"), "{stderr}");
 }
 
 #[test]

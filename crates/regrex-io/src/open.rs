@@ -144,6 +144,9 @@ pub fn open(
         loaded.table.remove_column(index);
     }
     if loaded.table.columns.is_empty() {
+        if loaded.rows.is_empty() && !loaded.header.is_empty() {
+            return Err("the file has column names but no rows of data".into());
+        }
         let others: Vec<&str> = loaded
             .sheets
             .iter()
