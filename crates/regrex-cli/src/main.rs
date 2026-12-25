@@ -227,6 +227,7 @@ fn main() -> ExitCode {
 /// Reads the file (and the `--with` file), telling on stderr how the rows
 /// of the two files were matched.
 fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
+    regrex_io::open::check_sheet(&file.file, file.sheet.as_deref())?;
     let opened = regrex_io::open(
         &file.file,
         file.sheet.as_deref(),
