@@ -60,24 +60,40 @@ async function main() {
   const lib = JSON.parse(library()) as Library;
   const domains = new Map(lib.domains.map((d) => [d.id, d.name]));
   ui.domain.append(...lib.domains.map((d) => el("option", { value: d.id }, d.name)));
-  const cards = lib.formulas.map((f) => {
-    const text = fold(
-      [f.id, f.name, f.description ?? "", f.expression, f.domain, ...f.tags, f.output.name, ...f.variables.map((v) => v.name)].join(" "),
+  const words = (s: string) => fold(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const cards = lib.formulas.map((f, order) => {
+    const name = words(f.name);
+    const all = new Set(
+      words([f.id, f.name, f.description ?? "", f.expression, f.domain, ...f.tags, f.output.name, ...f.variables.map((v) => v.name)].join(" ")),
     );
-    return { f, text, node: card(f, domains.get(f.domain) ?? f.domain) };
+    // "bmi" finds "Body mass index": the initials of the name, before any parenthesis.
+    const initials = words(f.name.split("(")[0]).map((w) => w[0]).join("");
+    return { f, order, name, all, initials, node: card(f, domains.get(f.domain) ?? f.domain) };
   });
   ui.list.replaceChildren(...cards.map((c) => c.node));
 
+  // A word of the search matches the start of a word of the formula, so
+  // "vat" finds VAT and not "activation".
+  const starts = (have: Iterable<string>, w: string) => {
+    for (const h of have) if (h.startsWith(w)) return true;
+    return false;
+  };
   const filter = () => {
-    const words = fold(ui.q.value).split(/\s+/).filter(Boolean);
+    const query = words(ui.q.value);
     const domain = ui.domain.value;
-    let shown = 0;
+    const shown: { c: (typeof cards)[number]; rank: number }[] = [];
     for (const c of cards) {
-      const visible = (!domain || c.f.domain === domain) && words.every((w) => c.text.includes(w));
+      const matches = (w: string) => starts(c.all, w) || (w.length >= 2 && c.initials === w);
+      const visible = (!domain || c.f.domain === domain) && query.every(matches);
       c.node.hidden = !visible;
-      if (visible) shown++;
+      if (!visible) continue;
+      // Formulas whose name has every word come first.
+      const inName = query.every((w) => starts(c.name, w) || c.initials === w);
+      shown.push({ c, rank: inName ? 0 : 1 });
     }
-    ui.count.textContent = `${shown} of ${cards.length} formulas`;
+    shown.sort((a, b) => a.rank - b.rank || a.c.order - b.c.order);
+    ui.list.append(...shown.map((s) => s.c.node));
+    ui.count.textContent = `${shown.length} of ${cards.length} formulas`;
   };
   ui.q.addEventListener("input", filter);
   ui.domain.addEventListener("change", filter);
