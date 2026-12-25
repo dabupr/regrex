@@ -277,6 +277,13 @@ pub fn search(
         candidates.extend(found);
     }
 
+    // A function kept in its near-linear range (`sin(1e-8 * q)` for `q`)
+    // fits as well as the simple term it stands in for: offer that term.
+    if !stop.is_stopped() {
+        let near_linear = near_linear_variants(&ctx, &candidates, &mut front);
+        candidates.extend(near_linear);
+    }
+
     let mut front = pareto_front(candidates, config.exact_tolerance);
     front.sort_by(|a, b| {
         a.score
@@ -617,6 +624,111 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
         exponents.push(snapped);
     }
     product_of_powers(&exponents)
+}
+
+/// The largest argument (or distance from 1, for `log`) for which a
+/// function counts as near-linear. Its first Taylor terms are then within
+/// about 0.2 % of it, and the refit absorbs most of the rest.
+const NEAR_LINEAR: f64 = 0.1;
+
+/// How many of the best formulas with a function are checked for one in
+/// its near-linear range.
+const NEAR_LINEAR_CANDIDATES: usize = 8;
+
+/// The best formulas whose `sin`, `cos`, `exp` or `log` stays in its
+/// near-linear range on every row, with those functions replaced by the
+/// first terms of their Taylor series and refitted (see [`near_linear`]).
+fn near_linear_variants(
+    ctx: &Context<'_>,
+    candidates: &[Candidate],
+    front: &mut Front,
+) -> Vec<Candidate> {
+    let mut with_functions: Vec<&Candidate> = candidates
+        .iter()
+        .filter(|c| has_smooth_function(&c.expr))
+        .collect();
+    with_functions.sort_by(|a, b| a.score.total_cmp(&b.score));
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for c in with_functions.into_iter().take(NEAR_LINEAR_CANDIDATES) {
+        let Some(e) = near_linear(&c.expr, ctx.inputs, ctx.n()) else {
+            continue;
+        };
+        if let Some(e) = ctx.refit(&e) {
+            if !seen.contains(&e) {
+                out.extend(ctx.affine_variants(&e, front));
+                seen.push(e);
+            }
+        }
+    }
+    out
+}
+
+fn has_smooth_function(e: &Expr) -> bool {
+    match e {
+        Expr::Unary(op, a) => {
+            matches!(
+                op,
+                UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Exp | UnaryOp::Log
+            ) || has_smooth_function(a)
+        }
+        Expr::Binary(_, a, b) => has_smooth_function(a) || has_smooth_function(b),
+        _ => false,
+    }
+}
+
+/// `e` with each function whose argument stays in its near-linear range on
+/// these rows replaced by the first terms of its Taylor series: `sin(u)` by
+/// `u`, `exp(u)` by `1 + u`, `cos(u)` by `1 - u^2 / 2` and `log(u)` by
+/// `u - 1`. Inner functions are replaced first, so `log(cos(u))` becomes
+/// `-u^2 / 2`. `None` when no function is in that range.
+pub(crate) fn near_linear(e: &Expr, inputs: &[Vec<f64>], n: usize) -> Option<Expr> {
+    fn go(e: &Expr, inputs: &[Vec<f64>], n: usize, changed: &mut bool) -> Expr {
+        match e {
+            Expr::Unary(op, a) => {
+                let a = go(a, inputs, n, changed);
+                let within = |centre: f64| {
+                    a.eval(inputs, &[], n)
+                        .iter()
+                        .all(|u| (u - centre).abs() <= NEAR_LINEAR)
+                };
+                let one = || Expr::Const(1.0);
+                let replaced = match op {
+                    UnaryOp::Sin if within(0.0) => Some(a.clone()),
+                    UnaryOp::Exp if within(0.0) => {
+                        Some(Expr::binary(BinaryOp::Add, one(), a.clone()))
+                    }
+                    UnaryOp::Cos if within(0.0) => Some(Expr::binary(
+                        BinaryOp::Sub,
+                        one(),
+                        Expr::binary(
+                            BinaryOp::Mul,
+                            Expr::Const(0.5),
+                            Expr::unary(UnaryOp::Square, a.clone()),
+                        ),
+                    )),
+                    UnaryOp::Log if within(1.0) => {
+                        Some(Expr::binary(BinaryOp::Sub, a.clone(), one()))
+                    }
+                    _ => None,
+                };
+                match replaced {
+                    Some(r) => {
+                        *changed = true;
+                        r
+                    }
+                    None => Expr::unary(*op, a),
+                }
+            }
+            Expr::Binary(op, a, b) => {
+                Expr::binary(*op, go(a, inputs, n, changed), go(b, inputs, n, changed))
+            }
+            _ => e.clone(),
+        }
+    }
+    let mut changed = false;
+    let out = go(e, inputs, n, &mut changed);
+    changed.then(|| canonicalize(&out))
 }
 
 /// `e` with its constants refitted on these rows (see `Context::refit`).
@@ -1954,6 +2066,29 @@ mod tests {
                 row: 0
             }
         ));
+    }
+
+    #[test]
+    fn functions_in_their_near_linear_range_become_simple_terms() {
+        let x: Vec<f64> = (1..=20).map(|i| i as f64).collect();
+        let k: Vec<f64> = (1..=20).map(|i| 1.0 + (i % 7) as f64).collect();
+        let inputs = [x, k];
+        let names = ["x", "k"];
+        let p = |t: &str| crate::parse::parse_expr(t, &names).unwrap();
+        let shown = |e: &Expr| {
+            let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+            e.display_with(&names).to_string()
+        };
+        // sin(e x) is e x, log(cos(e x)) is -(e x)^2 / 2, exp(e x) is 1 + e x.
+        let e = near_linear(&p("67704805 * sin(1.477e-8 * x) * k"), &inputs, 20).unwrap();
+        assert!(!has_smooth_function(&e), "{}", shown(&e));
+        let e = near_linear(&p("-25008196 * k * log(cos(0.0002 * x))"), &inputs, 20).unwrap();
+        assert!(!has_smooth_function(&e), "{}", shown(&e));
+        let e = near_linear(&p("21486 * exp(2.3e-5 * k * x^2) - 21486"), &inputs, 20).unwrap();
+        assert!(!has_smooth_function(&e), "{}", shown(&e));
+        // Out of that range, nothing changes.
+        assert!(near_linear(&p("sin(0.5 * x) * k"), &inputs, 20).is_none());
+        assert!(near_linear(&p("log(x) + k"), &inputs, 20).is_none());
     }
 
     #[test]
