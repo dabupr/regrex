@@ -71,7 +71,7 @@ Regimes: product, quantity, discount_pct.
 
 Each formula comes with how sure it is (`sure`, `likely` or `doubtful`, and why), the rows that break it, and for each of those rows the simple mistake that reproduces it exactly, when one does. Formulas that hold on many rows but not enough to report are listed apart as near misses: they often show that a column follows different rules in different groups of rows.
 
-Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix incompatible units.
+Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix incompatible units. When every column involved has a unit, Regrex also searches the dimensionless groups of the columns (Buckingham π): a pendulum's period from its length, `g`, the starting angle and the mass is a function of the angle alone once written as `T * sqrt(g / L)`. That finds formulas too long to build from the columns, such as `T = 2π * sqrt(L / g) * (1 + θ² / 16)`, and leaves out the mass.
 
 ## Files it reads
 

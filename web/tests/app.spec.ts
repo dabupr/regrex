@@ -162,6 +162,14 @@ test("tests a formula written by the user, fitting its constants", async ({ page
   const card = page.locator("#own-result article");
   await expect(card).toContainText("vat = 0.21 * net");
   await expect(card).toContainText("59 of 60 rows");
+  await expect(page.locator("#own-result .own-note")).toHaveText("rate is not a column of the file, so Regrex fitted it as a constant.");
+
+  // A mistyped column name is fitted as a constant too, and the page says so.
+  await page.getByLabel("Formula", { exact: true }).fill("0.21 * nett");
+  await page.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(page.locator("#own-result .own-note")).toHaveText(
+    "nett (did you mean net?) is not a column of the file, so Regrex fitted it as a constant.",
+  );
 
   await page.getByLabel("Formula", { exact: true }).fill("price * (");
   await page.getByRole("button", { name: "Check", exact: true }).click();
@@ -595,6 +603,31 @@ test("finds Kepler's third law in the exoplanet example with a tolerance", async
   await expect(period).toContainText("semimajoraxis^1.5 / sqrt(hoststar_mass)", { timeout: 60_000 });
 });
 
+test("an example's tolerance holds for that example only", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /2,519 exoplanets/ }).click();
+  await expect(page.locator("#settings-summary")).toContainText("set by the example");
+  await expect(page.locator("#opt-rel_tolerance")).toHaveValue("0.05");
+
+  // After a reload, the next example gets the visitor's own settings back.
+  await page.reload();
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await expect(page.locator("#settings-summary")).toHaveText("(Normal)");
+  await expect(page.locator("#opt-rel_tolerance")).not.toHaveValue("0.05");
+
+  // A limit the visitor sets on an example is theirs and is kept.
+  await page.goto("./");
+  await page.getByRole("button", { name: /2,519 exoplanets/ }).click();
+  await page.getByText("Search settings").click();
+  await page.getByText("Advanced", { exact: true }).click();
+  await page.locator("#opt-max_inputs").selectOption("3");
+  await expect(page.locator("#settings-summary")).not.toContainText("set by the example");
+  await page.reload();
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await expect(page.locator("#opt-max_inputs")).toHaveValue("3");
+  await expect(page.locator("#opt-rel_tolerance")).toHaveValue("0.05");
+});
+
 test("copies the formulas as SQL, Python and Excel", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("./");
@@ -635,4 +668,17 @@ test("shows the trends of a table with no formula", async ({ page }) => {
   await expect(trends.locator("li").first()).toContainText("≈");
   await expect(trends).toContainText("total_bill");
   await expect(trends).toContainText(/explains \d+% of it/);
+});
+
+test("forms of one approximate relation are shown once", async ({ page }) => {
+  await page.goto("./");
+  // z = depth * (x + y) / 200 holds within the rounding of the file, which
+  // the form solved for depth misses on other rows than the form for z.
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("./fixtures/diamonds_150.csv", import.meta.url)));
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#summary")).toContainText("1 formula found", { timeout: 45_000 });
+  const card = page.locator("#cards article");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("within");
+  await expect(card).toContainText("Also 1 other form of the same relation");
 });

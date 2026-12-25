@@ -118,6 +118,13 @@ const ui = {
 };
 
 let settings: Settings = loadSettings();
+/**
+ * The visitor's own advanced settings while an example's ones are applied,
+ * or null. An example's tolerance holds for that example only: it is never
+ * saved, and the next file or example gets the visitor's settings back.
+ */
+let userAdvanced: Settings["advanced"] | null = null;
+
 
 /**
  * When at most this share of the rows break a formula, they are treated as
@@ -466,12 +473,21 @@ function renderSettings() {
     select.value = String(settings.advanced[select.name as keyof Settings["advanced"]]);
   }
   const domainName = ui.domain.selectedOptions[0]?.value ? ui.domain.selectedOptions[0].textContent ?? undefined : undefined;
-  ui.settingsSummary.textContent = `(${describe(settings, domainName)})`;
+  ui.settingsSummary.textContent = `(${describe(settings, domainName)}${userAdvanced ? ", set by the example" : ""})`;
 }
 
 function updateSettings(change: Partial<Settings>) {
   settings = { ...settings, ...change };
-  saveSettings(settings);
+  // Once the visitor sets an advanced limit, the advanced settings are theirs.
+  if (change.advanced) userAdvanced = null;
+  saveSettings(userAdvanced ? { ...settings, advanced: userAdvanced } : settings);
+  renderSettings();
+}
+
+function applyExampleAdvanced(advanced: Partial<Settings["advanced"]> | undefined) {
+  const own = userAdvanced ?? settings.advanced;
+  settings = { ...settings, advanced: advanced ? { ...own, ...advanced } : own };
+  userAdvanced = advanced ? own : null;
   renderSettings();
 }
 
@@ -492,11 +508,60 @@ async function checkOwnFormula() {
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
   try {
     const d = await engine.formula(column, text);
-    ui.ownResult.replaceChildren(derivedCard(d));
+    const names = state.info.columns.map((c) => c.name);
+    ui.ownResult.replaceChildren(...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
     showOwnError((e as Error).message);
   }
+}
+
+/**
+ * Says which names of a formula written by the user were fitted as
+ * constants, so that a mistyped column name (`distnce * 2`) does not pass
+ * silently for one, and names the column it most likely meant.
+ */
+function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
+  if (constants.length === 0) return [];
+  const parts = constants.map((name) => {
+    const meant = likelyColumn(name, columns);
+    return meant ? `${name} (did you mean ${meant}?)` : name;
+  });
+  const list = parts.join(", ");
+  const text =
+    constants.length === 1
+      ? `${list} is not a column of the file, so Regrex fitted it as a constant.`
+      : `${list} are not columns of the file, so Regrex fitted them as constants.`;
+  const mistyped = constants.some((name) => likelyColumn(name, columns));
+  return [el("p", { class: mistyped ? "own-note warn" : "own-note muted" }, text)];
+}
+
+/** The column a mistyped name most likely stands for, if one is close. */
+function likelyColumn(name: string, columns: string[]): string | undefined {
+  const lower = name.toLowerCase();
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const c of columns) {
+    const d = editDistance(lower, c.toLowerCase());
+    // One edit in a short name, two in a longer one.
+    if (d < bestDistance && d <= (Math.min(lower.length, c.length) <= 4 ? 1 : 2)) {
+      best = c;
+      bestDistance = d;
+    }
+  }
+  return best;
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length];
 }
 
 /** The options of a scan with the current settings. */
@@ -927,9 +992,21 @@ function wrongRows(d: Derived): number[] {
 /** Rows that break a formula followed by almost every other row, with their cells. */
 async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
   const reasons = new Map<number, Suspect["reasons"]>();
+  // The rows where the form shown of a relation holds are no mistakes, even
+  // when another form misses them by rounding (depth = 200 * z / (x + y)
+  // next to z = 0.005 * depth * (x + y), within 0.015).
+  const shownHolds = new Map<Derived, (row: number) => boolean>();
+  for (const shown of derived) {
+    const wrong = new Set(wrongRows(shown));
+    for (const e of shown.equivalent ?? []) {
+      const form = derived.find((d) => d !== shown && d.column === e.column && d.formula === e.formula);
+      if (form) shownHolds.set(form, (row) => !wrong.has(row));
+    }
+  }
   for (const d of derived.filter(fewExceptions)) {
     const details = new Map(d.exceptions.map((x) => [x.row, x]));
     for (const row of wrongRows(d)) {
+      if (shownHolds.get(d)?.(row)) continue;
       const x = details.get(row);
       const why = x
         ? x.diagnosis?.kind === "other_cell"
@@ -1573,6 +1650,7 @@ async function readFile(file: File) {
     showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
     return;
   }
+  applyExampleAdvanced(undefined);
   await openFile(file.name, await file.arrayBuffer());
 }
 
@@ -1604,8 +1682,8 @@ async function fetchExample(file: string): Promise<ArrayBuffer> {
 }
 async function openExample(ex: Example) {
   // Measured data needs a tolerance: the example sets it, visibly, in the
-  // advanced settings ("Reset to the defaults" undoes it).
-  if (ex.advanced) updateSettings({ advanced: { ...settings.advanced, ...ex.advanced } });
+  // advanced settings, for this example only.
+  applyExampleAdvanced(ex.advanced);
   try {
     const [bytes, other] = await Promise.all([fetchExample(ex.file), ex.with ? fetchExample(ex.with) : undefined]);
     await openFile(ex.file, bytes, undefined, ex.with && other ? { name: ex.with, bytes: other } : undefined);
@@ -1645,6 +1723,7 @@ document.addEventListener("paste", (e) => {
   const text = e.clipboardData?.getData("text/plain") ?? "";
   if (!text.trim()) return;
   e.preventDefault();
+  applyExampleAdvanced(undefined);
   void openFile("pasted cells", new TextEncoder().encode(text).buffer as ArrayBuffer);
 });
 ui.sheet.addEventListener("change", () => {

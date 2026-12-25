@@ -73,6 +73,7 @@ fn search_json(
     config.max_size = max_size;
     config.max_params = max_params;
     config.max_results = max_results;
+    config.local_search = true;
     if let (Some(dims), Some(t)) = (
         input_units
             .iter()

@@ -333,8 +333,136 @@ pub fn dimension_of(e: &Expr, vars: &[Dim]) -> Dimension {
     }
 }
 
+/// Dimensionless groups of a relation between columns with units
+/// (Buckingham π theorem, #69).
+///
+/// A relation among `n` inputs and a target whose units span `k`
+/// independent dimensions is a relation among `n - k` dimensionless
+/// groups of inputs and one group holding the target:
+/// `target * Π x_i^target_exponents[i] = f(π_1, …)`, where
+/// `π_j = Π x_i^groups[j][i]`. A search over the groups has fewer
+/// variables than one over the columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PiGroups {
+    /// Exponent of each input in the target's group.
+    pub target_exponents: Vec<f64>,
+    /// Exponents of each input in each group of inputs.
+    pub groups: Vec<Vec<f64>>,
+}
+
+/// The dimensionless groups of `target` and `inputs` (see [`PiGroups`]),
+/// with whole or half exponents. `None` when the target's unit can't be
+/// made from the inputs' or an exponent would be some other fraction.
+pub fn dimensionless_groups(inputs: &[Dim], target: Dim) -> Option<PiGroups> {
+    let n = inputs.len();
+    // Columns: the inputs, then the target (so that, made of the inputs,
+    // it is never a pivot). Exact fractions, as (numerator, denominator).
+    let cols = n + 1;
+    let mut m: Vec<Vec<(i64, i64)>> = (0..BASE_COUNT)
+        .map(|b| {
+            (0..cols)
+                .map(|c| {
+                    let d = if c < n { inputs[c] } else { target };
+                    (i64::from(d.0[b]), 1)
+                })
+                .collect()
+        })
+        .collect();
+    fn gcd(a: i64, b: i64) -> i64 {
+        if b == 0 {
+            a.abs()
+        } else {
+            gcd(b, a % b)
+        }
+    }
+    fn norm((p, q): (i64, i64)) -> (i64, i64) {
+        let g = gcd(p, q).max(1);
+        let (p, q) = (p / g, q / g);
+        if q < 0 {
+            (-p, -q)
+        } else {
+            (p, q)
+        }
+    }
+    let sub = |a: (i64, i64), f: (i64, i64), b: (i64, i64)| {
+        // a - f * b
+        norm((a.0 * f.1 * b.1 - f.0 * b.0 * a.1, a.1 * f.1 * b.1))
+    };
+    let div = |a: (i64, i64), b: (i64, i64)| norm((a.0 * b.1, a.1 * b.0));
+    // Reduced row echelon form.
+    let mut pivots: Vec<usize> = Vec::new();
+    let mut row = 0;
+    for c in 0..cols {
+        let Some(r) = (row..BASE_COUNT).find(|&r| m[r][c].0 != 0) else {
+            continue;
+        };
+        m.swap(row, r);
+        let p = m[row][c];
+        for x in &mut m[row] {
+            *x = div(*x, p);
+        }
+        for r in 0..BASE_COUNT {
+            if r != row && m[r][c].0 != 0 {
+                let f = m[r][c];
+                let pivot_row = m[row].clone();
+                for (x, y) in m[r].iter_mut().zip(&pivot_row) {
+                    *x = sub(*x, f, *y);
+                }
+            }
+        }
+        pivots.push(c);
+        row += 1;
+        if row == BASE_COUNT {
+            break;
+        }
+    }
+    if pivots.contains(&n) {
+        return None; // the target's unit is not made of the inputs'
+    }
+    // One vector of the null space per free column: 1 there, minus the
+    // reduced matrix on the pivots.
+    let vector = |free: usize| -> Vec<(i64, i64)> {
+        let mut v = vec![(0, 1); cols];
+        v[free] = (1, 1);
+        for (r, &p) in pivots.iter().enumerate() {
+            v[p] = norm((-m[r][free].0, m[r][free].1));
+        }
+        v
+    };
+    let halves = |v: &[(i64, i64)]| v.iter().all(|&(_, q)| q == 1 || q == 2);
+    let target_vector = vector(n);
+    if !halves(&target_vector) {
+        return None;
+    }
+    let to_f64 = |v: &[(i64, i64)]| v[..n].iter().map(|&(p, q)| p as f64 / q as f64).collect();
+    let mut groups = Vec::new();
+    for free in (0..n).filter(|c| !pivots.contains(c)) {
+        let v = vector(free);
+        // Any power of a group is a group: whole exponents.
+        let lcm = v.iter().fold(1, |l, &(_, q)| l / gcd(l, q) * q);
+        let whole: Vec<(i64, i64)> = v.iter().map(|&(p, q)| (p * (lcm / q), 1)).collect();
+        groups.push(to_f64(&whole));
+    }
+    Some(PiGroups {
+        target_exponents: to_f64(&target_vector),
+        groups,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dimensionless_groups_of_a_pendulum() {
+        // L [m], g [m/s^2], theta, m [kg] -> T [s]: T * sqrt(g / L) and theta.
+        let (metre, kg, second) = (Dim::base(0), Dim::base(1), Dim::base(2));
+        let inputs = [metre, metre / second.powi(2), Dim::NONE, kg];
+        let groups = dimensionless_groups(&inputs, second).unwrap();
+        assert_eq!(groups.target_exponents, vec![-0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(groups.groups, vec![vec![0.0, 0.0, 1.0, 0.0]]);
+        // A target in kelvin can't be made of these.
+        assert!(dimensionless_groups(&inputs, Dim::base(4)).is_none());
+    }
+
     use super::*;
 
     fn dim(text: &str) -> Dim {

@@ -480,6 +480,7 @@ pub(crate) fn fit_column(
         config.target_dim = Some(unit.dim);
     }
     config.relative = regrex_core::spans_orders_of_magnitude(&y);
+    config.local_search = true;
     config.stop = stop.clone();
     let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
     if stop.is_stopped() && !allow_partial {
