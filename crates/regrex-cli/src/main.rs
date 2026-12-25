@@ -457,12 +457,41 @@ pub(crate) fn fit_column(
     check_fit_options(max_size, results)?;
     let table = &loaded.table;
     let t = column_index(table, target)?;
+    if table.is_category(t) {
+        // Its numbers are codes for labels: a formula for them means nothing.
+        let labels = table
+            .labels
+            .get(t)
+            .and_then(Option::as_ref)
+            .map_or(0, Vec::len);
+        let labels = if labels > 0 {
+            format!("{labels} labels")
+        } else {
+            "labels".to_string()
+        };
+        return Err(format!(
+            "{} is text read as {labels} (a category), so no formula computes it; `regrex describe` (MCP describe_table) lists the rules on other columns that set categories, such as `who = child when age < 16`",
+            table.names[t]
+        ));
+    }
+    // Categories are never inputs either: their codes are arbitrary.
     let mut input_cols: Vec<usize> = if inputs.is_empty() {
-        (0..table.columns.len()).filter(|&c| c != t).collect()
+        (0..table.columns.len())
+            .filter(|&c| c != t && !table.is_category(c))
+            .collect()
     } else {
         inputs
             .iter()
-            .map(|n| column_index(table, n))
+            .map(|n| {
+                let c = column_index(table, n)?;
+                if table.is_category(c) {
+                    return Err(format!(
+                        "{} is text read as labels (a category), so it cannot be an input of a formula",
+                        table.names[c]
+                    ));
+                }
+                Ok(c)
+            })
             .collect::<Result<_, _>>()?
     };
     if input_cols.contains(&t) {
