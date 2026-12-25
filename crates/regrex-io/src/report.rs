@@ -754,7 +754,7 @@ pub struct EquivalentJson {
 /// The formulas of `derived` to list, each with the other forms of its
 /// relation (see [`regrex_core::same_relations`]), by index in `derived`.
 pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<EquivalentJson>)> {
-    let same = regrex_core::same_relations(table, derived, &ScanConfig::default());
+    let same = regrex_core::same_relations(table, derived);
     (0..derived.len())
         .filter(|&i| same[i].is_none())
         .map(|i| {

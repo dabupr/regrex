@@ -3274,6 +3274,45 @@ mod tests {
     }
 
     #[test]
+    fn a_few_classes_binned_from_a_measurement_are_no_near_miss() {
+        // Like cylinders against displacement: 4, 6 or 8, mostly 4, set by
+        // bins of a measurement with overlaps. A wiggly function can land
+        // near the classes on most rows; that is a binning, not a lead (#196).
+        let n = 300;
+        let x: Vec<f64> = (0..n)
+            .map(|i| 70.0 + ((i * 37) % 101) as f64 * 3.8 + ((i * 13) % 7) as f64)
+            .collect();
+        let y: Vec<f64> = (0..n)
+            .map(|i| {
+                let jitter = ((i * 29) % 17) as f64 * 6.0;
+                match x[i] + jitter {
+                    v if v < 250.0 => 4.0,
+                    v if v < 360.0 => 6.0,
+                    _ => 8.0,
+                }
+            })
+            .collect();
+        let other: Vec<f64> = (0..n).map(|i| ((i * 53) % 89) as f64).collect();
+        let table = Table {
+            names: ["displacement", "weight", "cylinders"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            columns: vec![x, other, y],
+            decimals: vec![Some(0), Some(0), Some(0)],
+            ..Table::default()
+        };
+        let e = explain_column_detailed(&table, 2, &ScanConfig::default(), &[], &|_| {});
+        assert!(e.found.is_none());
+        let shown: Vec<&str> = e
+            .near_misses
+            .iter()
+            .map(|m| m.formula_text.as_str())
+            .collect();
+        assert!(shown.is_empty(), "{shown:?}");
+    }
+
+    #[test]
     fn searches_the_rows_that_differ_from_the_usual_value() {
         // Zero on 7 rows in 10 (a cant on straight track), 3 * a + 1 on the
         // others, with nothing in the table to tell them apart.
