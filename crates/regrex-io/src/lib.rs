@@ -315,7 +315,24 @@ fn cell_text(c: &Data) -> String {
         Data::Float(f) => f.to_string(),
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+        Data::DateTime(d) if d.is_datetime() => excel_date_text(d),
         other => other.to_string(),
+    }
+}
+
+/// An Excel date as the text a CSV file would have, so that it is read as a
+/// date (or a time of day) and not as the serial number Excel stores, such as
+/// 45292 for 2024-01-01.
+fn excel_date_text(d: &calamine::ExcelDateTime) -> String {
+    let (year, month, day, hour, minute, second, _) = d.to_ymd_hms_milli();
+    let time = format!("{hour:02}:{minute:02}:{second:02}");
+    if d.as_f64() < 1.0 {
+        // A time with no date, such as a departure at 08:15.
+        time
+    } else if (hour, minute, second) == (0, 0, 0) {
+        format!("{year:04}-{month:02}-{day:02}")
+    } else {
+        format!("{year:04}-{month:02}-{day:02} {time}")
     }
 }
 
@@ -557,6 +574,27 @@ mod tests {
         // UTF-8 is read as it is.
         let loaded = load_bytes("a.csv", "descripció,preu\ncafè,1\n".as_bytes(), None).unwrap();
         assert_eq!(loaded.header, ["descripció", "preu"]);
+    }
+
+    #[test]
+    fn excel_dates_and_times_are_read_as_dates_and_times() {
+        // Written by Excel as serial numbers: 45292 for 2024-01-01, 0.3333
+        // for 08:00.
+        let loaded = load_bytes(
+            "trips.xlsx",
+            include_bytes!("../tests/data/dates.xlsx"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(loaded.header, ["day", "departure", "arrival", "minutes"]);
+        assert_eq!(
+            loaded.rows.row(0).to_vec(),
+            ["2024-01-01", "08:00:00", "08:20:00", "20"]
+        );
+        assert!(loaded.table.is_timestamp(0));
+        // Times of day in minutes, so arrival - departure is the minutes.
+        let (dep, arr) = (&loaded.table.columns[1], &loaded.table.columns[2]);
+        assert_eq!(arr[3] - dep[3], 23.0);
     }
 
     #[test]
