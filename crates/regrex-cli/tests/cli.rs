@@ -903,3 +903,43 @@ fn fill_uses_a_saved_report_and_refuses_two_files() {
     assert!(!ok);
     assert!(stderr.contains("--with"), "{stderr}");
 }
+
+#[test]
+fn fit_refuses_a_category_and_leaves_categories_out_of_the_inputs() {
+    let (ok, _, stderr) = regrex(&["fit", "tests/invoices.csv", "-t", "product"]);
+    assert!(!ok);
+    assert!(stderr.contains("product is text read as"), "{stderr}");
+    assert!(stderr.contains("regrex describe"), "{stderr}");
+
+    let (ok, stdout, stderr) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "-t",
+        "vat",
+        "--ignore",
+        "invoice",
+        "--json",
+        "--results",
+        "1",
+    ]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let inputs: Vec<&str> = r["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!inputs.contains(&"product"), "{inputs:?}");
+
+    let (ok, _, stderr) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "-t",
+        "vat",
+        "--inputs",
+        "product,net",
+    ]);
+    assert!(!ok);
+    assert!(stderr.contains("cannot be an input"), "{stderr}");
+}
