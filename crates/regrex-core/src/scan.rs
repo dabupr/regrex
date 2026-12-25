@@ -1705,7 +1705,10 @@ fn best_formula(
         }
     };
 
-    for subset in subsets(&rows, config.subset_rows, 3) {
+    // Subsets that share most of their rows (a table not much larger than
+    // one subset) give the same search again: one per `subset_rows` rows.
+    let rounds = (rows.len() / config.subset_rows.max(1)).clamp(1, 3);
+    for subset in subsets(&rows, config.subset_rows, rounds) {
         for formula in search_rows(table, candidates_cols, target, &subset, config) {
             consider(formula, &mut best);
         }
