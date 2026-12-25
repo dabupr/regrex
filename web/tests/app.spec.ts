@@ -627,3 +627,19 @@ test("shows the trends of a table with no formula", async ({ page }) => {
   await expect(trends).toContainText("total_bill");
   await expect(trends).toContainText(/explains \d+% of it/);
 });
+
+test("rows where the formula has no value are not suspicious", async ({ page }) => {
+  await page.goto("./");
+  // Two places with no cases have a rate of 0, where deaths / cases is 0 / 0.
+  const lines = ["place,cases,deaths,rate"];
+  for (let i = 1; i <= 60; i++) {
+    const cases = i === 20 || i === 40 ? 0 : 100 * [1, 2, 4, 5, 8, 10, 16, 20, 25][i % 9];
+    const deaths = cases === 0 ? 0 : 1 + ((i * 13) % 50);
+    lines.push(`p${i},${cases},${deaths},${cases === 0 ? 0 : deaths / cases}`);
+  }
+  await page.locator("#file").setInputFiles({ name: "rates.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n")) });
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const rate = page.locator('#cards article[data-column="rate"]');
+  await expect(rate).toContainText("rate = deaths / cases", { timeout: 45_000 });
+  await expect(page.locator("#summary")).toContainText("No suspicious rows");
+});
