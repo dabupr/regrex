@@ -39,6 +39,9 @@ print(report["joined"]["keys"], report["quick"]["sample_rows"])
 # For an AI agent: one column, at most 30 seconds, the compact agent report.
 report = regrex.scan_file("big.parquet", columns=["total"], time_limit=30, format="agent")
 print(report["found"], report.get("partial"))
+# Candidate formulas for one column of a file, simplest first.
+for c in regrex.fit_file("invoices.csv", "vat", results=3)["candidates"]:
+    print(c["formula"], c["r2"])
 
 # Check a formula you suspect; names that are not columns are fitted.
 result = regrex.check(df, "vat", "rate * net")

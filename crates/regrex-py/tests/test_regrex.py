@@ -272,6 +272,17 @@ def _invoices():
     return {k: [float(r[k]) for r in rows] for k in ("price", "quantity", "net", "vat", "total")}
 
 
+def test_fit_file_finds_the_vat_rate():
+    path = str(DATA / "invoices.csv")
+    result = regrex.fit_file(path, "VAT", inputs=["net", "price"], results=3)
+    assert result["target"] == "vat"
+    assert any(c["formula"] == "0.21 * net" for c in result["candidates"])
+    with pytest.raises(ValueError, match="text read as"):
+        regrex.fit_file(path, "product")
+    with pytest.raises(ValueError, match="results must be"):
+        regrex.fit_file(path, "vat", results=0)
+
+
 def test_check_finds_the_broken_row():
     result = regrex.check(_invoices(), "vat", "0.21 * net")
     assert result["formula"] == "0.21 * net"

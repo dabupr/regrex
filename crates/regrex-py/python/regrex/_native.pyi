@@ -32,6 +32,17 @@ def scan_file_json(
     sample: Optional[int] = None,
     options: Optional[Dict[str, Any]] = None,
 ) -> str: ...
+def fit_file_json(
+    path: str,
+    target: str,
+    inputs: Sequence[str] = ...,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = ...,
+    with_path: Optional[str] = None,
+    max_size: int = 7,
+    results: int = 10,
+    time_limit: Optional[float] = None,
+) -> str: ...
 def check_report_json(
     path: str,
     report: str,
