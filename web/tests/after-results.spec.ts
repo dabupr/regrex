@@ -20,3 +20,15 @@ test("keyboard focus follows the file that opens and the results that come", asy
   await page.keyboard.press("Enter");
   await expect(page.locator("#results-title")).toBeFocused({ timeout: 45_000 });
 });
+
+test("on a phone the reason of a suspicious row is in view", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const why = page.locator('#suspicious-table tr[data-row="42"] td.why');
+  await expect(why).toContainText("used 0.1 instead of 0.21", { timeout: 45_000 });
+  await why.scrollIntoViewIfNeeded();
+  await expect(why).toBeInViewport({ ratio: 0.9 });
+  await expect(page.locator("#suspicious-table thead th").nth(1)).toHaveText("Why");
+});

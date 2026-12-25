@@ -1125,7 +1125,9 @@ function renderSuspects() {
   ui.suspicious.hidden = n === 0;
   if (n === 0) return;
   const columnIndex = new Map(info.header.map((h, i) => [headerName(h), i]));
-  const head = el("tr", {}, el("th", { class: "text" }, "Row"), ...info.header.map((h) => el("th", {}, h)), el("th", { class: "text" }, "Why"));
+  // "Why" comes right after the row number: on a phone or a wide file the
+  // last column is off screen, and it is what the row is listed for.
+  const head = el("tr", {}, el("th", { class: "text" }, "Row"), el("th", { class: "text" }, "Why"), ...info.header.map((h) => el("th", {}, h)));
   // A long list is shown a page at a time; the CSV export has every row.
   const shown = suspects.slice(0, suspectsShown);
   const body = shown.map((s) => {
@@ -1134,8 +1136,8 @@ function renderSuspects() {
       "tr",
       { "data-row": String(s.row) },
       el("td", { class: "rownum" }, String(s.row)),
-      ...info.header.map((_, c) => el("td", { class: bad.has(c) ? "bad-cell" : "" }, s.cells[c] ?? "")),
       el("td", { class: "text why" }, ...s.reasons.flatMap((r, i) => (i ? [el("br"), r.text] : [r.text]))),
+      ...info.header.map((_, c) => el("td", { class: bad.has(c) ? "bad-cell" : "" }, s.cells[c] ?? "")),
     );
   });
   ui.suspiciousTable.replaceChildren(el("thead", {}, head), el("tbody", {}, ...body));

@@ -178,6 +178,7 @@ td.rownum { color: var(--muted); text-align: right; }
 .note { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
 td.bad-cell { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
 td.why { white-space: normal; min-width: 260px; color: var(--text); }
+@media (max-width: 600px) { td.why { min-width: 200px; } }
 
 .panel {
   margin-top: 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px;
