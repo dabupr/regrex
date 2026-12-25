@@ -133,32 +133,6 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
 
-    #[test]
-    fn fill_table_fills_gaps_without_writing() {
-        let dir = std::env::temp_dir().join(format!("regrex-mcp-fill-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("invoices.csv");
-        let mut csv = String::from("net,vat\n");
-        for i in 1..=30 {
-            let net = f64::from(i) * 10.0;
-            if i == 7 {
-                csv.push_str(&format!("{net},\n"));
-            } else {
-                csv.push_str(&format!("{net},{:.2}\n", 0.21 * net));
-            }
-        }
-        std::fs::write(&path, &csv).unwrap();
-        let r = call("fill_table", json!({ "path": path.to_str().unwrap() }));
-        let out = &r["structuredContent"];
-        assert_eq!(out["changes_total"], 1, "{r}");
-        assert_eq!(
-            out["changes"][0],
-            json!({ "row": 7, "column": "vat", "status": "filled", "after": "14.70" })
-        );
-        // The file is left as it was.
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
     out
 }
 
@@ -865,7 +839,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                     regrex_io::recheck::saved_derived(loaded, &value)?
                 }
                 (None, None) => {
-                    let mut config = ScanConfig::default();
+                    let mut config = regrex_core::ScanConfig::default();
                     config.search.stop = call.stop.clone();
                     let found = scan_columns(loaded, &[], &config, &|_| {})?;
                     if call.stop.is_stopped() {
@@ -1457,6 +1431,33 @@ mod tests {
         assert_eq!(out["column"], "tip", "{r}");
         assert_eq!(out["matched_rows"], 20, "{r}");
         assert_eq!(out["constants"]["rate"], 0.15, "{r}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fill_table_fills_gaps_without_writing() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-fill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invoices.csv");
+        let mut csv = String::from("net,vat\n");
+        for i in 1..=30 {
+            let net = f64::from(i) * 10.0;
+            if i == 7 {
+                csv.push_str(&format!("{net},\n"));
+            } else {
+                csv.push_str(&format!("{net},{:.2}\n", 0.21 * net));
+            }
+        }
+        std::fs::write(&path, &csv).unwrap();
+        let r = call("fill_table", json!({ "path": path.to_str().unwrap() }));
+        let out = &r["structuredContent"];
+        assert_eq!(out["changes_total"], 1, "{r}");
+        assert_eq!(
+            out["changes"][0],
+            json!({ "row": 7, "column": "vat", "status": "filled", "after": "14.70" })
+        );
+        // The file is left as it was.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
