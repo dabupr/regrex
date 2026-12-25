@@ -180,7 +180,9 @@ pub fn search(
 
     // A product of powers (`n * T / V`, `q / r^2`) is found directly by a
     // linear fit in log space, however many inputs it uses.
-    if let Some(g) = power_law(&ctx.fit_inputs, &ctx.fit_target).map(|g| canonicalize(&g)) {
+    if let Some(g) =
+        power_law(&ctx.fit_inputs, &ctx.fit_target, config.local_search).map(|g| canonicalize(&g))
+    {
         if config.input_dims.is_none()
             || crate::units::dimension_of(&g, config.input_dims.as_deref().unwrap_or(&[]))
                 != crate::units::Dimension::Invalid
@@ -585,14 +587,44 @@ fn product_of_powers(exponents: &[f64]) -> Option<Expr> {
 /// numbers up to ±5), by least squares on `ln |y| = ln c + Σ a_i ln x_i`. Returns the
 /// product without the constant, for the affine fit to scale; `None` if the
 /// data has zeros or mixed signs, or does not follow a power law closely.
-fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
-    let n = target.len();
+/// The rows of `target` with the sign of most of them, when the others are
+/// few (at most 10 %) and small (at most 5 % of the largest value): noise
+/// around zero, not a column that changes sign.
+fn rows_of_one_sign(target: &[f64]) -> Option<Vec<usize>> {
+    let positive = target.iter().filter(|&&y| y > 0.0).count();
+    let sign = if 2 * positive >= target.len() {
+        1.0
+    } else {
+        -1.0
+    };
+    let largest = target.iter().fold(0.0f64, |m, y| m.max(y.abs()));
+    let (kept, dropped): (Vec<usize>, Vec<usize>) =
+        (0..target.len()).partition(|&r| target[r] * sign > 0.0);
+    let few = dropped.len() * 10 <= target.len();
+    let small = dropped.iter().all(|&r| target[r].abs() <= 0.05 * largest);
+    (few && small && !dropped.is_empty()).then_some(kept)
+}
+
+fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<Expr> {
     let k = inputs.len();
-    if k < 2 || n < 2 * (k + 1) {
+    let same_sign = |v: &[f64]| v.iter().all(|&x| x > 0.0) || v.iter().all(|&x| x < 0.0);
+    if !inputs.iter().all(|c| same_sign(c)) {
         return None;
     }
-    let same_sign = |v: &[f64]| v.iter().all(|&x| x > 0.0) || v.iter().all(|&x| x < 0.0);
-    if !same_sign(target) || !inputs.iter().all(|c| same_sign(c)) {
+    if !same_sign(target) {
+        // Noise added to a product of powers can push its smallest values
+        // across zero. Those rows weigh almost nothing in the fit below:
+        // leave them out.
+        let rows = noisy_zeros.then(|| rows_of_one_sign(target)).flatten()?;
+        let inputs: Vec<Vec<f64>> = inputs
+            .iter()
+            .map(|c| rows.iter().map(|&r| c[r]).collect())
+            .collect();
+        let target: Vec<f64> = rows.iter().map(|&r| target[r]).collect();
+        return power_law(&inputs, &target, false);
+    }
+    let n = target.len();
+    if k < 2 || n < 2 * (k + 1) {
         return None;
     }
     // Design matrix: [1, ln|x_1|, …, ln|x_k|].
@@ -2010,6 +2042,33 @@ mod tests {
         let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
         assert!(found[0].r2 > 0.999, "{shown:?}");
         assert_eq!(found[0].expr.vars(), vec![0, 1, 2], "{shown:?}");
+    }
+
+    #[test]
+    fn a_product_of_powers_with_noise_across_zero() {
+        // y = q^2 * a^2 / c^3 / 20 plus noise of 1 % of its RMS: the
+        // smallest values turn negative, which a fit in log space can't
+        // take.
+        let n = 400usize;
+        let at = |i: usize, k: usize| 1.0 + 4.0 * (((i * k) % 997) as f64 / 997.0);
+        let q: Vec<f64> = (0..n).map(|i| at(i, 37)).collect();
+        let a: Vec<f64> = (0..n).map(|i| at(i, 53)).collect();
+        let c: Vec<f64> = (0..n).map(|i| at(i, 29)).collect();
+        let clean: Vec<f64> = (0..n)
+            .map(|i| q[i].powi(2) * a[i].powi(2) / c[i].powi(3) / 20.0)
+            .collect();
+        let rms = (clean.iter().map(|y| y * y).sum::<f64>() / n as f64).sqrt();
+        let y: Vec<f64> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.01 * rms * (((i * 7919) % 1000) as f64 / 500.0 - 1.0))
+            .collect();
+        assert!(y.iter().any(|&v| v < 0.0));
+        let inputs = vec![q, a, c];
+        assert!(power_law(&inputs, &y, false).is_none());
+        let found = power_law(&inputs, &y, true).expect("a product of powers");
+        assert_eq!(found.vars(), vec![0, 1, 2], "{found}");
+        assert_eq!(found.to_string(), "x0^2 * x1^2 / x2^3", "{found}");
     }
 
     #[test]
