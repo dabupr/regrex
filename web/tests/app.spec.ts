@@ -89,6 +89,15 @@ test("searches the formula library", async ({ page }) => {
   await expect(page.locator("#count")).toContainText(/of \d+ formulas/);
   await page.getByLabel("Search").fill("kinetic");
   await expect(page.locator("article:not([hidden]) h2").first()).toContainText(/kinetic/i);
+  // Words match from their start ("vat" is not in "activation"), initials
+  // find a name, and formulas named after the search come first.
+  await page.getByLabel("Search").fill("vat");
+  await expect(page.locator("#arrhenius")).toBeHidden();
+  await expect(page.locator("article:not([hidden]) h2").first()).toContainText("VAT");
+  await page.getByLabel("Search").fill("bmi");
+  await expect(page.locator("article:not([hidden]) h2").first()).toHaveText("Body mass index");
+  await page.getByLabel("Search").fill("speed");
+  await expect(page.locator("article:not([hidden]) h2").first()).toContainText(/speed/i);
   await page.getByLabel("Search").fill("");
   await page.getByLabel("Domain").selectOption("finance");
   await expect(page.locator("#line_total")).toBeVisible();
