@@ -720,7 +720,8 @@ impl Dataset {
     /// Checks a formula written by the user, such as `0.21 * net`, against
     /// `column`. Names that are not columns are constants to fit, so
     /// `rate * net` finds the rate. Returns the derived-column JSON even
-    /// when few rows match, so the page can show where the formula fails.
+    /// when few rows match, so the page can show where the formula fails,
+    /// with the names fitted as constants in `constants`.
     pub fn formula(&self, column: &str, text: &str) -> Result<String, JsError> {
         let table = &self.loaded.table;
         let target = index_of(table, column)?;
@@ -738,7 +739,11 @@ impl Dataset {
         }
         let found = fit_shape(table, target, &shape, &ScanConfig::default())
             .ok_or_else(|| js_error("could not fit the constants of this formula"))?;
-        serde_json::to_string(&DerivedJson::new(table, &found)).map_err(js_error)
+        // The names fitted as constants, so the page can say that a
+        // mistyped column name became one.
+        let mut json = serde_json::to_value(DerivedJson::new(table, &found)).map_err(js_error)?;
+        json["constants"] = serde_json::json!(params);
+        serde_json::to_string(&json).map_err(js_error)
     }
 
     /// Every formula found so far with the same `ignore` option, as a JSON
