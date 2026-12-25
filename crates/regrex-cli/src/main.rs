@@ -116,15 +116,33 @@ enum Command {
         #[arg(long, value_name = "SECONDS", value_parser = parse_time_limit)]
         time_limit: Option<f64>,
     },
-    /// Check the formulas of a saved report (`regrex scan --json` or
-    /// `--agent`) on a file, such as next month's export, without searching:
-    /// whether each still holds, and the rows that break it.
+    /// Check a formula you suspect (`--formula "vat = rate * net"`), or the
+    /// formulas of a saved report (`--report`, from `regrex scan --json` or
+    /// `--agent`) on a file such as next month's export, without searching:
+    /// how many rows follow each one, and the rows that break it.
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["report", "formula"])))]
     Check {
         #[command(flatten)]
         file: FileArgs,
         /// The saved report whose formulas are checked.
-        #[arg(long, value_name = "REPORT")]
-        report: PathBuf,
+        #[arg(long, value_name = "REPORT", conflicts_with_all = ["formula", "target", "tolerance"])]
+        report: Option<PathBuf>,
+        /// A formula over the file's columns, such as `vat = 0.21 * net`.
+        /// Names that are not columns are constants to fit: `vat = rate *
+        /// net` finds the rate. Names in another case are read as the
+        /// column, and constants that look like a misspelled column are
+        /// warned about.
+        #[arg(long)]
+        formula: Option<String>,
+        /// The column the formula computes, when the formula does not start
+        /// with `column =`.
+        #[arg(long, short)]
+        target: Option<String>,
+        /// For measured data: a row matches when the formula is within this
+        /// share of its value (0.01 = 1%), not only within the column's
+        /// rounding. Up to 0.5.
+        #[arg(long)]
+        tolerance: Option<f64>,
     },
     /// Fill the empty cells of the columns computed from others with their
     /// formula, rounded the way the column is written, and find the cells
@@ -837,7 +855,54 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
-        Command::Check { file, report } => {
+        Command::Check {
+            file,
+            report: None,
+            formula: Some(formula),
+            target,
+            tolerance,
+        } => {
+            let opened = load(&file)?;
+            let loaded = &opened.loaded;
+            let own = regrex_io::own_formula::parse_own_formula(
+                &loaded.table.names,
+                target.as_deref(),
+                &formula,
+            )?;
+            let config = scan_config(Depth::Normal, 0.9, None, tolerance, None)?;
+            let (found, value) =
+                regrex_io::own_formula::check_own_formula(&loaded.table, &own, &config)?;
+            if file.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            for w in &own.warnings {
+                println!("Warning: {w}");
+            }
+            let name = file.file.display().to_string();
+            let mut report = output::ScanReport::new(&name, loaded, std::slice::from_ref(&found))
+                .with_tolerance(tolerance);
+            // Only the formula asked about.
+            report.trends.clear();
+            report.not_found.clear();
+            print!("{}", report.to_text());
+            if let Some(constants) = value["constants"].as_object() {
+                let list: Vec<String> = constants
+                    .iter()
+                    .map(|(k, v)| match v.as_f64() {
+                        Some(x) => format!("{k} = {}", regrex_core::expr::format_number(x)),
+                        None => format!("{k} (fitted, not shown)"),
+                    })
+                    .collect();
+                println!("\nFitted constants: {}", list.join(", "));
+            }
+            Ok(())
+        }
+        Command::Check { file, report, .. } => {
+            let report = report.ok_or("give --formula or --report")?;
             let opened = load(&file)?;
             let r = check_report(&file.file.display().to_string(), &opened.loaded, &report)?;
             if file.json {
