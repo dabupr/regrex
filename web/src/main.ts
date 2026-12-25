@@ -798,6 +798,7 @@ async function scanAll() {
       state.derived = state.derived.map((d, i) =>
         reviewed[i] ? { ...d, exceptions: reviewed[i].exceptions, equivalent: reviewed[i].equivalent } : d,
       );
+      state.derived = foldRegimeForms(state.derived);
       // One card per relation: `m = target / (g * z)` goes with `target = m * g * z`.
       // Every form still tells which cell of a row is wrong.
       state.allForms = state.derived;
@@ -836,6 +837,28 @@ async function scanAll() {
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
   }
+}
+
+/**
+ * A formula per category that restates a column with two formulas told
+ * apart by that category: `net` per year (4.761 * vat, …, 10 * vat) next to
+ * `vat = 0.21 * net`, and `0.1 * net` where year >= 2023. It becomes another
+ * form of the relation instead of a card of its own.
+ */
+function foldRegimeForms(derived: Derived[]): Derived[] {
+  const columns = (d: Derived, extra: string) => [...new Set([d.column, ...d.inputs, extra])].sort().join("\u0000");
+  const extra = new Map<Derived, { column: string; formula: string }[]>();
+  for (const b of derived) {
+    if (!b.regime) continue;
+    const by = b.regime.column;
+    const a = derived.find(
+      (a) => a !== b && !a.regime && a.other?.split?.column === by && columns(a, by) === columns(b, by),
+    );
+    if (!a) continue;
+    const pieces = b.regime.pieces.map((p) => `${p.formula} for ${by} = ${p.value}`).join("; ");
+    extra.set(a, [...(extra.get(a) ?? []), { column: b.column, formula: pieces }]);
+  }
+  return derived.map((d) => (extra.has(d) ? { ...d, equivalent: [...(d.equivalent ?? []), ...extra.get(d)!] } : d));
 }
 
 /** The approximate trends of the columns with no formula. */
