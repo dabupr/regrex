@@ -903,3 +903,13 @@ fn fill_uses_a_saved_report_and_refuses_two_files() {
     assert!(!ok);
     assert!(stderr.contains("--with"), "{stderr}");
 }
+
+#[test]
+fn a_sheet_for_a_file_without_sheets_fails() {
+    let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--sheet", "Sheet1"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("is a CSV file, which has no sheets"),
+        "{stderr}"
+    );
+}

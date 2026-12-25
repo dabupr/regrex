@@ -94,9 +94,20 @@ impl Access {
         {
             return Err(outside());
         }
-        let resolved = path
-            .canonicalize()
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let resolved = path.canonicalize().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                let base = std::env::current_dir()
+                    .map(|d| format!("relative paths are read from {}; ", d.display()))
+                    .unwrap_or_default();
+                format!(
+                    "no such file: {} ({base}folders this server may read: {})",
+                    path.display(),
+                    self.folders()
+                )
+            } else {
+                format!("cannot open {}: {e}", path.display())
+            }
+        })?;
         if !self
             .allowed
             .iter()
@@ -104,6 +115,9 @@ impl Access {
         {
             // A symbolic link that leads out of the allowed folders.
             return Err(outside());
+        }
+        if resolved.is_dir() {
+            return Err(folder_listing(path, &resolved));
         }
         let size = std::fs::metadata(&resolved)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?
@@ -118,6 +132,56 @@ impl Access {
         }
         Ok(resolved)
     }
+}
+
+impl Access {
+    /// The allowed folders, as given.
+    fn folders(&self) -> String {
+        self.allowed
+            .iter()
+            .map(|(given, _)| given.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The error for a folder given as a file: the files in it that Regrex can
+/// read, so the caller can pick one.
+fn folder_listing(path: &Path, dir: &Path) -> String {
+    const READABLE: [&str; 17] = [
+        "csv", "tsv", "txt", "xlsx", "xlsm", "xls", "xlsb", "ods", "json", "ndjson", "jsonl",
+        "parquet", "arrow", "feather", "sqlite", "sqlite3", "db",
+    ];
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, ext)| READABLE.contains(&ext.to_ascii_lowercase().as_str()))
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return format!(
+            "{} is a folder, with no file Regrex can read in it",
+            path.display()
+        );
+    }
+    let more = files.len().saturating_sub(30);
+    files.truncate(30);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} is a folder; files Regrex can read in it: {}{more}",
+        path.display(),
+        files.join(", ")
+    )
 }
 
 /// Removes `.` and `..` from an absolute path without touching the disk.
@@ -883,6 +947,7 @@ fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), To
         Some(other) => Some(access.check(&PathBuf::from(other))?),
         None => None,
     };
+    regrex_io::open::check_sheet(&path, sheet.as_deref())?;
     let opened = regrex_io::open(
         &resolved,
         sheet.as_deref(),
@@ -1331,6 +1396,40 @@ mod tests {
             let text = r["content"][0]["text"].as_str().unwrap();
             assert!(text.contains(expected), "{name}: {text}");
         }
+    }
+
+    #[test]
+    fn path_errors_say_what_to_do() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.csv"), "x,y\n1,2\n2,4\n").unwrap();
+        std::fs::write(dir.join("notes.md"), "not data").unwrap();
+        let text = |r: Value| r["content"][0]["text"].as_str().unwrap().to_string();
+
+        let r = call("describe_table", json!({ "path": dir.to_str().unwrap() }));
+        assert_eq!(r["isError"], true);
+        let t = text(r);
+        assert!(
+            t.contains("is a folder; files Regrex can read in it: a.csv"),
+            "{t}"
+        );
+        assert!(!t.contains("notes.md"), "{t}");
+
+        let missing = dir.join("nope.csv");
+        let t = text(call(
+            "describe_table",
+            json!({ "path": missing.to_str().unwrap() }),
+        ));
+        assert!(t.starts_with("no such file:"), "{t}");
+        assert!(t.contains("relative paths are read from"), "{t}");
+
+        let a = dir.join("a.csv");
+        let t = text(call(
+            "describe_table",
+            json!({ "path": a.to_str().unwrap(), "sheet": "Sheet1" }),
+        ));
+        assert!(t.contains("is a CSV file, which has no sheets"), "{t}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
