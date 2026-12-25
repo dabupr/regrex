@@ -622,6 +622,9 @@ async function scanAll() {
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
+  // The button is at the top and the progress under the table: bring the
+  // progress, and the results that follow it, into view.
+  ui.progress.scrollIntoView({ behavior: "smooth", block: "start" });
   state.derived = [];
   state.allForms = undefined;
   state.suspects = [];

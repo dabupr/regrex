@@ -52,3 +52,10 @@ test("an example opened from low on the start page shows the file from the top",
   await page.getByRole("button", { name: /Try an example/ }).click();
   await expect(page.locator("#file-name")).toBeInViewport();
 });
+
+test("pressing Find derived columns brings the progress and the results into view", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#results")).toBeInViewport({ timeout: 45_000 });
+});
