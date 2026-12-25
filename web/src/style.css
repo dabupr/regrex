@@ -361,16 +361,16 @@ th.colhead label, th.colhead { color: var(--text); }
 .summary.has-warn { border-left: 3px solid var(--warn); }
 
 /* How to read the results. */
-.legend dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 0; }
-.legend dl > div { border-left: 3px solid var(--border); padding: 4px 10px; }
-.legend dl > .exact { border-left-color: var(--good); }
-.legend dl > .partial { border-left-color: var(--warn); }
-.legend dl > .approx { border-left-color: var(--accent-2); }
-.legend dt { font-weight: 700; font-size: 14px; }
-.legend .exact dt { color: var(--good); }
-.legend .partial dt { color: var(--warn); }
-.legend .approx dt { color: var(--accent-2); }
-.legend dd { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
+.reading-guide dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 0; }
+.reading-guide dl > div { border-left: 3px solid var(--border); padding: 4px 10px; }
+.reading-guide dl > .exact { border-left-color: var(--good); }
+.reading-guide dl > .partial { border-left-color: var(--warn); }
+.reading-guide dl > .approx { border-left-color: var(--accent-2); }
+.reading-guide dt { font-weight: 700; font-size: 14px; }
+.reading-guide .exact dt { color: var(--good); }
+.reading-guide .partial dt { color: var(--warn); }
+.reading-guide .approx dt { color: var(--accent-2); }
+.reading-guide dd { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
 
 /* A first look on a sample, still being checked. */
 .card.provisional { border-style: dashed; border-left-style: solid; border-left-color: var(--accent-2); opacity: .92; }
