@@ -105,6 +105,8 @@ const ui = {
   structure: $("structure"),
   otherFile: $<HTMLInputElement>("other-file"),
   addOther: $<HTMLButtonElement>("add-other"),
+  moreTools: $<HTMLDetailsElement>("more-tools"),
+  another: $<HTMLButtonElement>("another"),
   savedReport: $<HTMLInputElement>("saved-report"),
   checkSaved: $<HTMLButtonElement>("check-saved"),
   rechecked: $("rechecked"),
@@ -238,6 +240,12 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
 function renderData() {
   if (!state) return;
   const { info, name } = state;
+  // Leaving the start page: Back in the browser comes back to it.
+  // It also starts at the top: the example clicked may sit low on the start page.
+  if (!ui.start.hidden) {
+    history.pushState({ view: "data" }, "");
+    window.scrollTo(0, 0);
+  }
   ui.start.hidden = true;
   ui.how.hidden = true;
   ui.results.hidden = true;
@@ -292,11 +300,12 @@ function renderStructure() {
   if (structure.order)
     items.push(chip("In order of", structure.order, "Formulas between consecutive rows are looked for along this column."));
   if (types.length)
-    items.push(chip("Types", types.join(", "), "A formula may change with the value of these columns, such as a curve type."));
+    items.push(chip("Types", types.join(", "), "A formula may change with the value of these columns, such as a product type."));
   ui.structure.replaceChildren(...items);
   ui.structure.hidden = items.length === 0;
+  if (joined) ui.moreTools.open = true;
   ui.joined.textContent = !joined
-    ? "Find relations between two files that share columns such as a line and a chainage, or that both give coordinates."
+    ? ""
     : joined.median_distance != null
       ? `Matched ${joined.matched} of ${joined.rows} rows to the nearest point of the other file on ` +
         `${joined.keys.join(", ")}, median distance ${fmt(joined.median_distance)}.` +
@@ -308,6 +317,9 @@ function renderStructure() {
   ui.addOther.textContent = joined ? "⇄ Match with another file" : "⇄ Match with a second file";
   ui.removeOther.hidden = !joined;
 }
+
+/** Below this many rows, a search with no formula says that the file is too short. */
+const FEW_ROWS = 10;
 
 /** Columns of the preview shown before "Show all columns" on wide files. */
 const PREVIEW_COLUMNS = 30;
@@ -613,6 +625,9 @@ async function scanAll() {
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
+  // The button is at the top and the progress under the table: bring the
+  // progress, and the results that follow it, into view.
+  ui.progress.scrollIntoView({ behavior: "smooth", block: "start" });
   state.derived = [];
   state.allForms = undefined;
   state.suspects = [];
@@ -1178,15 +1193,26 @@ function kindBadges(d: Derived): HTMLElement[] {
   if (steps) out.push(el("span", { class: "badge kind-badge", title: "Links each row to the previous one, in the order of the table" }, "between rows"));
   if (d.within !== undefined && d.within !== null)
     out.push(el("span", { class: "badge approx-badge", title: "Holds only to within this error" }, `≈ approximate, within ${Number(d.within.toPrecision(2))}`));
-  if (d.confidence)
-    out.push(
-      el(
-        "span",
-        { class: `badge confidence-badge confidence-${d.confidence}`, title: (d.confidence_reasons ?? []).join("; ") },
-        d.confidence,
-      ),
-    );
+  if (d.confidence) out.push(confidenceBadge(d.confidence, d.confidence_reasons ?? []));
   return out;
+}
+
+/**
+ * How sure the formula is. The reasons are shown under the card's badges on
+ * a click or a tap, not only in a tooltip that touch screens never show.
+ */
+function confidenceBadge(level: string, reasons: string[]): HTMLElement {
+  const cls = `badge confidence-badge confidence-${level}`;
+  if (!reasons.length) return el("span", { class: cls }, level);
+  const badge = el("button", { type: "button", class: cls, title: reasons.join("; "), "aria-expanded": "false" }, level);
+  badge.addEventListener("click", () => {
+    const meta = badge.closest(".meta");
+    const open = meta?.nextElementSibling?.classList.contains("confidence-why");
+    if (open) meta!.nextElementSibling!.remove();
+    else meta?.after(el("p", { class: "note confidence-why" }, `Why ${level}: ${reasons.join("; ")}.`));
+    badge.setAttribute("aria-expanded", String(!open));
+  });
+  return badge;
 }
 
 /** One row per value of the regime column: its formula and how many rows follow it. */
@@ -1524,6 +1550,17 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
             "No column could be computed from the others" +
               (next.length ? `. See below ${next.join(" and ")}.` : "."),
           ),
+          ...(state.info.rows < FEW_ROWS
+            ? [
+                el(
+                  "p",
+                  { class: "note few-rows" },
+                  `The file has only ${state.info.rows} rows. A formula is only shown when it holds on more rows ` +
+                    "than it has parts, otherwise it could fit by chance: even c = a + b needs 4 rows. " +
+                    "Try again with more rows.",
+                ),
+              ]
+            : []),
         ]
       : cards),
   );
@@ -1805,6 +1842,29 @@ ui.operators.addEventListener("change", () => {
 });
 ui.reset.addEventListener("click", () => updateSettings(structuredClone(DEFAULTS)));
 ui.stop.addEventListener("click", () => scanStop?.());
+
+/** Back to the start page, to open another file; a running search stops. */
+function showStart() {
+  scanStop?.();
+  for (const part of [ui.data, ui.progress, ui.results, ui.suspicious, ui.rechecked]) part.hidden = true;
+  ui.start.hidden = false;
+  ui.how.hidden = false;
+  showError(null);
+  ui.file.value = "";
+  window.scrollTo(0, 0);
+  ui.drop.focus();
+}
+ui.another.addEventListener("click", () => {
+  if (history.state?.view === "data") history.back();
+  else showStart();
+});
+window.addEventListener("popstate", () => {
+  if (history.state?.view === "data" && state) {
+    ui.start.hidden = true;
+    ui.how.hidden = true;
+    ui.data.hidden = false;
+  } else if (ui.start.hidden) showStart();
+});
 for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="source"]')) {
   radio.addEventListener("change", () => updateSettings({ source: radio.value as Source }));
 }
