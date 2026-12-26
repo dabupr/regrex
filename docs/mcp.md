@@ -83,7 +83,7 @@ A scan of a large or wide file can take minutes. The server keeps reading reques
 
 A stopped scan says so in `partial`: `reason` (`cancelled` or `time_limit`) and `not_searched`, the columns whose search was cut short or never started. A formula reported for one of them holds on its rows but may not be the simplest. Tool calls run one at a time; `ping` is answered while one runs.
 
-Every tool returns the JSON described in [json-output.md](json-output.md), both as text and as `structuredContent`. Invalid arguments, such as a missing file, an unknown column or an argument the tool does not take (`colums`: did you mean `columns`?), come back as a tool result with `isError: true` so the assistant can correct its call.
+Every tool returns the JSON described in [json-output.md](json-output.md), both as text and as `structuredContent`. Invalid arguments, such as a missing file, an unknown column or an argument the tool does not take (`colums`: did you mean `columns`?), come back as a tool result with `isError: true` so the assistant can correct its call. Arguments written loosely are read as meant: a `report` given as a string of JSON, one name where a list is expected, a number written as text.
 
 ## Example prompts
 
