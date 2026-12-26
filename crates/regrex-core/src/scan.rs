@@ -1031,6 +1031,7 @@ fn explain_column_inner(
         Some(best) => best,
         None => linear.clone()?,
     };
+    formula = crate::simplify::merge_like_terms(&formula);
     if let Some((map, map_rows)) = linear {
         let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y_all);
         // The map wins when it holds on more rows, or on as many with a
@@ -1506,14 +1507,31 @@ fn unusual_rows_explained(
 ) -> Option<(usize, usize)> {
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
+    // Each row joins the first value seen within its tolerance. The values
+    // seen are also kept in order, so that finding those near a row does
+    // not read them all (a column of 500 000 different values).
     let mut counts: Vec<(f64, usize)> = Vec::new();
+    let mut sorted: std::collections::BTreeMap<OrderedValue, Vec<usize>> =
+        std::collections::BTreeMap::new();
     for &r in rows {
-        match counts
-            .iter_mut()
-            .find(|(v, _)| (*v - y[r]).abs() <= tolerance(r))
-        {
-            Some((_, n)) => *n += 1,
-            None => counts.push((y[r], 1)),
+        let t = tolerance(r);
+        let (low, high) = (OrderedValue(y[r] - t), OrderedValue(y[r] + t));
+        let near = (low <= high)
+            .then(|| sorted.range(low..=high))
+            .into_iter()
+            .flatten()
+            .flat_map(|(_, seen)| seen.iter().copied())
+            .filter(|&i| (counts[i].0 - y[r]).abs() <= t)
+            .min();
+        match near {
+            Some(i) => counts[i].1 += 1,
+            None => {
+                sorted
+                    .entry(OrderedValue(y[r]))
+                    .or_default()
+                    .push(counts.len());
+                counts.push((y[r], 1));
+            }
         }
         if counts.len() > rows.len() / 2 {
             // No value is that common.
@@ -1529,6 +1547,24 @@ fn unusual_rows_explained(
     let exceptions: std::collections::HashSet<usize> = exceptions.iter().copied().collect();
     let explained = unusual.iter().filter(|r| !exceptions.contains(r)).count();
     Some((explained, unusual.len()))
+}
+
+/// A value ordered by [`f64::total_cmp`], to keep values in a sorted map.
+#[derive(Clone, Copy, PartialEq)]
+struct OrderedValue(f64);
+
+impl Eq for OrderedValue {}
+
+impl PartialOrd for OrderedValue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrderedValue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
 }
 
 /// Whether a formula would match about as many rows if its values were
@@ -1695,7 +1731,9 @@ fn best_formula(
         let matched = matching_rows(&formula, table, &rows, y_all, &tolerance);
         if !matched.is_empty()
             && !exact(&formula, &matched)
-            && (row_number || few_values_for(&formula, y_all, &matched))
+            && (row_number
+                || few_values_for(&formula, y_all, &matched)
+                || wiggly(&formula) && few_levels(y_all, &matched))
         {
             return;
         }
@@ -1759,6 +1797,11 @@ fn best_formula(
         let ops = &config.integer_ops;
         for formula in integer_formulas(table, candidates_cols, target, &rows, ops) {
             consider(formula, &mut best);
+        }
+        if ops.contains(&BinaryOp::IntDiv) {
+            for formula in step_formulas(table, candidates_cols, target, &rows) {
+                consider(formula, &mut best);
+            }
         }
     }
     // Rows of two kinds (two tax rates) spoil every sample of a few rows, but
@@ -1968,15 +2011,17 @@ fn robust_constants(
         let y: Vec<f64> = subset.iter().map(|&r| y_all[r]).collect();
         crate::fit::fit_params(shape, &columns, &y, &opts).map(|(p, _)| p)
     };
-    let score = |params: &[f64]| -> usize {
-        matching_rows(
+    // The rows matched, when there are at least `need` of them: a fit that
+    // misses too many rows to win stops being counted (500 000 rows).
+    let score_from = |params: &[f64], need: usize| -> Option<usize> {
+        count_matching(
             &shape.substitute_params(params),
             table,
             rows,
             y_all,
             &tolerance,
+            need,
         )
-        .len()
     };
 
     let mut attempts = vec![spread(rows, 400)];
@@ -1986,8 +2031,8 @@ fn robust_constants(
     let mut best: Option<(Vec<f64>, usize)> = None;
     for subset in &attempts {
         if let Some(p) = fit_on(subset) {
-            let m = score(&p);
-            if best.as_ref().is_none_or(|(_, bm)| m > *bm) {
+            let need = best.as_ref().map_or(0, |(_, bm)| bm + 1);
+            if let Some(m) = score_from(&p, need) {
                 best = Some((p, m));
             }
         }
@@ -2003,8 +2048,7 @@ fn robust_constants(
     );
     if inliers.len() > n_params && inliers.len() < rows.len() {
         if let Some(p) = fit_on(&spread(&inliers, 400)) {
-            let m = score(&p);
-            if m >= matched {
+            if let Some(m) = score_from(&p, matched) {
                 (params, matched) = (p, m);
             }
         }
@@ -2014,8 +2058,7 @@ fn robust_constants(
         for nice in crate::fit::nice_values(params[i]) {
             let mut p = params.clone();
             p[i] = nice;
-            let m = score(&p);
-            if m >= matched {
+            if let Some(m) = score_from(&p, matched) {
                 (params, matched) = (p, m);
                 break;
             }
@@ -2137,7 +2180,6 @@ pub(crate) fn row_tolerance<'a>(
     };
     // Far from zero, the relative error is taken of the column's range:
     // coordinates near 4 580 000 m spread over 15 km are not right within
-    // coordinates near 4 580 000 m spread over 15 km are not right rounding: None,
     // 4.6 m, which any formula of the other coordinate gets.
     let (lo, hi) = table.columns[target]
         .iter()
@@ -2313,17 +2355,26 @@ fn split_rule(table: &Table, target: usize, main: &[usize], other: &[usize]) -> 
                 });
             } else {
                 // Overlapping ranges: the best cut among the values of `other`.
+                // The rows on each side of a cut are counted in the sorted
+                // values, not by reading them all for every cut.
+                let (mut sa, mut sb) = (a.clone(), b.clone());
+                sa.sort_by(f64::total_cmp);
+                sb.sort_by(f64::total_cmp);
+                let at_most = |s: &[f64], t: f64| s.partition_point(|&v| v <= t);
+                let below = |s: &[f64], t: f64| s.partition_point(|&v| v < t);
                 for &t in &b {
+                    let hits = (sa.len() - at_most(&sa, t)) + at_most(&sb, t);
                     consider(Split {
                         column: c,
                         condition: Condition::AtMost(t),
-                        accuracy: correct(&|v| v <= t),
+                        accuracy: hits as f64 / total,
                         labels: Vec::new(),
                     });
+                    let hits = below(&sa, t) + (sb.len() - below(&sb, t));
                     consider(Split {
                         column: c,
                         condition: Condition::AtLeast(t),
-                        accuracy: correct(&|v| v >= t),
+                        accuracy: hits as f64 / total,
                         labels: Vec::new(),
                     });
                 }
@@ -2426,6 +2477,29 @@ fn few_values_for(formula: &Expr, y: &[f64], matched: &[usize]) -> bool {
     let constants = fitted_constants(formula);
     constants > 0 && distinct_values_in(y, matched, 2 * constants + 2) <= 2 * constants + 1
 }
+
+/// Whether the rows hold a handful of values, as a bucket or a rank does
+/// (1 to 5): a wiggly `cos(-221 / log(income))` can stay within rounding of
+/// such steps on most rows without any law behind it.
+fn few_levels(y: &[f64], matched: &[usize]) -> bool {
+    distinct_values_in(y, matched, FEW_LEVELS + 1) <= FEW_LEVELS
+}
+
+/// Whether the formula waves (a sine or cosine) or nests one transcendental
+/// function in another: shapes that bend to follow steps.
+fn wiggly(formula: &Expr) -> bool {
+    fn waves(e: &Expr) -> bool {
+        match e {
+            Expr::Unary(op, a) => matches!(op, UnaryOp::Sin | UnaryOp::Cos) || waves(a),
+            Expr::Binary(_, a, b) => waves(a) || waves(b),
+            _ => false,
+        }
+    }
+    waves(formula) || nests_transcendentals(formula)
+}
+
+/// Values a column of buckets or ranks takes at most, for [`few_levels`].
+const FEW_LEVELS: usize = 12;
 
 /// Constants of `formula` that were fitted, not whole numbers or halves
 /// (`100 - 100 * net / subtotal`, `x^0.5`).
@@ -2603,6 +2677,33 @@ pub(crate) fn matching_rows(
             pred.is_finite() && (pred - y[r]).abs() <= tolerance(r)
         })
         .collect()
+}
+
+/// How many of `rows` the formula matches, as [`matching_rows`] counts
+/// them, or `None` as soon as fewer than `need` can match.
+fn count_matching(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    y: &[f64],
+    tolerance: &dyn Fn(usize) -> f64,
+    need: usize,
+) -> Option<usize> {
+    let mut row_values = vec![0.0; table.columns.len()];
+    let mut matched = 0;
+    for (i, &r) in rows.iter().enumerate() {
+        if matched + (rows.len() - i) < need {
+            return None;
+        }
+        for (c, v) in row_values.iter_mut().enumerate() {
+            *v = table.columns[c][r];
+        }
+        let pred = formula.eval_row(&row_values, &[]);
+        if pred.is_finite() && (pred - y[r]).abs() <= tolerance(r) {
+            matched += 1;
+        }
+    }
+    (matched >= need).then_some(matched)
 }
 
 /// Picks the columns most related to the target: by absolute correlation
@@ -3128,6 +3229,77 @@ fn integer_formulas(
     out
 }
 
+/// A column of decimals written in steps coarser than its last decimal
+/// (scores to the nearest half star, `0.5 * ((x + 0.25) div 0.5)`) from
+/// one input: rounded to the nearest step, down or up. The step is the one
+/// between the column's own values.
+fn step_formulas(table: &Table, inputs: &[usize], target: usize, rows: &[usize]) -> Vec<Expr> {
+    let Some(d) = table.decimals.get(target).copied().flatten() else {
+        return Vec::new();
+    };
+    if d == 0 || d > 6 || rows.len() < MIN_INTEGER_ROWS {
+        return Vec::new();
+    }
+    let unit = 10f64.powi(-(d as i32));
+    let y = &table.columns[target];
+    // The values in units of the last decimal, and the step between them.
+    let mut units: Vec<i64> = rows.iter().map(|&r| (y[r] / unit).round() as i64).collect();
+    units.sort_unstable();
+    units.dedup();
+    if units.len() < 3 {
+        return Vec::new();
+    }
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a.abs()
+    };
+    let step_units = units.windows(2).fold(0, |g, w| gcd(g, w[1] - w[0]));
+    if step_units < 2 {
+        return Vec::new();
+    }
+    let step = step_units as f64 * unit;
+    let sample = spread(rows, INTEGER_FIT_ROWS);
+    let mut out = Vec::new();
+    for &input in inputs {
+        let x = &table.columns[input];
+        // Up: the smallest unit of the input below a whole step.
+        let x_unit = table
+            .decimals
+            .get(input)
+            .copied()
+            .flatten()
+            .map_or(1e-9, |dx| 10f64.powi(-(dx as i32)));
+        let offsets = [step / 2.0, 0.0, step - x_unit];
+        let best = offsets
+            .iter()
+            .map(|&c| {
+                let matched = sample
+                    .iter()
+                    .filter(|&&r| {
+                        let f = step * ((x[r] + c) / step).floor();
+                        (f - y[r]).abs() <= unit / 2.0
+                    })
+                    .count();
+                (matched, c)
+            })
+            .max_by_key(|&(m, _)| m);
+        if let Some((matched, c)) = best {
+            if matched * 2 > sample.len() {
+                let mut inner = Expr::Var(input);
+                if c != 0.0 {
+                    let c = (c / x_unit.min(unit)).round() * x_unit.min(unit);
+                    inner = Expr::binary(BinaryOp::Add, inner, Expr::Const(c));
+                }
+                let e = Expr::binary(BinaryOp::IntDiv, inner, Expr::Const(step));
+                out.push(Expr::binary(BinaryOp::Mul, Expr::Const(step), e));
+            }
+        }
+    }
+    out
+}
+
 /// Steps up to this get every offset in [`integer_formulas`] (a compass
 /// in degrees).
 const MAX_STEP_OFFSETS: f64 = 360.0;
@@ -3523,6 +3695,112 @@ mod tests {
         let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
         assert_eq!(d.formula_text, "15 * ((dir + 7) div 15)");
         assert_eq!(d.matched, 300);
+    }
+
+    #[test]
+    fn cuts_and_usual_values_match_reading_every_row() {
+        // The sorted counts give what reading all rows for each cut or
+        // value gave (#290), with repeated values and overlapping groups.
+        let x: Vec<f64> = (0..400).map(|i| ((i * 37) % 101) as f64 / 4.0).collect();
+        let y: Vec<f64> = (0..400).map(|i| ((i * 13) % 7) as f64 * 0.5).collect();
+        let table = Table {
+            names: vec!["x".into(), "y".into()],
+            columns: vec![x.clone(), y.clone()],
+            decimals: vec![Some(2), Some(1)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let rows: Vec<usize> = (0..400).collect();
+        let tolerance = row_tolerance(&table, 1, &config);
+        let mut counts: Vec<(f64, usize)> = Vec::new();
+        for &r in &rows {
+            match counts
+                .iter_mut()
+                .find(|(v, _)| (*v - y[r]).abs() <= tolerance(r))
+            {
+                Some((_, n)) => *n += 1,
+                None => counts.push((y[r], 1)),
+            }
+        }
+        let &(usual, _) = counts.iter().max_by_key(|(_, n)| *n).unwrap();
+        let unusual = rows
+            .iter()
+            .filter(|&&r| (y[r] - usual).abs() > tolerance(r))
+            .count();
+        let exceptions = [3, 5, 8];
+        let explained = rows
+            .iter()
+            .filter(|&&r| (y[r] - usual).abs() > tolerance(r) && !exceptions.contains(&r))
+            .count();
+        assert_eq!(
+            unusual_rows_explained(&table, 1, &config, &rows, &exceptions),
+            Some((explained, unusual))
+        );
+
+        let (main, other): (Vec<usize>, Vec<usize>) = rows.iter().partition(|&&r| r % 3 != 0);
+        let split = split_rule(&table, 1, &main, &other);
+        let total = rows.len() as f64;
+        let mut best: Option<f64> = None;
+        for &t in other.iter().map(|&r| &x[r]) {
+            for at_most in [true, false] {
+                let is_other = |v: f64| if at_most { v <= t } else { v >= t };
+                let hits = main.iter().filter(|&&r| !is_other(x[r])).count()
+                    + other.iter().filter(|&&r| is_other(x[r])).count();
+                let accuracy = hits as f64 / total;
+                let errors = ((1.0 - accuracy) * total).round();
+                if accuracy >= MIN_SPLIT_ACCURACY
+                    && errors <= (other.len() / 10) as f64
+                    && best.is_none_or(|b| accuracy > b)
+                {
+                    best = Some(accuracy);
+                }
+            }
+        }
+        assert_eq!(split.map(|s| s.accuracy), best);
+    }
+
+    #[test]
+    fn waves_on_a_bucket_column_are_curve_fitting() {
+        // police_killings (FiveThirtyEight): the national income quintile,
+        // 1 to 5, came out as `2.25 * cos(-221 / log(h_income)) + 3`.
+        let parse = |t: &str| crate::parse::parse_template(t, &["x"]).unwrap().0;
+        let bucket: Vec<f64> = (0..100).map(|i| (i % 5 + 1) as f64).collect();
+        let rows: Vec<usize> = (0..100).collect();
+        assert!(few_levels(&bucket, &rows));
+        let spread: Vec<f64> = (0..100).map(f64::from).collect();
+        assert!(!few_levels(&spread, &rows));
+        for t in [
+            "2.25 * cos(-221 / log(x)) + 3",
+            "3 - 2.5 * cos(x^0.19)",
+            "exp(sin(x))",
+        ] {
+            assert!(wiggly(&parse(t)), "{t}");
+        }
+        for t in ["4 + 2 * (x div 128)", "log(x) + 1", "sqrt(x) - 12"] {
+            assert!(!wiggly(&parse(t)), "{t}");
+        }
+    }
+
+    #[test]
+    fn scores_rounded_to_half_stars_are_found() {
+        // Ratings out of 5 with two decimals, and the same to the nearest
+        // half star, as review sites print them.
+        let score: Vec<f64> = (0..150)
+            .map(|i| ((i * 53 + i * i * 7) % 401) as f64 / 100.0 + 1.0)
+            .collect();
+        let stars: Vec<f64> = score
+            .iter()
+            .map(|s| 0.5 * ((s + 0.25) / 0.5).floor())
+            .collect();
+        let table = Table {
+            names: vec!["score".into(), "stars".into()],
+            columns: vec![score, stars],
+            decimals: vec![Some(2), Some(1)],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "0.5 * ((score + 0.25) div 0.5)");
+        assert_eq!(d.matched, 150);
     }
 
     #[test]
