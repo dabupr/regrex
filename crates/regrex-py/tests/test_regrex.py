@@ -83,6 +83,21 @@ def test_scan_pandas_dataframe():
     assert [d["formula"] for d in report["derived"] if d["column"] == "b"] == ["3 * a + 1"]
 
 
+def test_scan_dataframe_reads_dates_and_text_like_a_file():
+    pd = pytest.importorskip("pandas")
+    country = ["ES", "FR", "FR", "ES", "FR", "ES", "ES", "FR"] * 5
+    net = [10.0 + 7.3 * i for i in range(40)]
+    vat = [round((0.21 if c == "ES" else 0.2) * n, 2) for c, n in zip(country, net)]
+    df = pd.DataFrame(
+        {"country": country, "net": net, "vat": vat, "day": pd.date_range("2024-01-01", periods=40)}
+    )
+    report = regrex.scan(df)
+    assert report["category_columns"] == ["country"]
+    assert {"column": "day", "read_as": "dates as days since 1970-01-01"} in report["converted_columns"]
+    vat_formula = next(d for d in report["derived"] if d["column"] == "vat")
+    assert vat_formula["other"]["split"]["rule"] in ("country = FR", "country = ES")
+
+
 def test_errors_are_value_errors():
     with pytest.raises(ValueError, match="unknown unit"):
         regrex.search({"x": [1.0, 2.0]}, [1.0, 2.0], units={"x": "parsecs"}, target_unit="m")

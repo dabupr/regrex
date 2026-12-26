@@ -117,6 +117,14 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
     finish(header, rows, sheets, above)
 }
 
+/// Loads a table given as text cells, row by row, as a CSV file with that
+/// header would be read: numbers, dates, times, `true`/`false`, categories
+/// and units in the header (`time (s)`). For data frames whose columns are
+/// not all numbers.
+pub fn load_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> Result<Loaded, LoadError> {
+    finish(header, rows.into_iter().collect::<TextRows>(), Vec::new(), 0)
+}
+
 /// Whether a file name looks like JSON (`.json`) or JSON lines (`.ndjson`,
 /// `.jsonl`).
 pub fn is_json(file_name: &str) -> bool {

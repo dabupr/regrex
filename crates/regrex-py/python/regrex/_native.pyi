@@ -23,6 +23,12 @@ def scan_json(
     decimals: Optional[Sequence[Optional[int]]] = None,
     options: Optional[Dict[str, Any]] = None,
 ) -> str: ...
+def scan_rows_json(
+    header: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    source: str = "<data>",
+    options: Optional[Dict[str, Any]] = None,
+) -> str: ...
 def scan_file_json(
     path: str,
     sheet: Optional[str] = None,

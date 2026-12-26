@@ -280,6 +280,33 @@ fn library_json(domain: Option<String>) -> PyResult<String> {
     serde_json::to_string(&list).map_err(value_error)
 }
 
+/// scan_rows(header, rows, source, options) -> JSON
+///
+/// Like scan, for a table given as text cells (a data frame with dates,
+/// text or yes/no columns), read as a CSV file with that header would be.
+#[pyfunction]
+#[pyo3(signature = (header, rows, source, options=None))]
+fn scan_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    source: String,
+    options: Option<Options>,
+) -> PyResult<String> {
+    let options = options.unwrap_or_default();
+    let config = scan_config(&options)?;
+    let target = export_target(&options)?;
+    let agent = agent_format(&options)?;
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    if loaded.table.columns.is_empty() {
+        return Err(value_error("no numeric columns found"));
+    }
+    let scanned = run_scan(py, &loaded, &config, &options)?;
+    render(
+        &loaded, &source, &scanned, &options, agent, None, None, target, "data",
+    )
+}
+
 /// scan_file(path, sheet, ignore, with_path, quick, sample, options) -> JSON
 #[pyfunction]
 #[pyo3(signature = (path, sheet=None, ignore=Vec::new(), with_path=None, quick=false, sample=None, options=None))]
@@ -756,6 +783,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;

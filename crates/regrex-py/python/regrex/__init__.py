@@ -236,6 +236,48 @@ def _columns(data: Any) -> "dict[str, list[float]]":
     )
 
 
+def _cell_text(v: Any) -> str:
+    """A cell as a CSV file would hold it: empty when missing."""
+    if v is None or type(v).__name__ in ("NAType", "NaTType"):
+        return ""
+    if isinstance(v, float):
+        return "" if math.isnan(v) else repr(v)
+    isoformat = getattr(v, "isoformat", None)
+    if isoformat is not None:
+        return isoformat(sep=" ") if hasattr(v, "hour") else isoformat()
+    return str(v)
+
+
+def _text_rows(data: Any, ignore: Sequence[str], units: Optional[Mapping[str, str]]):
+    """The header and text rows of a DataFrame that has columns other than
+    numbers (dates, text, categories), so that they are read as in a file;
+    None when every column is a number, which the faster numeric path
+    reads the same."""
+    if not hasattr(data, "columns") or isinstance(data, Mapping):
+        return None
+    names = [str(n) for n in data.columns if str(n) not in set(ignore)]
+    def numeric(name: Any) -> bool:
+        kind = getattr(getattr(data[name], "dtype", None), "kind", "O")
+        return kind in "biuf"
+    if all(numeric(n) for n in data.columns if str(n) in names):
+        return None
+    cols = [n for n in data.columns if str(n) in names]
+    values = []
+    for n in cols:
+        column = data[n]
+        to_list = getattr(column, "to_list", None)
+        cells = to_list() if to_list is not None else list(column)
+        texts = [_cell_text(v) for v in cells]
+        # Dates stored as midnight timestamps are dates, as a file has them.
+        if texts and all(t == "" or t.endswith(" 00:00:00") for t in texts) and any(texts):
+            texts = [t[:-9] for t in texts]
+        values.append(texts)
+    units = units or {}
+    header = [f"{n} ({units[n]})" if n in units else n for n in names]
+    rows = [list(r) for r in zip(*values)]
+    return header, rows
+
+
 def _options(
     *,
     depth: str = "normal",
@@ -393,6 +435,28 @@ def scan(
     column; several times slower). ``max_size`` (1 to 9) and
     ``max_formulas`` change it further.
     """
+    options = dict(
+        depth=depth,
+        min_match=min_match,
+        max_size=max_size,
+        tolerance=tolerance,
+        max_formulas=max_formulas,
+        max_inputs=max_inputs,
+        max_params=max_params,
+        operators=operators,
+        library_only=library_only,
+        domain=domain,
+        export=export,
+        columns=columns,
+        time_limit=time_limit,
+        format=format,
+    )
+    # Dates, text and categories are read as in a file: dates as numbers,
+    # text as the categories that tell formulas apart.
+    text = None if decimals else _text_rows(data, ignore, units)
+    if text is not None:
+        header, rows = text
+        return json.loads(_native.scan_rows_json(header, rows, "<data>", _options(**options)))
     cols = _columns(data)
     names = [n for n in cols if n not in set(ignore)]
     unit_list = [units.get(n) for n in names] if units else None
