@@ -1497,6 +1497,9 @@ impl ScanReport {
         }
         let (copies, main): (Vec<&DerivedJson>, Vec<&DerivedJson>) =
             self.derived.iter().partition(|d| d.copy_of.is_some());
+        if main.is_empty() {
+            let _ = writeln!(s, "No derived columns found other than copies.");
+        }
         let width = main
             .iter()
             .map(|d| d.column.chars().count())
