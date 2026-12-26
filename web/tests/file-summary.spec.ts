@@ -22,3 +22,14 @@ test("the file summary says nothing about title lines when there are none", asyn
   });
   await expect(page.locator("#file-summary")).toHaveText("3 rows, 2 numeric columns");
 });
+
+test("a chart opened while the search runs stays open when it ends", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const vat = page.locator('article[data-column="vat"]');
+  await vat.getByText("Chart: file against formula").click({ timeout: 45_000 });
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await expect(vat.locator("details.chart-toggle")).toHaveAttribute("open", "");
+  await expect(vat.locator(".fchart-canvas")).toBeVisible();
+});
