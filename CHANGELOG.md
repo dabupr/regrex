@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Formulas read as a person would write them (#289): a term a sum repeats is written with its count (`up = 2 * mavg - dn`, was `mavg + mavg - dn`), and the constants of a product are multiplied into one (`337.94 * SP500 / Real Price`, was `-0.00519588 * SP500 * -65040 / Real Price`).
 - Decimal columns rounded to a step of their own are found (#287): FiveThirtyEight's Fandango table rounds five scores to the nearest half star (`RT_norm_round = 0.5 * ((RT_norm + 0.25) div 0.5)`, 146 of 146 rows), which only came out as a trend. A column whose values, in units of its last decimal, share a step of two units or more is tried as each input rounded to that step: to the nearest, down or up.
 - No more wavy formulas for a column of a few levels (#288): the national income quintile of FiveThirtyEight's police killings table (1 to 5) came out as `nat_bucket = 2.25 * cos(-221 / log(h_income)) + 3`, "likely". On a column of at most 12 values, a formula that is not exact and has a sine or cosine, or one transcendental function inside another, is curve fitting and is not kept.
 - A column binned to a step of its own is found (#258): `dirCat = 15 * ((dir + 7) div 15)` in vega's windvectors, 4,800 of 4,800 rows, where only a trend was reported. Whole-number targets whose values are all multiples of one step apart now try that step as a divisor, with every offset up to 360.

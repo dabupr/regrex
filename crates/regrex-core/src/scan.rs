@@ -1031,6 +1031,7 @@ fn explain_column_inner(
         Some(best) => best,
         None => linear.clone()?,
     };
+    formula = crate::simplify::merge_like_terms(&formula);
     if let Some((map, map_rows)) = linear {
         let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y_all);
         // The map wins when it holds on more rows, or on as many with a
