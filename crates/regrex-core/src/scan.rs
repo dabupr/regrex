@@ -1507,14 +1507,31 @@ fn unusual_rows_explained(
 ) -> Option<(usize, usize)> {
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
+    // Each row joins the first value seen within its tolerance. The values
+    // seen are also kept in order, so that finding those near a row does
+    // not read them all (a column of 500 000 different values).
     let mut counts: Vec<(f64, usize)> = Vec::new();
+    let mut sorted: std::collections::BTreeMap<OrderedValue, Vec<usize>> =
+        std::collections::BTreeMap::new();
     for &r in rows {
-        match counts
-            .iter_mut()
-            .find(|(v, _)| (*v - y[r]).abs() <= tolerance(r))
-        {
-            Some((_, n)) => *n += 1,
-            None => counts.push((y[r], 1)),
+        let t = tolerance(r);
+        let (low, high) = (OrderedValue(y[r] - t), OrderedValue(y[r] + t));
+        let near = (low <= high)
+            .then(|| sorted.range(low..=high))
+            .into_iter()
+            .flatten()
+            .flat_map(|(_, seen)| seen.iter().copied())
+            .filter(|&i| (counts[i].0 - y[r]).abs() <= t)
+            .min();
+        match near {
+            Some(i) => counts[i].1 += 1,
+            None => {
+                sorted
+                    .entry(OrderedValue(y[r]))
+                    .or_default()
+                    .push(counts.len());
+                counts.push((y[r], 1));
+            }
         }
         if counts.len() > rows.len() / 2 {
             // No value is that common.
@@ -1530,6 +1547,24 @@ fn unusual_rows_explained(
     let exceptions: std::collections::HashSet<usize> = exceptions.iter().copied().collect();
     let explained = unusual.iter().filter(|r| !exceptions.contains(r)).count();
     Some((explained, unusual.len()))
+}
+
+/// A value ordered by [`f64::total_cmp`], to keep values in a sorted map.
+#[derive(Clone, Copy, PartialEq)]
+struct OrderedValue(f64);
+
+impl Eq for OrderedValue {}
+
+impl PartialOrd for OrderedValue {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrderedValue {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
 }
 
 /// Whether a formula would match about as many rows if its values were
@@ -2321,17 +2356,26 @@ fn split_rule(table: &Table, target: usize, main: &[usize], other: &[usize]) -> 
                 });
             } else {
                 // Overlapping ranges: the best cut among the values of `other`.
+                // The rows on each side of a cut are counted in the sorted
+                // values, not by reading them all for every cut.
+                let (mut sa, mut sb) = (a.clone(), b.clone());
+                sa.sort_by(f64::total_cmp);
+                sb.sort_by(f64::total_cmp);
+                let at_most = |s: &[f64], t: f64| s.partition_point(|&v| v <= t);
+                let below = |s: &[f64], t: f64| s.partition_point(|&v| v < t);
                 for &t in &b {
+                    let hits = (sa.len() - at_most(&sa, t)) + at_most(&sb, t);
                     consider(Split {
                         column: c,
                         condition: Condition::AtMost(t),
-                        accuracy: correct(&|v| v <= t),
+                        accuracy: hits as f64 / total,
                         labels: Vec::new(),
                     });
+                    let hits = below(&sa, t) + (sb.len() - below(&sb, t));
                     consider(Split {
                         column: c,
                         condition: Condition::AtLeast(t),
-                        accuracy: correct(&|v| v >= t),
+                        accuracy: hits as f64 / total,
                         labels: Vec::new(),
                     });
                 }
@@ -3625,6 +3669,68 @@ mod tests {
         let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
         assert_eq!(d.formula_text, "15 * ((dir + 7) div 15)");
         assert_eq!(d.matched, 300);
+    }
+
+    #[test]
+    fn cuts_and_usual_values_match_reading_every_row() {
+        // The sorted counts give what reading all rows for each cut or
+        // value gave (#290), with repeated values and overlapping groups.
+        let x: Vec<f64> = (0..400).map(|i| ((i * 37) % 101) as f64 / 4.0).collect();
+        let y: Vec<f64> = (0..400).map(|i| ((i * 13) % 7) as f64 * 0.5).collect();
+        let table = Table {
+            names: vec!["x".into(), "y".into()],
+            columns: vec![x.clone(), y.clone()],
+            decimals: vec![Some(2), Some(1)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let rows: Vec<usize> = (0..400).collect();
+        let tolerance = row_tolerance(&table, 1, &config);
+        let mut counts: Vec<(f64, usize)> = Vec::new();
+        for &r in &rows {
+            match counts
+                .iter_mut()
+                .find(|(v, _)| (*v - y[r]).abs() <= tolerance(r))
+            {
+                Some((_, n)) => *n += 1,
+                None => counts.push((y[r], 1)),
+            }
+        }
+        let &(usual, _) = counts.iter().max_by_key(|(_, n)| *n).unwrap();
+        let unusual = rows
+            .iter()
+            .filter(|&&r| (y[r] - usual).abs() > tolerance(r))
+            .count();
+        let exceptions = [3, 5, 8];
+        let explained = rows
+            .iter()
+            .filter(|&&r| (y[r] - usual).abs() > tolerance(r) && !exceptions.contains(&r))
+            .count();
+        assert_eq!(
+            unusual_rows_explained(&table, 1, &config, &rows, &exceptions),
+            Some((explained, unusual))
+        );
+
+        let (main, other): (Vec<usize>, Vec<usize>) = rows.iter().partition(|&&r| r % 3 != 0);
+        let split = split_rule(&table, 1, &main, &other);
+        let total = rows.len() as f64;
+        let mut best: Option<f64> = None;
+        for &t in other.iter().map(|&r| &x[r]) {
+            for at_most in [true, false] {
+                let is_other = |v: f64| if at_most { v <= t } else { v >= t };
+                let hits = main.iter().filter(|&&r| !is_other(x[r])).count()
+                    + other.iter().filter(|&&r| is_other(x[r])).count();
+                let accuracy = hits as f64 / total;
+                let errors = ((1.0 - accuracy) * total).round();
+                if accuracy >= MIN_SPLIT_ACCURACY
+                    && errors <= (other.len() / 10) as f64
+                    && best.is_none_or(|b| accuracy > b)
+                {
+                    best = Some(accuracy);
+                }
+            }
+        }
+        assert_eq!(split.map(|s| s.accuracy), best);
     }
 
     #[test]
