@@ -7,6 +7,8 @@ test("the chart legend counts the rows that follow apart from those that break",
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const vat = page.locator('article[data-column="vat"]');
   await expect(vat).toContainText("59 of 60 rows", { timeout: 45_000 });
+  // The live result is redrawn when the scan ends: open the chart after that.
+  await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
   await vat.getByText("Chart: file against formula").click();
   await expect(vat.locator(".fchart-key", { hasText: "follows the formula" })).toContainText("59 rows");
   await expect(vat.locator(".fchart-key", { hasText: "breaks the formula" })).toContainText("1 row");
@@ -171,6 +173,8 @@ test("along the rows, a point that breaks the formula says what the formula give
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const total = page.locator('article[data-column="total"]');
   await expect(total).toContainText("59 of 60 rows", { timeout: 45_000 });
+  // The live result is redrawn when the scan ends: open the chart after that.
+  await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
   await total.getByText("Chart: file against formula").click();
   await total.getByRole("button", { name: /Along/ }).click();
   await total.locator(".fchart-canvas").focus();
