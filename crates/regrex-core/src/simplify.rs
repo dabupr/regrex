@@ -378,6 +378,31 @@ fn flatten(op: BinaryOp, e: Expr, out: &mut Vec<Expr>) {
     }
 }
 
+/// `x + x` as `2 * x`: repeated terms of a sum, sorted by key, become one
+/// term with a count.
+fn merge_repeats(keyed: Vec<(String, Expr)>) -> Vec<(String, Expr)> {
+    if keyed.windows(2).all(|w| w[0].0 != w[1].0) {
+        return keyed;
+    }
+    let mut out: Vec<(String, Expr)> = Vec::with_capacity(keyed.len());
+    let mut iter = keyed.into_iter().peekable();
+    while let Some((key, term)) = iter.next() {
+        let mut count = 1.0;
+        while iter.peek().is_some_and(|(k, _)| *k == key) {
+            iter.next();
+            count += 1.0;
+        }
+        if count == 1.0 {
+            out.push((key, term));
+        } else {
+            let merged = canon_chain(BinaryOp::Mul, Expr::Const(count), term);
+            out.push((structural_key(&merged), merged));
+        }
+    }
+    out.sort_by(|x, y| x.0.cmp(&y.0));
+    out
+}
+
 /// Canonical form of an associative, commutative chain (`+` or `*`).
 fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
     let mut terms = Vec::new();
@@ -404,6 +429,8 @@ fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
     keyed.sort_by(|x, y| x.0.cmp(&y.0));
     if op == BinaryOp::Mul {
         keyed = merge_squares(keyed);
+    } else {
+        keyed = merge_repeats(keyed);
     }
     // A free parameter absorbs any fixed constant in the same chain.
     let constant_term = if has_param {
@@ -511,6 +538,29 @@ mod tests {
     }
     fn mul(a: Expr, b: Expr) -> Expr {
         Expr::binary(BinaryOp::Mul, a, b)
+    }
+
+    #[test]
+    fn a_term_added_to_itself_is_counted() {
+        // `n * (h + h)` reads `2 * n * h`; a free parameter stays apart.
+        let e = canonicalize(&mul(v(0), add(v(1), v(1))));
+        assert_eq!(
+            e,
+            canonicalize(&mul(Expr::Const(2.0), mul(v(0), v(1)))),
+            "{e}"
+        );
+        let e = canonicalize(&add(add(v(0), v(1)), v(0)));
+        assert_eq!(
+            e,
+            canonicalize(&add(mul(Expr::Const(2.0), v(0)), v(1))),
+            "{e}"
+        );
+        let e = canonicalize(&add(c(), add(v(0), v(0))));
+        assert_eq!(
+            e,
+            canonicalize(&add(mul(Expr::Const(2.0), v(0)), c())),
+            "{e}"
+        );
     }
 
     #[test]

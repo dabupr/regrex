@@ -1245,7 +1245,7 @@ fn explain_column_inner(
                     rows: other_rows,
                     split,
                 });
-            } else if enough(&other, &other_rows) && !plausible {
+            } else if enough(&other, &other_rows) && !plausible && !again {
                 near_misses.extend(near_miss(
                     table,
                     target,
@@ -2465,9 +2465,23 @@ fn evenly_spaced(y: &[f64], rows: &[usize]) -> bool {
     if rows.len() < MIN_ROW_NUMBERS {
         return false;
     }
-    let step = y[rows[1]] - y[rows[0]];
-    step != 0.0 && rows.windows(2).all(|w| y[w[1]] - y[w[0]] == step)
+    // The step that most rows follow, exactly: a few wrong cells (typed
+    // over) don't make a row number an ordinary column, but rounded values
+    // such as `0.21 * net` to cents don't step by exactly the same amount.
+    let steps: Vec<f64> = rows.windows(2).map(|w| y[w[1]] - y[w[0]]).collect();
+    let mut sorted = steps.clone();
+    sorted.sort_by(f64::total_cmp);
+    let step = sorted[sorted.len() / 2];
+    if step == 0.0 || !step.is_finite() {
+        return false;
+    }
+    let following = steps.iter().filter(|&&s| s == step).count();
+    following as f64 >= ROW_NUMBER_SHARE * steps.len() as f64
 }
+
+/// Share of the steps from one row to the next that must be the same for a
+/// column to count as a row number.
+const ROW_NUMBER_SHARE: f64 = 0.95;
 
 /// Whether the rows `formula` matches take too few values for its fitted
 /// constants to be believed: with three values (1, 15 and 30 minutes),
@@ -4470,6 +4484,40 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
         assert_eq!(texts, ["1 + column1 div 3"], "{texts:?}");
+    }
+
+    #[test]
+    fn a_row_number_with_a_few_wrong_cells_is_still_a_row_number() {
+        // Two cells of the row number typed over: still no formula that
+        // only stays within rounding of it (`3 * (id - time^(-0.25))`).
+        let mut table = exercise();
+        table.columns[0][23] = 26.0;
+        table.columns[0][85] = 70.0;
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(
+            found
+                .iter()
+                .all(|d| d.target != 0 || d.formula_text.contains("div")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn rounded_values_of_an_even_column_are_not_a_row_number() {
+        // net goes up by 7 from row to row and vat = 0.21 * net to cents:
+        // vat steps by about 1.47, never exactly, so it is no row number.
+        let net: Vec<f64> = (1..=20).map(|i| (10 + 7 * i) as f64).collect();
+        let vat: Vec<f64> = net.iter().map(|n| (n * 21.0).round() / 100.0).collect();
+        let table = Table {
+            names: vec!["net".into(), "vat".into()],
+            columns: vec![net, vat],
+            decimals: vec![Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(texts.contains(&"0.21 * net"), "{texts:?}");
     }
 
     #[test]
