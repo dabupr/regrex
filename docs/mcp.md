@@ -52,7 +52,7 @@ claude mcp add regrex -- regrex mcp --allow ~/data --allow ~/exports
 
 ## What the server can read
 
-- **Only files inside the allowed folders.** `--allow <folder>` can be repeated; without it, the folder the server is started in is allowed. `--allow /` allows every file. A path is resolved before it is compared, so `..` and symbolic links cannot lead out of an allowed folder, and a file outside is refused with the same message whether it exists or not. This applies to `path`, `with` and `report_path`.
+- **Only files inside the allowed folders.** `--allow <folder>` can be repeated; without it, the folder the server is started in is allowed. `--allow /` allows every file. A path may be written as assistants often do (`~/data/sales.csv`, a `file://` URI as MCP roots give, spaces around it); it is resolved before it is compared, so `..` and symbolic links cannot lead out of an allowed folder, and a file outside is refused with the same message whether it exists or not. This applies to `path`, `with` and `report_path`.
 - **Only files up to `--max-file-size`** (default `2GB`; written as `500MB`, `2GB`, `64k` or a number of bytes). A larger file is refused with a message saying so, before it is opened.
 - **Nothing else.** The server is read-only: it writes no files, uses no network and runs no code. Formulas given to it (`check_formula`, `check_units`, `fit_formula` shapes) are parsed by Regrex's own parser of `+ - * / ^` and a few functions, and never run as code.
 

@@ -30,6 +30,51 @@ fill_table to fill the empty cells of computed columns (it returns the changed c
 writes no file), and check_units to see whether a formula is dimensionally consistent. \
 Formulas use + - * / ^, div, mod, sqrt, exp, log, sin, cos, and the constants pi and e.";
 
+/// A path as an assistant may write it, made a file path: spaces around it
+/// trimmed, a `file://` URI (MCP roots are written so) turned into its path
+/// with `%20` and the like decoded, and a leading `~` read as the home
+/// folder. The result is checked against the allowed folders like any
+/// other path.
+fn as_written(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let text = text.trim();
+    let text = match text.strip_prefix("file://") {
+        // `file://localhost/x` or `file:///x`.
+        Some(rest) => percent_decoded(rest.strip_prefix("localhost").unwrap_or(rest)),
+        None => text.to_string(),
+    };
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match (text.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(text),
+    }
+}
+
+/// `text` with its `%XX` escapes decoded; left as it is when they do not
+/// make UTF-8.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
 /// Which files the server may open: those inside the allowed folders, up to
 /// a size limit. Paths are resolved (`..` and symbolic links) before they are
 /// compared, so neither leads out of an allowed folder.
@@ -70,6 +115,8 @@ impl Access {
 
     /// The resolved path of `path`, when the server may open it.
     fn check(&self, path: &Path) -> Result<PathBuf, String> {
+        let written = as_written(path);
+        let path = written.as_path();
         let outside = || {
             let dirs: Vec<String> = self
                 .allowed
@@ -1861,6 +1908,32 @@ mod tests {
         );
         assert_eq!(r["isError"], true);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn paths_are_read_as_an_assistant_writes_them() {
+        assert_eq!(
+            as_written(Path::new(" data.csv ")),
+            PathBuf::from("data.csv")
+        );
+        assert_eq!(
+            as_written(Path::new("file:///srv/my%20data/a.csv")),
+            PathBuf::from("/srv/my data/a.csv")
+        );
+        assert_eq!(
+            as_written(Path::new("file://localhost/srv/a.csv")),
+            PathBuf::from("/srv/a.csv")
+        );
+        if let Some(home) = std::env::var_os("HOME") {
+            assert_eq!(
+                as_written(Path::new("~/a.csv")),
+                PathBuf::from(home).join("a.csv")
+            );
+        }
+        // Not a home folder: `~x` and a bad escape stay as written.
+        assert_eq!(as_written(Path::new("~x/a.csv")), PathBuf::from("~x/a.csv"));
+        assert_eq!(percent_decoded("100%"), "100%");
+        assert_eq!(percent_decoded("a%zzb"), "a%zzb");
     }
 
     #[test]
