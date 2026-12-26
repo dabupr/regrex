@@ -163,6 +163,11 @@ class ScanReport(_ScanReport, total=False):
     partial: Dict[str, Any]
     #: The formulas as code, when ``export`` was given.
     export: Dict[str, Any]
+    #: The sheets of a workbook or tables of a database, when it has more
+    #: than one.
+    sheets: List[str]
+    #: Lines (or sheet rows) above the header that were left out.
+    lines_above_header: int
 
 
 class _Description(TypedDict):
@@ -186,6 +191,12 @@ class Description(_Description, total=False):
 
     rules: List[Rule]
     joined: Joined
+    #: The sheets of a workbook or tables of a database, when it has more
+    #: than one.
+    sheets: List[str]
+    #: Lines (or sheet rows) above the header that were left out: a title,
+    #: a date, blank lines.
+    lines_above_header: int
 
 
 def _float(value: Any) -> float:
