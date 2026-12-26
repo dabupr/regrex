@@ -178,3 +178,13 @@ test("along the rows, a point that breaks the formula says what the formula give
   await expect(total.locator(".fchart-tip")).toContainText("Row 17");
   await expect(total.locator(".fchart-tip")).toContainText("Formula gives: 89.3");
 });
+
+test("an error from the panel under the table is brought into view", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByText("Two files or a saved report").click();
+  await page.locator("#more-tools").scrollIntoViewIfNeeded();
+  await page.locator("#other-file").setInputFiles({ name: "other.csv", mimeType: "text/csv", buffer: Buffer.from("x,y\n1,2\n3,4\n") });
+  await expect(page.locator("#error")).toContainText("has no column with the same name as one of the first file");
+  await expect(page.locator("#error")).toBeInViewport();
+});

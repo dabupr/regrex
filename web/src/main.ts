@@ -185,6 +185,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
 function showError(message: string | null) {
   ui.error.hidden = message === null;
   ui.error.textContent = message ?? "";
+  // The message sits at the top; a second file or a saved report is chosen
+  // far below it, where it would go unseen.
+  if (message !== null) {
+    const box = ui.error.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > window.innerHeight) ui.error.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
 }
 
 /** Loads one sheet (or SQLite table) of a file into the engine. */
