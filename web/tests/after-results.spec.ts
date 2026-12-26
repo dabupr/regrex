@@ -142,3 +142,11 @@ test("negative amounts written in brackets are read as numbers", async ({ page }
   await page.locator("#file").setInputFiles({ name: "acct.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
   await expect(page.locator("#preview thead")).toContainText("amountnumber");
 });
+
+test("the live list of a search is not read out at every step", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await expect(page.locator("#progress-live")).not.toHaveAttribute("aria-live", /.*/);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#progress-status")).toHaveText("Searching for formulas…");
+});

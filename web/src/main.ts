@@ -656,6 +656,9 @@ async function scanAll() {
   // The report is written from the finished search: until then it would be empty.
   ui.download.disabled = true;
   ui.download.title = "Available when the search ends";
+  // The live list is redrawn at every step, too often to be read out: a
+  // screen reader hears that the search started, then the summary.
+  $("progress-status").textContent = "Searching for formulas…";
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
