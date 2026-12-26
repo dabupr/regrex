@@ -87,13 +87,28 @@ fn is_text(l: &Loaded, n: &str) -> bool {
     l.categories.iter().any(|c| c == n) || l.skipped.iter().any(|c| c == n)
 }
 
+/// The column of `header` named `name`, or else the only one named so
+/// ignoring case (`ID` in one file, `id` in the other).
+fn same_name(header: &[String], name: &str) -> Option<usize> {
+    header.iter().position(|m| m == name).or_else(|| {
+        let mut found = header
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some((j, _)), None) => Some(j),
+            _ => None,
+        }
+    })
+}
+
 /// [`join`] on equal keys.
 fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), LoadError> {
     let keys: Vec<(usize, usize)> = a
         .header
         .iter()
         .enumerate()
-        .filter_map(|(i, n)| b.header.iter().position(|m| m == n).map(|j| (i, j)))
+        .filter_map(|(i, n)| same_name(&b.header, n).map(|j| (i, j)))
         .filter(|&(i, j)| names_rows(a, &a.header[i]) && names_rows(b, &b.header[j]))
         .collect();
     if keys.is_empty() {
@@ -426,7 +441,7 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         .header
         .iter()
         .enumerate()
-        .filter_map(|(i, n)| b.header.iter().position(|m| m == n).map(|j| (i, j)))
+        .filter_map(|(i, n)| same_name(&b.header, n).map(|j| (i, j)))
         .filter(|&(i, _)| text(a, &a.header[i], b))
         .collect();
     let group = |row: crate::Row<'_>, side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
@@ -822,5 +837,15 @@ mod tests {
         let a = loaded(&["x"], &[&["1"]]);
         let b = loaded(&["y"], &[&["1"]]);
         assert!(join(&a, &b, "other").is_err());
+    }
+
+    #[test]
+    fn matches_a_key_named_with_other_capitals() {
+        let a = loaded(&["ID", "qty"], &[&["1", "2"], &["2", "3"]]);
+        let b = loaded(&["id", "price"], &[&["2", "5"], &["1", "4"]]);
+        let (t, joined) = join(&a, &b, "prices").unwrap();
+        assert_eq!(joined.keys, ["ID"]);
+        assert_eq!(t.header, ["ID", "qty", "price"]);
+        assert_eq!(joined.matched, 2);
     }
 }

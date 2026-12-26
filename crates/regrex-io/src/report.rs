@@ -32,6 +32,10 @@ pub struct ScanReport {
     /// a date, blank lines); absent when there were none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// The sheets of a workbook, or the tables of a database, when it has
+    /// more than one: the others can be read with `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<String>,
     /// Text columns read as categories: they tell rows apart but are not
     /// computed with.
     pub category_columns: Vec<String>,
@@ -1202,6 +1206,22 @@ impl DerivedJson {
     }
 }
 
+/// Looks up a fitted formula in the library, on the inputs it uses: the
+/// library matches a formula of `price` and `qty` only when given those
+/// two, not every input the fit was offered.
+fn known_candidate(expr: &regrex_core::Expr, inputs: &[String], target: &str) -> Option<KnownJson> {
+    let used = expr.vars();
+    let names: Vec<String> = used.iter().map(|&v| inputs[v].clone()).collect();
+    let candidate = |values: &[f64]| {
+        let mut row = vec![0.0; inputs.len()];
+        for (k, &v) in used.iter().enumerate() {
+            row[v] = values[k];
+        }
+        expr.eval_row(&row, &[])
+    };
+    KnownJson::identify(&candidate, &names, target)
+}
+
 /// Looks up the formula of a derived column in the library.
 fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
     // The library is matched on random real inputs, where `x div 100` looks
@@ -1265,6 +1285,7 @@ impl ScanReport {
             columns: names.clone(),
             skipped_columns: loaded.skipped.clone(),
             lines_above_header: loaded.lines_above_header,
+            sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -1416,6 +1437,9 @@ impl ScanReport {
                 self.lines_above_header
             );
         }
+        if !self.sheets.is_empty() {
+            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
+        }
         if !self.skipped_columns.is_empty() {
             let _ = writeln!(
                 s,
@@ -1473,6 +1497,9 @@ impl ScanReport {
         }
         let (copies, main): (Vec<&DerivedJson>, Vec<&DerivedJson>) =
             self.derived.iter().partition(|d| d.copy_of.is_some());
+        if main.is_empty() {
+            let _ = writeln!(s, "No derived columns found other than copies.");
+        }
         let width = main
             .iter()
             .map(|d| d.column.chars().count())
@@ -1772,11 +1799,7 @@ impl FitReport {
                     max_abs_error: c.max_abs_error,
                     exact: c.exact,
                     within_1pct: c.within_1pct,
-                    known: KnownJson::identify(
-                        &|x: &[f64]| c.expr.eval_row(x, &[]),
-                        inputs,
-                        target,
-                    ),
+                    known: known_candidate(&c.expr, inputs, target),
                 })
                 .collect(),
         }

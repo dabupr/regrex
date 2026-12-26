@@ -30,6 +30,51 @@ fill_table to fill the empty cells of computed columns (it returns the changed c
 writes no file), and check_units to see whether a formula is dimensionally consistent. \
 Formulas use + - * / ^, div, mod, sqrt, exp, log, sin, cos, and the constants pi and e.";
 
+/// A path as an assistant may write it, made a file path: spaces around it
+/// trimmed, a `file://` URI (MCP roots are written so) turned into its path
+/// with `%20` and the like decoded, and a leading `~` read as the home
+/// folder. The result is checked against the allowed folders like any
+/// other path.
+fn as_written(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let text = text.trim();
+    let text = match text.strip_prefix("file://") {
+        // `file://localhost/x` or `file:///x`.
+        Some(rest) => percent_decoded(rest.strip_prefix("localhost").unwrap_or(rest)),
+        None => text.to_string(),
+    };
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match (text.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(text),
+    }
+}
+
+/// `text` with its `%XX` escapes decoded; left as it is when they do not
+/// make UTF-8.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
 /// Which files the server may open: those inside the allowed folders, up to
 /// a size limit. Paths are resolved (`..` and symbolic links) before they are
 /// compared, so neither leads out of an allowed folder.
@@ -70,6 +115,8 @@ impl Access {
 
     /// The resolved path of `path`, when the server may open it.
     fn check(&self, path: &Path) -> Result<PathBuf, String> {
+        let written = as_written(path);
+        let path = written.as_path();
         let outside = || {
             let dirs: Vec<String> = self
                 .allowed
@@ -428,11 +475,53 @@ fn guard_tool_call(id: Value, run: impl FnOnce() -> Value) -> Value {
     }
 }
 
+/// An error for an argument that `tool` does not take, such as `colums`:
+/// it would be left out without a word, and the call would do something
+/// else than the model meant.
+fn unknown_argument(tool: &str, args: &Value) -> Option<ToolError> {
+    let tools = tools();
+    let schema = tools
+        .as_array()?
+        .iter()
+        .find(|t| t["name"] == tool)?
+        .get("inputSchema")?
+        .get("properties")?
+        .as_object()?;
+    let known: Vec<String> = schema.keys().cloned().collect();
+    let key = args
+        .as_object()?
+        .keys()
+        .find(|k| !schema.contains_key(*k))?;
+    let hint = regrex_io::own_formula::likely_column(key, &known)
+        .map(|k| format!(" (did you mean {k:?}?)"))
+        .unwrap_or_default();
+    Some(ToolError::Failed(format!(
+        "{tool} takes no argument {key:?}{hint}. It takes: {}",
+        known.join(", ")
+    )))
+}
+
+/// A `report` written as a string of JSON, as models often pass an object
+/// they hold, made the object it holds.
+fn unquote_report(args: &mut Value) {
+    let Some(report) = args.get_mut("report") else {
+        return;
+    };
+    if let Some(parsed) = report
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_object)
+    {
+        *report = parsed;
+    }
+}
+
 /// The response to a `tools/call` request.
 fn tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let args = params.get("arguments").cloned().unwrap_or(json!({}));
-    match call_tool(name, &args, access, call) {
+    let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+    unquote_report(&mut args);
+    match unknown_argument(name, &args).map_or_else(|| call_tool(name, &args, access, call), Err) {
         Ok(result) => success(
             id,
             json!({
@@ -461,7 +550,7 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 
 fn tools() -> Value {
     let file = json!({
-        "path": { "type": "string", "description": "Path to a CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). Units can be written in headers, as in \"time (s)\"." },
+        "path": { "type": "string", "description": "Path to a CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). A gzipped file (data.csv.gz) is read as the file inside. Units can be written in headers, as in \"time (s)\"." },
         "sheet": { "type": "string", "description": "Sheet of a spreadsheet, or table of a SQLite database, to read (default: the first one)." },
         "with": { "type": "string", "description": "Optional path to a second file whose rows are matched with those of the first on the columns both have (text or whole numbers, such as a line, a track and a chainage), so relations between the two files are found. When they share no such column but both give coordinates (x and y columns, or a WKT POINT), each row of the smaller file is matched to the nearest point of the other (switches to the track they sit on). A column whose name is in both files gets the second file's name after it. How the rows were matched is in `joined`." },
         "ignore": { "type": "array", "items": { "type": "string" }, "description": "Columns to ignore, for example IDs." },
@@ -521,6 +610,7 @@ fn tools() -> Value {
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "Columns to use as inputs (default: all others)." },
                     "max_size": { "type": "integer", "minimum": 1, "maximum": 9, "description": "Maximum formula size (default 7)." },
                     "results": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Number of formulas to return (default 10)." },
+                    "time_limit_s": { "type": "number", "exclusiveMinimum": 0, "description": "Optional time limit in seconds: the search stops then and returns the best formulas found so far, with partial (reason time_limit). On many rows and inputs a fit can take minutes; give inputs to make it faster." },
                 })),
                 "required": ["path", "target"],
             },
@@ -672,8 +762,13 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             };
             let with_export = |derived: &[regrex_core::DerivedColumn], mut value: Value| -> Value {
                 if let Some(target) = export {
-                    value["export"] =
-                        regrex_io::export::to_json(&opened.loaded, derived, target, &table_name);
+                    value["export"] = regrex_io::export::to_json(
+                        &opened.loaded,
+                        derived,
+                        target,
+                        &table_name,
+                        opened.joined.as_ref(),
+                    );
                 }
                 value
             };
@@ -809,7 +904,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             Ok(value)
         }
         "describe_table" => {
-            let (path, opened) = load(args, access)?;
+            let (path, opened) = load_with(args, access, regrex_io::open::open_any)?;
             to_value(&regrex_io::describe::Description::new(
                 &path,
                 &opened.loaded,
@@ -817,18 +912,37 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             ))
         }
         "fit_formula" => {
+            let time_limit = number(args, "time_limit_s")?;
+            let stop = match time_limit {
+                Some(t) if t > 0.0 && t.is_finite() => call
+                    .stop
+                    .clone()
+                    .with_time_limit(std::time::Duration::from_secs_f64(t)),
+                Some(t) => return Err(format!("time_limit_s must be above 0, got {t}").into()),
+                None => call.stop.clone(),
+            };
             let (_, opened) = load(args, access)?;
             let loaded = opened.loaded;
+            let started = std::time::Instant::now();
             let report = fit_column(
                 &loaded,
                 &string(args, "target")?,
                 &strings(args, "inputs")?,
                 size(args, "max_size", 7, 9)?,
                 size(args, "results", 10, 50)?,
-                &call.stop,
-                false,
+                &stop,
+                true,
             )?;
-            to_value(&report)
+            let timed_out = time_limit.is_some_and(|t| started.elapsed().as_secs_f64() >= t);
+            if stop.is_stopped() && !timed_out {
+                // Cancelled: what was found so far would look finished.
+                return Err("cancelled".to_string().into());
+            }
+            let mut value = to_value(&report)?;
+            if stop.is_stopped() {
+                value["partial"] = json!({ "reason": "time_limit" });
+            }
+            Ok(value)
         }
         "fit_values" => fit_values(args, call),
         "check_formula" => {
@@ -1013,6 +1127,16 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
 }
 
 fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), ToolError> {
+    load_with(args, access, regrex_io::open)
+}
+
+/// Opens with `open`: [`regrex_io::open()`], or [`regrex_io::open::open_any`]
+/// to describe a table that may have no numbers.
+fn load_with(
+    args: &Value,
+    access: &Access,
+    open: regrex_io::open::OpenFn,
+) -> Result<(String, regrex_io::Opened), ToolError> {
     let path = PathBuf::from(string(args, "path")?);
     let sheet = optional_string(args, "sheet")?;
     let with = optional_string(args, "with")?;
@@ -1025,7 +1149,7 @@ fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), To
         None => None,
     };
     regrex_io::open::check_sheet(&path, sheet.as_deref())?;
-    let opened = regrex_io::open(
+    let opened = open(
         &resolved,
         sheet.as_deref(),
         with.as_deref(),
@@ -1074,6 +1198,8 @@ fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, ToolError> {
 fn strings(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
+        // One name for a list of one, as a model may write it.
+        Some(Value::String(one)) => Ok(vec![one.clone()]),
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| v.as_str().map(str::to_owned))
@@ -1088,6 +1214,12 @@ fn strings(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
 fn number(args: &Value, key: &str) -> Result<Option<f64>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
+        // A number written as text (`"10"`), as a model may write it.
+        Some(Value::String(text)) => text
+            .trim()
+            .parse::<f64>()
+            .map(Some)
+            .map_err(|_| ToolError::Failed(format!("{key:?} must be a number"))),
         Some(v) => v
             .as_f64()
             .map(Some)
@@ -1840,6 +1972,83 @@ mod tests {
             json!({ "path": path, "progressive": true, "quick": true }),
         );
         assert_eq!(r["isError"], true);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn paths_are_read_as_an_assistant_writes_them() {
+        assert_eq!(
+            as_written(Path::new(" data.csv ")),
+            PathBuf::from("data.csv")
+        );
+        assert_eq!(
+            as_written(Path::new("file:///srv/my%20data/a.csv")),
+            PathBuf::from("/srv/my data/a.csv")
+        );
+        assert_eq!(
+            as_written(Path::new("file://localhost/srv/a.csv")),
+            PathBuf::from("/srv/a.csv")
+        );
+        if let Some(home) = std::env::var_os("HOME") {
+            assert_eq!(
+                as_written(Path::new("~/a.csv")),
+                PathBuf::from(home).join("a.csv")
+            );
+        }
+        // Not a home folder: `~x` and a bad escape stay as written.
+        assert_eq!(as_written(Path::new("~x/a.csv")), PathBuf::from("~x/a.csv"));
+        assert_eq!(percent_decoded("100%"), "100%");
+        assert_eq!(percent_decoded("a%zzb"), "a%zzb");
+    }
+
+    #[test]
+    fn a_time_limit_stops_a_fit_with_what_it_found() {
+        let path = noise_file("fit-limit", 50, 3);
+        let r = call(
+            "fit_formula",
+            json!({ "path": path.to_str().unwrap(), "target": "c0", "time_limit_s": 1e-9 }),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        assert_eq!(
+            r["structuredContent"]["partial"]["reason"], "time_limit",
+            "{r}"
+        );
+        let r = call(
+            "fit_formula",
+            json!({ "path": path.to_str().unwrap(), "target": "c0", "time_limit_s": 0 }),
+        );
+        assert_eq!(r["isError"], true);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arguments_written_loosely_are_read() {
+        let mut args = json!({ "report": "{\"derived\": []}" });
+        unquote_report(&mut args);
+        assert_eq!(args["report"], json!({ "derived": [] }));
+        let mut args = json!({ "report": "not json" });
+        unquote_report(&mut args);
+        assert_eq!(args["report"], "not json");
+        // One name for a list, and a number written as text, are read too.
+        let args = json!({ "columns": "vat", "time_limit_s": "10" });
+        assert_eq!(
+            strings(&args, "columns").ok(),
+            Some(vec!["vat".to_string()])
+        );
+        assert_eq!(number(&args, "time_limit_s").ok(), Some(Some(10.0)));
+        assert!(number(&json!({ "t": "soon" }), "t").is_err());
+    }
+
+    #[test]
+    fn an_argument_the_tool_does_not_take_is_an_error() {
+        let path = noise_file("unknown-arg", 20, 2);
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path.to_str().unwrap(), "colums": ["c0"] }),
+        );
+        assert_eq!(r["isError"], true, "{r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("did you mean \"columns\""), "{text}");
         std::fs::remove_file(path).unwrap();
     }
 

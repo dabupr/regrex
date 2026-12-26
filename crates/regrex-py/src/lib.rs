@@ -280,6 +280,33 @@ fn library_json(domain: Option<String>) -> PyResult<String> {
     serde_json::to_string(&list).map_err(value_error)
 }
 
+/// scan_rows(header, rows, source, options) -> JSON
+///
+/// Like scan, for a table given as text cells (a data frame with dates,
+/// text or yes/no columns), read as a CSV file with that header would be.
+#[pyfunction]
+#[pyo3(signature = (header, rows, source, options=None))]
+fn scan_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    source: String,
+    options: Option<Options>,
+) -> PyResult<String> {
+    let options = options.unwrap_or_default();
+    let config = scan_config(&options)?;
+    let target = export_target(&options)?;
+    let agent = agent_format(&options)?;
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    if loaded.table.columns.is_empty() {
+        return Err(value_error("no numeric columns found"));
+    }
+    let scanned = run_scan(py, &loaded, &config, &options)?;
+    render(
+        &loaded, &source, &scanned, &options, agent, None, None, target, "data",
+    )
+}
+
 /// scan_file(path, sheet, ignore, with_path, quick, sample, options) -> JSON
 #[pyfunction]
 #[pyo3(signature = (path, sheet=None, ignore=Vec::new(), with_path=None, quick=false, sample=None, options=None))]
@@ -362,23 +389,26 @@ fn open_file(
             )));
         }
     }
-    if let Some(sheet) = sheet {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(
-            ext.as_str(),
-            "csv" | "tsv" | "txt" | "json" | "ndjson" | "jsonl" | "parquet" | "arrow" | "feather"
-        ) {
-            return Err(value_error(format!(
-                "{} has no sheets (sheet {sheet:?} was given); sheets apply to spreadsheets (.xlsx, .xls, .ods) and tables to SQLite databases",
-                path.display()
+    regrex_io::open::check_sheet(path, sheet).map_err(value_error)?;
+    regrex_io::open(path, sheet, with, ignore).map_err(value_error)
+}
+
+/// [`open_file`] for a table that may have no numeric column, to describe.
+fn open_file_any(
+    path: &std::path::Path,
+    sheet: Option<&str>,
+    with: Option<&std::path::Path>,
+) -> PyResult<regrex_io::open::Opened> {
+    for p in std::iter::once(path).chain(with) {
+        if !p.exists() {
+            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
+                "no such file: {}",
+                p.display()
             )));
         }
     }
-    regrex_io::open(path, sheet, with, ignore).map_err(value_error)
+    regrex_io::open::check_sheet(path, sheet).map_err(value_error)?;
+    regrex_io::open::open_any(path, sheet, with, &[]).map_err(value_error)
 }
 
 /// Whether the options ask for the agent report.
@@ -446,7 +476,8 @@ fn render(
         value["partial"] = serde_json::json!({ "reason": "time_limit", "not_searched": names });
     }
     if let Some(target) = target {
-        value["export"] = regrex_io::export::to_json(loaded, &scanned.derived, target, table_name);
+        value["export"] =
+            regrex_io::export::to_json(loaded, &scanned.derived, target, table_name, joined);
     }
     serde_json::to_string_pretty(&value).map_err(value_error)
 }
@@ -466,6 +497,34 @@ fn fill_file_json(
     overwrite: bool,
     min_confidence: String,
 ) -> PyResult<String> {
+    let opened = open_file(&path, sheet.as_deref(), None, &ignore)?;
+    fill_loaded(py, &opened.loaded, report, overwrite, min_confidence)
+}
+
+/// fill_rows(header, rows, report, overwrite, min_confidence) -> JSON
+///
+/// Like fill_file, for a table given as text cells (a data frame).
+#[pyfunction]
+#[pyo3(signature = (header, rows, report=None, overwrite=false, min_confidence="likely".to_string()))]
+fn fill_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    report: Option<String>,
+    overwrite: bool,
+    min_confidence: String,
+) -> PyResult<String> {
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    fill_loaded(py, &loaded, report, overwrite, min_confidence)
+}
+
+fn fill_loaded(
+    py: Python<'_>,
+    loaded: &regrex_io::Loaded,
+    report: Option<String>,
+    overwrite: bool,
+    min_confidence: String,
+) -> PyResult<String> {
     use regrex_core::confidence::Confidence;
     let min_confidence = match min_confidence.as_str() {
         "sure" => Confidence::Sure,
@@ -480,8 +539,6 @@ fn fill_file_json(
     let saved: Option<serde_json::Value> = report
         .map(|r| serde_json::from_str(&r).map_err(value_error))
         .transpose()?;
-    let opened = regrex_io::open(&path, sheet.as_deref(), None, &ignore).map_err(value_error)?;
-    let loaded = &opened.loaded;
     let derived = match &saved {
         Some(saved) => regrex_io::recheck::saved_derived(loaded, saved).map_err(value_error)?,
         None => {
@@ -567,12 +624,43 @@ fn describe_file_json(
     sheet: Option<String>,
     with_path: Option<std::path::PathBuf>,
 ) -> PyResult<String> {
-    let opened = open_file(&path, sheet.as_deref(), with_path.as_deref(), &[])?;
+    let opened = open_file_any(&path, sheet.as_deref(), with_path.as_deref())?;
     let source = path.display().to_string();
     Ok(py.detach(|| {
         regrex_io::describe::Description::new(&source, &opened.loaded, opened.joined.as_ref())
             .to_json()
     }))
+}
+
+/// describe_rows(header, rows, source) -> JSON
+///
+/// Like describe_file, for a table given as text cells.
+#[pyfunction]
+fn describe_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    source: String,
+) -> PyResult<String> {
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    Ok(py.detach(|| regrex_io::describe::Description::new(&source, &loaded, None).to_json()))
+}
+
+/// split_header(header) -> (name, unit or None)
+///
+/// A header as a file is read: `vat (EUR)` is the column `vat` in euros.
+/// A header with no unit comes back whole.
+#[pyfunction]
+fn split_header(header: &str) -> (String, Option<String>) {
+    let (name, unit) = regrex_core::units::split_header(header);
+    match unit {
+        Some(_) => {
+            let rest = header.trim()[name.len()..].trim();
+            let text = rest[1..rest.len() - 1].trim().to_string();
+            (name, Some(text))
+        }
+        None => (header.to_string(), None),
+    }
 }
 
 fn scan_config(options: &Options) -> PyResult<ScanConfig> {
@@ -756,6 +844,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(describe_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;
@@ -764,5 +855,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate, m)?)?;
     m.add_function(wrap_pyfunction!(library_json, m)?)?;
+    m.add_function(wrap_pyfunction!(split_header, m)?)?;
     Ok(())
 }

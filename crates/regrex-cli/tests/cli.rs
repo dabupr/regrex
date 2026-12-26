@@ -95,6 +95,12 @@ fn scan_xlsx_gives_the_same_result() {
     let csv = scan_json("tests/invoices.csv");
     let xlsx = scan_json("tests/invoices.xlsx");
     assert_eq!(csv["derived"], xlsx["derived"]);
+    // A workbook saved under a .csv name is still read as a workbook.
+    let renamed = std::env::temp_dir().join(format!("regrex-xlsx-as-{}.csv", std::process::id()));
+    std::fs::copy("tests/invoices.xlsx", &renamed).unwrap();
+    let as_csv = scan_json(renamed.to_str().unwrap());
+    assert_eq!(csv["derived"], as_csv["derived"]);
+    std::fs::remove_file(&renamed).unwrap();
 }
 
 #[test]
@@ -134,6 +140,9 @@ fn helpful_errors() {
         "{stderr}"
     );
     assert!(stderr.contains("price"), "{stderr}");
+    let (ok, _, stderr) = regrex(&["fit", "tests/invoices.csv", "--target", "ttal"]);
+    assert!(!ok);
+    assert!(stderr.contains("did you mean \"total\"?"), "{stderr}");
 
     let (ok, _, stderr) = regrex(&["scan", "tests/missing.csv"]);
     assert!(!ok);
@@ -700,6 +709,19 @@ fn check_a_saved_report_on_a_new_file() {
         "{stdout}"
     );
 
+    // A renamed column: the columns new in the file are named.
+    let renamed = std::env::temp_dir().join(format!("regrex-renamed-{}.csv", std::process::id()));
+    let text = std::fs::read_to_string("tests/invoices.csv").unwrap();
+    let (head, rest) = text.split_once('\n').unwrap();
+    std::fs::write(&renamed, format!("{}\n{rest}", head.replace("vat", "tax"))).unwrap();
+    let (ok, stdout, stderr) = regrex(&["check", renamed.to_str().unwrap(), "--report", report]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("no numeric column \"vat\"; columns new in this file: tax"),
+        "{stdout}"
+    );
+    std::fs::remove_file(&renamed).unwrap();
+
     let (ok, _, stderr) = regrex(&[
         "check",
         "tests/invoices.csv",
@@ -922,6 +944,47 @@ fn fill_repairs_missing_cells_and_flags_wrong_ones() {
 }
 
 #[test]
+fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
+    // `net (EUR)` is the column `net`; `?` and `NA` stand for missing cells.
+    let path = std::env::temp_dir().join(format!("regrex-units-fill-{}.csv", std::process::id()));
+    let mut csv = String::from("net (EUR),vat (EUR)\n");
+    for i in 1..=40 {
+        let net = 7 * i;
+        let vat = match i {
+            5 => "?".to_string(),
+            9 => "NA".to_string(),
+            _ => format!("{:.2}", 0.21 * net as f64),
+        };
+        csv.push_str(&format!("{net},{vat}\n"));
+    }
+    std::fs::write(&path, csv).unwrap();
+    let out = path.with_file_name(format!("regrex-units-filled-{}.csv", std::process::id()));
+    let (ok, stdout, stderr) =
+        regrex(&["fill", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("vat = 0.21 * net: 2 filled"), "{stdout}");
+    let filled = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = filled.lines().collect();
+    assert_eq!(lines[0], "net (EUR),vat (EUR)");
+    assert_eq!(lines[5], "35,7.35", "{filled}");
+    assert_eq!(lines[9], "63,13.23", "{filled}");
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--export", "python"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("df[\"net (EUR)\"]"), "{stdout}");
+    // A column named as its header writes it, unit included.
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        path.to_str().unwrap(),
+        "--formula",
+        "vat (EUR) = rate * net",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("Fitted constants: rate = 0.21"), "{stdout}");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&out).unwrap();
+}
+
+#[test]
 fn fill_uses_a_saved_report_and_refuses_two_files() {
     let (path, original) = damaged_invoices("report");
     let report = path.with_file_name("report.json");
@@ -1023,4 +1086,136 @@ fn check_a_formula_you_suspect() {
     let (ok, _, stderr) = regrex(&["check", "tests/invoices.csv"]);
     assert!(!ok);
     assert!(stderr.contains("--formula"), "{stderr}");
+}
+
+/// Runs `regrex` with `input` on standard input.
+fn regrex_with_input(args: &[&str], input: &[u8]) -> (bool, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_regrex"))
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary runs");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_dash_reads_the_file_or_the_report_from_standard_input() {
+    let csv = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/invoices.csv")).unwrap();
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["scan", "-", "--ignore", "invoice", "--json"], &csv);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(derived(&report, "vat")["formula"], "0.21 * net");
+    let (ok, stdout, stderr) = regrex_with_input(
+        &["check", "tests/invoices.csv", "--report", "-"],
+        stdout.as_bytes(),
+    );
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("0.21 * net"), "{stdout}");
+}
+
+#[test]
+fn a_text_column_read_as_numbers_is_ignored_by_its_name() {
+    let mut csv = String::from("id,x,y\n");
+    for i in 0..30 {
+        csv.push_str(&format!("A{i:04},{i},{}\n", 2 * i + 1));
+    }
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["scan", "-", "--ignore", "id", "--json"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["columns"], serde_json::json!(["x", "y"]), "{stdout}");
+    assert_eq!(derived(&report, "y")["formula"], "2 * x + 1");
+}
+
+#[test]
+fn fit_names_a_known_formula_among_other_inputs() {
+    let mut csv = String::from("id,price,qty,total\n");
+    for i in 0..40 {
+        let (p, q) = (1.5 + (i * 7 % 13) as f64, 1 + i % 9);
+        csv.push_str(&format!("{i},{p},{q},{}\n", p * q as f64));
+    }
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["fit", "-", "--target", "total", "--json"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    let fit: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let best = &fit["candidates"][0];
+    assert_eq!(best["formula"], "price * qty", "{stdout}");
+    assert_eq!(best["known"]["id"], "line_total", "{stdout}");
+}
+
+#[test]
+fn describe_a_table_with_no_numbers() {
+    let csv = "name,city\nAnna,Girona\nJoan,Vic\n";
+    let (ok, stdout, stderr) = regrex_with_input(&["describe", "-"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.starts_with("-: 2 rows, 2 columns"), "{stdout}");
+    // A scan still says there is nothing to search.
+    let (ok, _, stderr) = regrex_with_input(&["scan", "-"], csv.as_bytes());
+    assert!(!ok);
+    assert!(stderr.contains("no numeric columns"), "{stderr}");
+}
+
+#[test]
+fn exported_formulas_of_two_files_say_how_they_were_matched() {
+    let dir = std::env::temp_dir().join(format!("regrex-export-join-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut a, mut b) = (String::from("id,qty,total\n"), String::from("id,price\n"));
+    for i in 0..40 {
+        let (p, q) = (1.5 + (i * 7 % 13) as f64, 1 + i % 9);
+        a.push_str(&format!("{i},{q},{}\n", p * q as f64));
+        b.push_str(&format!("{i},{p}\n"));
+    }
+    std::fs::write(dir.join("orders.csv"), a).unwrap();
+    std::fs::write(dir.join("prices.csv"), b).unwrap();
+    let path = |f: &str| dir.join(f).display().to_string();
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        &path("orders.csv"),
+        "--with",
+        &path("prices.csv"),
+        "--export",
+        "sql",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.starts_with("-- Found on orders with the columns of"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("matched on id"), "{stdout}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fill_with_the_report_of_another_file_says_so() {
+    let (ok, report, stderr) = regrex(&["scan", "tests/invoices.csv", "--json"]);
+    assert!(ok, "{stderr}");
+    let mut other = String::from("x,y\n");
+    for i in 0..30 {
+        other.push_str(&format!("{i},{}\n", 3 * i));
+    }
+    let dir = std::env::temp_dir().join(format!("regrex-fill-other-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = dir.join("invoices.json");
+    std::fs::write(&saved, report).unwrap();
+    let (ok, _, stderr) = regrex_with_input(
+        &["fill", "-", "--report", saved.to_str().unwrap()],
+        other.as_bytes(),
+    );
+    assert!(!ok);
+    assert!(
+        stderr.contains("none of the formulas of the report holds"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

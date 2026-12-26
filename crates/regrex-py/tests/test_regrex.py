@@ -49,6 +49,8 @@ def test_scan_file_reads_a_sqlite_table(tmp_path):
     report = regrex.scan_file(db, sheet="invoices", ignore=["invoice"])
     vat = next(d for d in report["derived"] if d["column"] == "vat")
     assert vat["formula"] == "0.21 * net"
+    # The other tables are named, for the next call.
+    assert report["sheets"] == ["customers", "invoices"]
 
 
 def test_scan_mapping_with_missing_values():
@@ -81,6 +83,43 @@ def test_scan_pandas_dataframe():
     df["b"] = df["a"] * 3 + 1
     report = regrex.scan(df)
     assert [d["formula"] for d in report["derived"] if d["column"] == "b"] == ["3 * a + 1"]
+
+
+def test_scan_dataframe_reads_dates_and_text_like_a_file():
+    pd = pytest.importorskip("pandas")
+    country = ["ES", "FR", "FR", "ES", "FR", "ES", "ES", "FR"] * 5
+    net = [10.0 + 7.3 * i for i in range(40)]
+    vat = [round((0.21 if c == "ES" else 0.2) * n, 2) for c, n in zip(country, net)]
+    df = pd.DataFrame(
+        {"country": country, "net": net, "vat": vat, "day": pd.date_range("2024-01-01", periods=40)}
+    )
+    report = regrex.scan(df)
+    assert report["category_columns"] == ["country"]
+    assert {"column": "day", "read_as": "dates as days since 1970-01-01"} in report["converted_columns"]
+    vat_formula = next(d for d in report["derived"] if d["column"] == "vat")
+    assert vat_formula["other"]["split"]["rule"] in ("country = FR", "country = ES")
+
+
+def test_describe_a_dataframe_like_its_file():
+    pd = pytest.importorskip("pandas")
+    path = str(DATA / "invoices.csv")
+    from_file = regrex.describe_file(path)
+    from_frame = regrex.describe(pd.read_csv(path))
+    assert from_frame["rows"] == from_file["rows"]
+    assert from_frame["structure"]["order"] == from_file["structure"]["order"]
+    assert [c["name"] for c in from_frame["columns"]] == [c["name"] for c in from_file["columns"]]
+    assert regrex.describe([{"a": 1}, {"a": 2, "b": 3}])["rows"] == 2
+
+
+def test_fill_a_dataframe_like_its_file():
+    pd = pytest.importorskip("pandas")
+    path = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
+    from_file = regrex.fill_file(str(path))
+    from_frame = regrex.fill(pd.read_csv(path))
+    assert from_frame["changes"] == from_file["changes"]
+    assert from_frame["changes_total"] == from_file["changes_total"] > 0
+    with pytest.raises(FileNotFoundError):
+        regrex.fill_file("no-such-file.csv")
 
 
 def test_errors_are_value_errors():
@@ -498,3 +537,31 @@ def test_scan_export_sql_and_bad_language():
     assert 'FROM "data"' in report["export"]["code"]
     with pytest.raises(ValueError):
         regrex.scan({"net": net, "vat": vat}, export="cobol")
+
+
+def test_scan_a_numpy_array():
+    np = pytest.importorskip("numpy")
+    x = np.arange(30.0)
+    data = np.column_stack([x, 3 * x + 2])
+    report = regrex.scan(data, columns=["x1"])
+    assert report["derived"][0]["formula"] == "3 * x0 + 2"
+    assert [c["name"] for c in regrex.describe(data)["columns"]] == ["x0", "x1"]
+
+
+def test_check_takes_the_column_in_the_formula():
+    data = {"net": [10.0, 20, 30, 40], "vat": [2.1, 4.2, 6.3, 8.4]}
+    assert regrex.check(data, "vat = 0.21 * net")["matched_rows"] == 4
+    with pytest.raises(ValueError, match="names no column"):
+        regrex.check(data, "0.21 * net")
+
+
+def test_units_in_the_column_names_of_a_table_are_read_as_in_a_file():
+    data = {
+        "net (EUR)": [10.0, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+        "vat (EUR)": [2.1, 4.2, 6.3, 8.4, 10.5, 12.6, 14.7, 16.8, 18.9, 21.0],
+    }
+    report = regrex.scan(data)
+    assert report["columns"] == ["net", "vat"]
+    assert report["derived"][0]["formula"] in ("0.21 * net", "4.7619 * vat")
+    assert regrex.check(data, "vat = rate * net")["formula"] == "0.21 * net"
+    assert regrex.check(data, "vat (EUR)", "0.21 * net")["matched_rows"] == 10

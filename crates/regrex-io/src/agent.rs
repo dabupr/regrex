@@ -45,6 +45,10 @@ pub struct AgentReport {
     /// first row after the header.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// The sheets of a workbook, or the tables of a database, when it has
+    /// more than one: the others can be read with `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<String>,
     /// Every column of the file, in order.
     pub columns: Vec<AgentColumn>,
     /// How the table is laid out: groups, order and what each column is
@@ -330,6 +334,7 @@ impl AgentReport {
             file: file.to_string(),
             rows: table.n_rows(),
             lines_above_header: loaded.lines_above_header,
+            sheets: crate::other_sheets(loaded),
             columns: out_columns,
             structure: StructureJson::new(table),
             text_relations: TextRelationJson::all(loaded),
