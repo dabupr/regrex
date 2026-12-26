@@ -148,7 +148,11 @@ fn tokenize(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
             continue;
         }
         if c.is_alphabetic() || c == '_' {
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            // `#` inside a name, for the columns Regrex reads from text:
+            // `id#num` is the number in `id`, as reports write it.
+            while i < chars.len()
+                && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '#')
+            {
                 i += 1;
             }
             out.push((Token::Name(chars[start..i].iter().collect()), start));
@@ -434,6 +438,12 @@ mod tests {
         // reference display.
         assert_eq!(a.to_string(), "0.5 * x0 * x1^2");
         assert_eq!(a.eval_row(&[3.0, 4.0], &[]), b.eval_row(&[3.0, 4.0], &[]));
+    }
+
+    #[test]
+    fn reads_a_name_with_a_hash_as_reports_write_it() {
+        let e = parse_expr("60 * id#num + 1", &["id#num"]).unwrap();
+        assert_eq!(e.eval_row(&[2.0], &[]), 121.0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Type stubs for the native part of the package; the friendly API, with
 # documentation, is in __init__.py. Functions return JSON strings.
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Tuple, Any, Dict, List, Optional, Sequence
 
 __version__: str
 
@@ -22,6 +22,22 @@ def scan_json(
     source: str = "<data>",
     decimals: Optional[Sequence[Optional[int]]] = None,
     options: Optional[Dict[str, Any]] = None,
+) -> str: ...
+def scan_rows_json(
+    header: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    source: str = "<data>",
+    options: Optional[Dict[str, Any]] = None,
+) -> str: ...
+def describe_rows_json(
+    header: Sequence[str], rows: Sequence[Sequence[str]], source: str
+) -> str: ...
+def fill_rows_json(
+    header: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    report: Optional[str] = None,
+    overwrite: bool = False,
+    min_confidence: str = "likely",
 ) -> str: ...
 def scan_file_json(
     path: str,
@@ -71,3 +87,4 @@ def check_json(
 ) -> str: ...
 def evaluate(names: Sequence[str], columns: Sequence[Sequence[float]], formula: str) -> List[float]: ...
 def library_json(domain: Optional[str] = None) -> str: ...
+def split_header(header: str) -> Tuple[str, Optional[str]]: ...

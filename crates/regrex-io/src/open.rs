@@ -98,21 +98,36 @@ impl JoinedJson {
     }
 }
 
-/// Finds a numeric column by name, or by name ignoring case.
-pub fn column_index(table: &regrex_core::Table, name: &str) -> Result<usize, String> {
+/// The column named `name` exactly, or ignoring case.
+fn find_exact(table: &regrex_core::Table, name: &str) -> Option<usize> {
     table
         .names
         .iter()
-        .position(|n| n == name)
-        .or_else(|| {
+        .position(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Finds a numeric column by name, or by name ignoring case.
+pub fn column_index(table: &regrex_core::Table, name: &str) -> Result<usize, String> {
+    let find = |name: &str| {
+        table.names.iter().position(|n| n == name).or_else(|| {
             table
                 .names
                 .iter()
                 .position(|n| n.eq_ignore_ascii_case(name))
         })
+    };
+    // `vat (EUR)`, as the header writes it, is the column `vat`.
+    find(name)
+        .or_else(|| {
+            let (bare, unit) = regrex_core::units::split_header(name);
+            unit.and_then(|_| find(&bare))
+        })
         .ok_or_else(|| {
+            let guess = crate::own_formula::likely_column(name, &table.names)
+                .map(|c| format!("; did you mean {c:?}?"))
+                .unwrap_or_default();
             format!(
-                "no numeric column named {name:?} (columns: {})",
+                "no numeric column named {name:?}{guess} (columns: {})",
                 table.names.join(", ")
             )
         })
@@ -122,6 +137,38 @@ pub fn column_index(table: &regrex_core::Table, name: &str) -> Result<usize, Str
 /// with those of `with` on the columns both files have when it is given,
 /// and drops the `ignore`d columns.
 pub fn open(
+    path: &Path,
+    sheet: Option<&str>,
+    with: Option<&Path>,
+    ignore: &[String],
+) -> Result<Opened, String> {
+    let opened = open_any(path, sheet, with, ignore)?;
+    if opened.loaded.table.columns.is_empty() {
+        let loaded = &opened.loaded;
+        let others: Vec<&str> = loaded
+            .sheets
+            .iter()
+            .map(String::as_str)
+            .filter(|s| Some(*s) != sheet)
+            .collect();
+        if sheet.is_none() && others.len() > 1 {
+            return Err(format!(
+                "no numeric columns found in {:?}; choose another sheet or table: {}",
+                others[0],
+                others[1..].join(", ")
+            ));
+        }
+        return Err("no numeric columns found".into());
+    }
+    Ok(opened)
+}
+
+/// The signature of [`open`] and [`open_any`], for callers that pick one.
+pub type OpenFn = fn(&Path, Option<&str>, Option<&Path>, &[String]) -> Result<Opened, String>;
+
+/// Like [`open`], also for a table with no numeric column, which can still
+/// be described (its text columns, their roles and relations).
+pub fn open_any(
     path: &Path,
     sheet: Option<&str>,
     with: Option<&Path>,
@@ -140,27 +187,29 @@ pub fn open(
         loaded = both;
     }
     for name in ignore {
+        // A text column read as numbers (`id` as `id#num`, a point as
+        // `point#x` and `point#y`) is ignored by its own name too.
+        let inside: Vec<usize> = (0..loaded.table.names.len())
+            .rev()
+            .filter(|&c| {
+                let n = &loaded.table.names[c];
+                n.len() > name.len() + 1
+                    && n.is_char_boundary(name.len())
+                    && n[..name.len()].eq_ignore_ascii_case(name)
+                    && n[name.len()..].starts_with('#')
+            })
+            .collect();
+        if !inside.is_empty() && find_exact(&loaded.table, name).is_none() {
+            for c in inside {
+                loaded.table.remove_column(c);
+            }
+            continue;
+        }
         let index = column_index(&loaded.table, name)?;
         loaded.table.remove_column(index);
     }
-    if loaded.table.columns.is_empty() {
-        if loaded.rows.is_empty() && !loaded.header.is_empty() {
-            return Err("the file has column names but no rows of data".into());
-        }
-        let others: Vec<&str> = loaded
-            .sheets
-            .iter()
-            .map(String::as_str)
-            .filter(|s| Some(*s) != sheet)
-            .collect();
-        if sheet.is_none() && others.len() > 1 {
-            return Err(format!(
-                "no numeric columns found in {:?}; choose another sheet or table: {}",
-                others[0],
-                others[1..].join(", ")
-            ));
-        }
-        return Err("no numeric columns found".into());
+    if loaded.rows.is_empty() && !loaded.header.is_empty() {
+        return Err("the file has column names but no rows of data".into());
     }
     Ok(Opened { loaded, joined })
 }
@@ -190,6 +239,14 @@ pub fn check_sheet(path: &Path, sheet: Option<&str>) -> Result<(), String> {
         "arrow" | "feather" | "arrows" | "ipc" => "an Arrow file",
         _ => return Ok(()),
     };
+    // A workbook saved or renamed as `.csv` is read as the workbook it is.
+    let mut start = [0u8; 8];
+    let read = std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut start))
+        .unwrap_or(0);
+    if crate::looks_like_workbook(&start[..read]) {
+        return Ok(());
+    }
     Err(format!(
         "{} is {kind}, which has no sheets (sheet {sheet:?} was given); sheets apply to spreadsheets (.xlsx, .xls, .ods) and tables to SQLite databases",
         path.display()

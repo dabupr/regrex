@@ -75,7 +75,7 @@ Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix inc
 
 ## Files it reads
 
-CSV (comma, semicolon, tab or `|`; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
+CSV (comma, semicolon, tab or `|`; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`), each also gzipped (`data.csv.gz`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
 
 ## Web app
 
@@ -133,7 +133,7 @@ report = regrex.scan_file("examples/data/invoices.csv", ignore=["invoice"])
 for d in report["derived"]:
     print(d["column"], "=", d["formula"], d["exception_rows"])
 
-regrex.describe_file("track.parquet")                               # no search
+regrex.describe_file("track.parquet")                               # no search; regrex.describe(df) for a DataFrame
 regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 regrex.check_report("next_month.csv", report)                       # saved formulas on new data
 

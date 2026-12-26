@@ -48,7 +48,9 @@ __all__ = [
     "Regressor",
     "Check",
     "LibraryFormula",
+    "describe",
     "describe_file",
+    "fill",
     "fill_file",
     "ScanReport",
     "Description",
@@ -161,6 +163,11 @@ class ScanReport(_ScanReport, total=False):
     partial: Dict[str, Any]
     #: The formulas as code, when ``export`` was given.
     export: Dict[str, Any]
+    #: The sheets of a workbook or tables of a database, when it has more
+    #: than one.
+    sheets: List[str]
+    #: Lines (or sheet rows) above the header that were left out.
+    lines_above_header: int
 
 
 class _Description(TypedDict):
@@ -184,6 +191,12 @@ class Description(_Description, total=False):
 
     rules: List[Rule]
     joined: Joined
+    #: The sheets of a workbook or tables of a database, when it has more
+    #: than one.
+    sheets: List[str]
+    #: Lines (or sheet rows) above the header that were left out: a title,
+    #: a date, blank lines.
+    lines_above_header: int
 
 
 def _float(value: Any) -> float:
@@ -212,7 +225,34 @@ def _values(column: Any) -> "list[float]":
 
 
 def _columns(data: Any) -> "dict[str, list[float]]":
-    """Accepts a pandas/polars DataFrame or a mapping of name -> values."""
+    """The numeric columns of ``data``, named as a file would name them:
+    ``vat (EUR)`` is the column ``vat`` (see :func:`_header_units`)."""
+    cols = _raw_columns(data)
+    bare = {n: _native.split_header(n)[0] for n in cols}
+    if len(set(bare.values())) < len(bare):
+        return cols
+    return {bare[n]: v for n, v in cols.items()}
+
+
+def _header_units(data: Any) -> "dict[str, str]":
+    """The units written in the column names of ``data``, by bare name."""
+    if hasattr(data, "columns") and not isinstance(data, Mapping):
+        names = [str(n) for n in data.columns]
+    elif isinstance(data, Mapping):
+        names = [str(k) for k in data]
+    else:
+        return {}
+    out = {}
+    for n in names:
+        bare, unit = _native.split_header(n)
+        if unit is not None:
+            out[bare] = unit
+    return out
+
+
+def _raw_columns(data: Any) -> "dict[str, list[float]]":
+    """Accepts a pandas/polars DataFrame, a mapping of name -> values, a list
+    of records or a 2-D NumPy array."""
     if hasattr(data, "columns") and not isinstance(data, Mapping):
         # pandas and polars DataFrames
         out = {}
@@ -225,6 +265,10 @@ def _columns(data: Any) -> "dict[str, list[float]]":
         return out
     if isinstance(data, Mapping):
         return {str(k): _values(vs) for k, vs in data.items()}
+    if getattr(data, "ndim", None) == 2 and hasattr(data, "shape"):
+        # A 2-D NumPy array, as scikit-learn takes it: one column per input,
+        # named x0, x1, ... as Regressor names them.
+        return {f"x{c}": _values(data[:, c]) for c in range(data.shape[1])}
     if isinstance(data, Sequence) and data and all(isinstance(r, Mapping) for r in data):
         # Records, as JSON gives them: [{"net": 10, "vat": 2.1}, ...]. A key
         # missing from a row is an empty cell.
@@ -232,8 +276,92 @@ def _columns(data: Any) -> "dict[str, list[float]]":
         return {n: _values([r.get(n) for r in data]) for n in names}
     raise TypeError(
         "expected a DataFrame, a mapping of column name to values, "
-        "or a list of records (dicts)"
+        "a list of records (dicts) or a 2-D NumPy array"
     )
+
+
+def _path(path: Any) -> str:
+    """A path given as text or a ``Path``, with a leading ``~`` read as the
+    home folder."""
+    return os.path.expanduser(os.fspath(path))
+
+
+def _cell_text(v: Any) -> str:
+    """A cell as a CSV file would hold it: empty when missing."""
+    if v is None or type(v).__name__ in ("NAType", "NaTType"):
+        return ""
+    if isinstance(v, float):
+        return "" if math.isnan(v) else repr(v)
+    isoformat = getattr(v, "isoformat", None)
+    if isoformat is not None:
+        return isoformat(sep=" ") if hasattr(v, "hour") else isoformat()
+    return str(v)
+
+
+def _text_rows(data: Any, ignore: Sequence[str], units: Optional[Mapping[str, str]]):
+    """The header and text rows of a DataFrame that has columns other than
+    numbers (dates, text, categories), so that they are read as in a file;
+    None when every column is a number, which the faster numeric path
+    reads the same."""
+    if not hasattr(data, "columns") or isinstance(data, Mapping):
+        return None
+    names = [str(n) for n in data.columns if str(n) not in set(ignore)]
+    def numeric(name: Any) -> bool:
+        kind = getattr(getattr(data[name], "dtype", None), "kind", "O")
+        return kind in "biuf"
+    if all(numeric(n) for n in data.columns if str(n) in names):
+        return None
+    cols = [n for n in data.columns if str(n) in names]
+    values = []
+    for n in cols:
+        column = data[n]
+        to_list = getattr(column, "to_list", None)
+        cells = to_list() if to_list is not None else list(column)
+        texts = [_cell_text(v) for v in cells]
+        # Dates stored as midnight timestamps are dates, as a file has them.
+        if texts and all(t == "" or t.endswith(" 00:00:00") for t in texts) and any(texts):
+            texts = [t[:-9] for t in texts]
+        values.append(texts)
+    units = units or {}
+    header = [f"{n} ({units[n]})" if n in units else n for n in names]
+    rows = [list(r) for r in zip(*values)]
+    return header, rows
+
+
+def _all_text(data: Any):
+    """The header and text rows of any table :func:`scan` takes."""
+    if hasattr(data, "columns") and not isinstance(data, Mapping):
+        names = [str(n) for n in data.columns]
+        columns = [data[n] for n in data.columns]
+    elif isinstance(data, Mapping):
+        names = [str(k) for k in data]
+        columns = list(data.values())
+    elif getattr(data, "ndim", None) == 2 and hasattr(data, "shape"):
+        names = [f"x{c}" for c in range(data.shape[1])]
+        columns = [data[:, c] for c in range(data.shape[1])]
+    elif isinstance(data, Sequence) and data and all(isinstance(r, Mapping) for r in data):
+        names = list(dict.fromkeys(str(k) for r in data for k in r))
+        columns = [[r.get(n) for r in data] for n in names]
+    else:
+        raise TypeError(
+            "expected a DataFrame, a mapping of column name to values, "
+            "a list of records (dicts) or a 2-D NumPy array"
+        )
+    values = []
+    for column in columns:
+        to_list = getattr(column, "to_list", None) or getattr(column, "tolist", None)
+        cells = to_list() if to_list is not None else list(column)
+        texts = [_cell_text(v) for v in cells]
+        if texts and any(texts) and all(t == "" or t.endswith(" 00:00:00") for t in texts):
+            texts = [t[:-9] for t in texts]
+        values.append(texts)
+    lengths = {len(v) for v in values}
+    if len(lengths) > 1:
+        raise ValueError(
+            "every column must have as many values: "
+            + ", ".join(f"{n!r} has {len(v)}" for n, v in zip(names, values))
+        )
+    return names, [list(r) for r in zip(*values)]
 
 
 def _options(
@@ -366,7 +494,9 @@ def scan(
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
-    ``data`` is a DataFrame or a mapping of column name to values. Returns a
+    ``data`` is a DataFrame, a mapping of column name to values, a list of
+    records or a 2-D NumPy array (columns ``x0``, ``x1``, ... as in
+    :class:`Regressor`). Returns a
     report whose ``derived`` list holds, for each derived column, its
     ``formula``, ``matched_rows``, ``checked_rows`` and the ``exception_rows``
     that break it (counted from 1).
@@ -393,8 +523,32 @@ def scan(
     column; several times slower). ``max_size`` (1 to 9) and
     ``max_formulas`` change it further.
     """
+    options = dict(
+        depth=depth,
+        min_match=min_match,
+        max_size=max_size,
+        tolerance=tolerance,
+        max_formulas=max_formulas,
+        max_inputs=max_inputs,
+        max_params=max_params,
+        operators=operators,
+        library_only=library_only,
+        domain=domain,
+        export=export,
+        columns=columns,
+        time_limit=time_limit,
+        format=format,
+    )
+    # Dates, text and categories are read as in a file: dates as numbers,
+    # text as the categories that tell formulas apart.
+    text = None if decimals else _text_rows(data, ignore, units)
+    if text is not None:
+        header, rows = text
+        return json.loads(_native.scan_rows_json(header, rows, "<data>", _options(**options)))
     cols = _columns(data)
-    names = [n for n in cols if n not in set(ignore)]
+    ignored = {_native.split_header(n)[0] for n in ignore} | set(ignore)
+    names = [n for n in cols if n not in ignored]
+    units = {**_header_units(data), **(units or {})}
     unit_list = [units.get(n) for n in names] if units else None
     decimal_list = [decimals.get(n) for n in names] if decimals else None
     report = _native.scan_json(
@@ -451,7 +605,8 @@ def scan_file(
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
-    .feather) or a SQLite database (.sqlite, .db).
+    .feather) or a SQLite database (.sqlite, .db), gzipped or not
+    (``data.csv.gz``).
 
     ``sheet`` picks the sheet of a spreadsheet or the table of a database
     (default: the first one). Units can be given in the headers, as in
@@ -476,10 +631,10 @@ def scan_file(
     :class:`FileNotFoundError`.
     """
     report = _native.scan_file_json(
-        str(path),
+        _path(path),
         sheet,
         list(ignore),
-        None if with_ is None else str(with_),
+        None if with_ is None else _path(with_),
         quick,
         sample,
         _options(
@@ -529,12 +684,12 @@ def fit_file(
     ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``.
     """
     out = _native.fit_file_json(
-        str(path),
+        _path(path),
         target,
         list(inputs or ()),
         sheet,
         list(ignore),
-        None if with_ is None else str(with_),
+        None if with_ is None else _path(with_),
         max_size,
         results,
         time_limit,
@@ -563,13 +718,13 @@ def check_report(
     """
     if isinstance(report, (str, os.PathLike)):
         name = str(report)
-        with open(report, encoding="utf-8") as f:
+        with open(_path(report), encoding="utf-8") as f:
             text = f.read()
     else:
         name = "report"
         text = json.dumps(report)
     out = _native.check_report_json(
-        str(path), text, name, sheet, None if with_ is None else str(with_)
+        _path(path), text, name, sheet, None if with_ is None else _path(with_)
     )
     return json.loads(out)
 
@@ -606,14 +761,35 @@ def fill_file(
     """
     text = None
     if isinstance(report, (str, os.PathLike)):
-        with open(report, encoding="utf-8") as f:
+        with open(_path(report), encoding="utf-8") as f:
             text = f.read()
     elif report is not None:
         text = json.dumps(report)
     out = _native.fill_file_json(
-        str(path), text, sheet, list(ignore), overwrite, min_confidence
+        _path(path), text, sheet, list(ignore), overwrite, min_confidence
     )
     return json.loads(out)
+
+
+def fill(
+    data: Any,
+    *,
+    report: Any = None,
+    overwrite: bool = False,
+    min_confidence: str = "likely",
+) -> Dict[str, Any]:
+    """Like :func:`fill_file`, for a DataFrame, a mapping of column name to
+    values or a list of records: the same ``columns``, ``changes`` and
+    repaired ``header`` and ``rows`` (as text, written the way each column
+    writes its values). Nothing is changed in ``data``."""
+    text = None
+    if isinstance(report, (str, os.PathLike)):
+        with open(_path(report), encoding="utf-8") as f:
+            text = f.read()
+    elif report is not None:
+        text = json.dumps(report)
+    header, rows = _all_text(data)
+    return json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
 
 
 def describe_file(
@@ -631,9 +807,18 @@ def describe_file(
     ``sheet`` and ``with_`` are as in :func:`scan_file`.
     """
     report = _native.describe_file_json(
-        str(path), sheet, None if with_ is None else str(with_)
+        _path(path), sheet, None if with_ is None else _path(with_)
     )
     return json.loads(report)
+
+
+def describe(data: Any) -> Description:
+    """Like :func:`describe_file`, for a DataFrame, a mapping of column name
+    to values or a list of records: every column with its role, values and
+    range, the layout of the table and the relations between text columns,
+    without searching for formulas."""
+    header, rows = _all_text(data)
+    return json.loads(_native.describe_rows_json(header, rows, "<data>"))
 
 
 class _Check(TypedDict):
@@ -676,7 +861,7 @@ class LibraryFormula(TypedDict):
 def check(
     data: Any,
     column: str,
-    formula: str,
+    formula: Optional[str] = None,
     *,
     decimals: Optional[Mapping[str, int]] = None,
     tolerance: Optional[float] = None,
@@ -690,7 +875,8 @@ def check(
     from the values, or given in ``decimals``), or within ``tolerance``
     (``0.01`` = 1 %) for measured data.
 
-    The formula may start with the column, as in ``"vat = 0.21 * net"``.
+    The formula may start with the column, as in ``"vat = 0.21 * net"``,
+    and then the column can be left out: ``check(df, "vat = 0.21 * net")``.
     Names written in another case than their column (``Net``) are that
     column. A name fitted as a constant that looks like a misspelled column
     (``nett``) is listed in ``warnings`` and raised as a
@@ -700,6 +886,14 @@ def check(
     ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
     diagnosis of each in ``exceptions``.
     """
+    if formula is None:
+        column, sep, formula = column.partition("=")
+        if not sep:
+            raise ValueError(
+                f"{column.strip()!r} names no column: write the formula as "
+                '"vat = 0.21 * net", or give the column and the formula apart'
+            )
+        column = column.strip()
     cols = _columns(data)
     names = list(cols)
     decimal_list = [decimals.get(n) for n in names] if decimals else None

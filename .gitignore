@@ -1,4 +1,6 @@
 /target
+# Other build folders, such as target-main/ from a second checkout.
+/target-*/
 **/*.rs.bk
 node_modules/
 dist/
