@@ -314,12 +314,24 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadErr
 fn cell_text(c: &Data) -> String {
     match c {
         Data::Empty => String::new(),
-        Data::Float(f) => f.to_string(),
+        Data::Float(f) => excel_number_text(*f),
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => if *b { "1" } else { "0" }.to_string(),
         Data::DateTime(d) if d.is_datetime() => excel_date_text(d),
         other => other.to_string(),
     }
+}
+
+/// An Excel number as Excel shows it, to its 15 significant digits: a cell
+/// computed as 3 × 13.7 holds 41.099999999999994 and reads as 41.1. Without
+/// this the binary noise shows in the preview and counts as 15 decimals.
+fn excel_number_text(f: f64) -> String {
+    if !f.is_finite() {
+        return f.to_string();
+    }
+    format!("{f:.14e}")
+        .parse::<f64>()
+        .map_or_else(|_| f.to_string(), |g| g.to_string())
 }
 
 /// An Excel date as the text a CSV file would have, so that it is read as a
@@ -576,6 +588,20 @@ mod tests {
         // UTF-8 is read as it is.
         let loaded = load_bytes("a.csv", "descripció,preu\ncafè,1\n".as_bytes(), None).unwrap();
         assert_eq!(loaded.header, ["descripció", "preu"]);
+    }
+
+    #[test]
+    fn excel_numbers_are_read_to_the_digits_excel_shows() {
+        assert_eq!(super::excel_number_text(3.0 * 13.7), "41.1");
+        assert_eq!(super::excel_number_text(82.19999999999999), "82.2");
+        assert_eq!(super::excel_number_text(0.1 + 0.2), "0.3");
+        assert_eq!(super::excel_number_text(2.5), "2.5");
+        assert_eq!(super::excel_number_text(123456789.0), "123456789");
+        assert_eq!(
+            super::excel_number_text(1.2345678901234e-7),
+            "0.00000012345678901234"
+        );
+        assert_eq!(super::excel_number_text(f64::NAN), "NaN");
     }
 
     #[test]

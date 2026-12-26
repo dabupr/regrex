@@ -1925,8 +1925,18 @@ document.addEventListener("paste", (e) => {
   applyExampleAdvanced(undefined);
   void openFile("pasted cells", new TextEncoder().encode(text).buffer as ArrayBuffer);
 });
-ui.sheet.addEventListener("change", () => {
-  if (state) void openFile(state.name, state.bytes, ui.sheet.value, state.other);
+ui.sheet.addEventListener("change", async () => {
+  if (!state) return;
+  const chosen = ui.sheet.value;
+  const shown = state.sheet ?? state.info.sheets[0];
+  await openFile(state.name, state.bytes, chosen, state.other);
+  // A sheet that cannot be read leaves the one shown, and the list says so:
+  // a search would otherwise run on the sheet named in the list.
+  if (state.sheet !== chosen && shown !== undefined) {
+    ui.sheet.value = shown;
+    const why = ui.error.textContent?.replace(/^Could not read [^:]*: /, "").replace("in this file", `in the sheet "${chosen}"`) ?? "";
+    showError(`${why} The sheet "${shown}" is still shown.`);
+  }
 });
 ui.scan.addEventListener("click", () => void scanAll());
 ui.columnFilter.addEventListener("input", filterColumnPanel);

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 
 test("the chart legend counts the rows that follow apart from those that break", async ({ page }) => {
   await page.goto("./");
@@ -80,4 +81,17 @@ test("a saved report checked on another file lists what needs a look first", asy
   await page.locator("#saved-report").setInputFiles({ name: "invoices.regrex.json", mimeType: "application/json", buffer: saved });
   await expect(page.locator("#rechecked-summary")).toContainText("1 holds on fewer rows");
   await expect(page.locator(".rechecked > li").first()).toContainText("Holds on fewer rows");
+});
+
+test("an Excel workbook shows numbers as Excel does and keeps a readable sheet", async ({ page }) => {
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/sheets.xlsx", import.meta.url)));
+  // The cover sheet has no numbers: the data sheet opens.
+  await expect(page.locator("#sheet")).toHaveValue("Data");
+  // 3 × 13.7 is stored as 41.099999999999994 and shown as 41.1.
+  await expect(page.locator("#preview tbody tr").nth(2)).toContainText("41.1");
+  await expect(page.locator("#preview tbody tr").nth(2)).not.toContainText("41.0999");
+  await page.locator("#sheet").selectOption("Notes");
+  await expect(page.locator("#error")).toContainText('No numeric columns found in the sheet "Notes". The sheet "Data" is still shown.');
+  await expect(page.locator("#sheet")).toHaveValue("Data");
 });
