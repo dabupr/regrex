@@ -239,7 +239,7 @@ fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
     load_with(file, regrex_io::open)
 }
 
-/// [`load`] with `open`: [`regrex_io::open`], or
+/// [`load`] with `open`: [`regrex_io::open()`], or
 /// [`regrex_io::open::open_any`] for a table that may have no numbers.
 fn load_with(file: &FileArgs, open: regrex_io::open::OpenFn) -> Result<regrex_io::Opened, String> {
     regrex_io::open::check_sheet(&file.file, file.sheet.as_deref())?;

@@ -1130,7 +1130,7 @@ fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), To
     load_with(args, access, regrex_io::open)
 }
 
-/// Opens with `open`: [`regrex_io::open`], or [`regrex_io::open::open_any`]
+/// Opens with `open`: [`regrex_io::open()`], or [`regrex_io::open::open_any`]
 /// to describe a table that may have no numbers.
 fn load_with(
     args: &Value,
