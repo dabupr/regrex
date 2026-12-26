@@ -247,7 +247,7 @@ fn parse_bytes(
     Ok(if let Some(format) = Columnar::of(file_name, bytes) {
         (format.read(bytes, sheet)?, 0)
     } else if is_spreadsheet(file_name) || looks_like_workbook(bytes) {
-        (read_spreadsheet(bytes, sheet)?, 0)
+        read_spreadsheet(bytes, sheet)?
     } else if is_json(file_name) {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -415,7 +415,9 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
 
 type Parsed = (Vec<String>, TextRows, Vec<String>);
 
-fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadError> {
+/// The sheet's header, rows and sheet names, and the rows above its header
+/// that were left out (a title, a date, blank rows: see [`sheet_header_row`]).
+fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize), LoadError> {
     let mut workbook: Sheets<_> = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| err(format!("cannot open the spreadsheet: {e}")))?;
     let sheets = workbook.sheet_names().to_vec();
@@ -432,8 +434,30 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadErr
     let mut rows = range
         .rows()
         .map(|r| r.iter().map(cell_text).collect::<Vec<String>>());
+    let first: Vec<Vec<String>> = rows.by_ref().take(HEADER_LOOK + 3).collect();
+    let above = sheet_header_row(&first);
+    let mut rows = first.into_iter().skip(above).chain(rows);
     let header = rows.next().ok_or_else(|| err("the sheet is empty"))?;
-    Ok((header, rows.collect::<TextRows>(), sheets))
+    Ok(((header, rows.collect::<TextRows>(), sheets), above))
+}
+
+/// How many of the first rows of a sheet the header is looked for in.
+const HEADER_LOOK: usize = 30;
+
+/// The row of a sheet's header: the first one with two cells or more, when
+/// only rows of one cell (a title, a date) or blank ones are above it and the
+/// next row with cells has two or more too. 0 otherwise.
+fn sheet_header_row(rows: &[Vec<String>]) -> usize {
+    let filled = |r: &Vec<String>| r.iter().filter(|c| !c.trim().is_empty()).count();
+    let Some(i) = rows.iter().take(HEADER_LOOK).position(|r| filled(r) >= 2) else {
+        return 0;
+    };
+    let next = rows[i + 1..].iter().map(filled).find(|&m| m > 0);
+    if next.is_some_and(|m| m >= 2) {
+        i
+    } else {
+        0
+    }
 }
 
 /// The name in `names` that `wanted` means: the same name, or else the only
@@ -900,6 +924,24 @@ mod tests {
         let loaded = build_table(header, rows, Vec::new());
         assert!(loaded.table.columns[0][1].is_nan());
         assert_eq!(loaded.table.columns[1], vec![2.0, 4.0, 6.0]);
+    }
+
+    #[test]
+    fn title_rows_above_a_sheet_header_are_left_out() {
+        let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let rows = [
+            row(&["Sales report 2026", ""]),
+            row(&["", ""]),
+            row(&["net", "vat"]),
+            row(&["2", "0.42"]),
+        ];
+        assert_eq!(sheet_header_row(&rows), 2);
+        // A header in the first row stays there, even with empty cells.
+        assert_eq!(
+            sheet_header_row(&[row(&["net", "vat"]), row(&["2", ""])]),
+            0
+        );
+        assert_eq!(sheet_header_row(&rows[..1]), 0);
     }
 
     #[test]
