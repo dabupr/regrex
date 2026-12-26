@@ -1364,7 +1364,8 @@ function knownNode(k: Known): HTMLElement {
       "Source: ",
       source,
       " · ",
-      el("a", { href: `library.html#${encodeURIComponent(k.id)}` }, "See it in the library"),
+      // A new tab: leaving the page would lose the results.
+      el("a", { href: `library.html#${encodeURIComponent(k.id)}`, target: "_blank", rel: "noopener" }, "See it in the library"),
     ),
   );
   return el("details", { class: "known" }, el("summary", {}, el("span", { class: "badge" }, "Known formula"), ` ${k.name}`), body);

@@ -188,3 +188,15 @@ test("an error from the panel under the table is brought into view", async ({ pa
   await expect(page.locator("#error")).toContainText("has no column with the same name as one of the first file");
   await expect(page.locator("#error")).toBeInViewport();
 });
+
+test("the library opens in a new tab from the results, so they are kept", async ({ page, context }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const vat = page.locator('article[data-column="vat"]');
+  await expect(vat).toContainText("Known formula", { timeout: 45_000 });
+  await vat.getByText("Known formula").click();
+  const [library] = await Promise.all([context.waitForEvent("page"), vat.getByRole("link", { name: "See it in the library" }).click()]);
+  await expect(library).toHaveURL(/library\.html#tax_amount$/);
+  await expect(page.locator("#results")).toBeVisible();
+});
