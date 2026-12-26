@@ -660,27 +660,6 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
-/// `header` and `rows` without the columns that have no name and no
-/// value, such as the one a comma at the end of every line makes.
-fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, TextRows) {
-    let blank = |c: usize| {
-        let h = header[c].trim();
-        (h.is_empty() || h == format!("column{}", c + 1))
-            && rows
-                .iter()
-                .all(|r| r.get(c).unwrap_or("").trim().is_empty())
-    };
-    let keep: Vec<usize> = (0..header.len()).filter(|&c| !blank(c)).collect();
-    if keep.len() == header.len() || keep.is_empty() {
-        return (header, rows);
-    }
-    let mut kept = TextRows::new();
-    for r in rows.iter() {
-        kept.push(keep.iter().map(|&c| r.get(c).unwrap_or("")));
-    }
-    (keep.iter().map(|&c| header[c].clone()).collect(), kept)
-}
-
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
     let mut table = Table::default();
     let mut skipped = Vec::new();
@@ -759,6 +738,27 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         converted,
         lines_above_header: 0,
     }
+}
+
+/// `header` and `rows` without the columns that have no name and no
+/// value, such as the one a comma at the end of every line makes.
+fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, TextRows) {
+    let blank = |c: usize| {
+        let h = header[c].trim();
+        (h.is_empty() || h == format!("column{}", c + 1))
+            && rows
+                .iter()
+                .all(|r| r.get(c).unwrap_or("").trim().is_empty())
+    };
+    let keep: Vec<usize> = (0..header.len()).filter(|&c| !blank(c)).collect();
+    if keep.len() == header.len() || keep.is_empty() {
+        return (header, rows);
+    }
+    let mut kept = TextRows::new();
+    for r in rows.iter() {
+        kept.push(keep.iter().map(|&c| r.get(c).unwrap_or("")));
+    }
+    (keep.iter().map(|&c| header[c].clone()).collect(), kept)
 }
 
 #[cfg(test)]
