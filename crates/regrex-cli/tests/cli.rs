@@ -1087,3 +1087,39 @@ fn check_a_formula_you_suspect() {
     assert!(!ok);
     assert!(stderr.contains("--formula"), "{stderr}");
 }
+
+/// Runs `regrex` with `input` on standard input.
+fn regrex_with_input(args: &[&str], input: &[u8]) -> (bool, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_regrex"))
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary runs");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_dash_reads_the_file_or_the_report_from_standard_input() {
+    let csv = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/invoices.csv")).unwrap();
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["scan", "-", "--ignore", "invoice", "--json"], &csv);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(derived(&report, "vat")["formula"], "0.21 * net");
+    let (ok, stdout, stderr) = regrex_with_input(
+        &["check", "tests/invoices.csv", "--report", "-"],
+        stdout.as_bytes(),
+    );
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("0.21 * net"), "{stdout}");
+}

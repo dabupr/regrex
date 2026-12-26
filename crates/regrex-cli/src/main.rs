@@ -124,7 +124,8 @@ enum Command {
     Check {
         #[command(flatten)]
         file: FileArgs,
-        /// The saved report whose formulas are checked.
+        /// The saved report whose formulas are checked (`-` reads it from
+        /// standard input).
         #[arg(long, value_name = "REPORT", conflicts_with_all = ["formula", "target", "tolerance"])]
         report: Option<PathBuf>,
         /// A formula over the file's columns, such as `vat = 0.21 * net`.
@@ -153,7 +154,7 @@ enum Command {
         #[command(flatten)]
         file: FileArgs,
         /// Use the formulas of this saved report (`regrex scan --json` or
-        /// `--agent`) instead of scanning.
+        /// `--agent`) instead of scanning (`-` reads it from standard input).
         #[arg(long, value_name = "REPORT")]
         report: Option<PathBuf>,
         /// Where to write the repaired CSV.
@@ -194,7 +195,7 @@ enum Command {
 
 #[derive(Args)]
 struct FileArgs {
-    /// A CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). A gzipped file (data.csv.gz) is read as the file inside.
+    /// A CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). A gzipped file (data.csv.gz) is read as the file inside, and `-` reads standard input.
     file: PathBuf,
     /// Sheet of a spreadsheet, or table of a SQLite database, to read (default: the first one).
     #[arg(long)]
@@ -215,6 +216,14 @@ struct FileArgs {
 }
 
 fn main() -> ExitCode {
+    // Writing to a pipe whose reader has gone (`regrex scan ... | head`)
+    // ends the program as other command-line tools do, without a panic.
+    #[cfg(unix)]
+    // SAFETY: this runs first, before any thread is started, and restores
+    // the default action of a signal.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -242,16 +251,25 @@ fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
 
 pub(crate) use regrex_io::open::column_index;
 
+/// The saved report at `path`, or on standard input when it is `-`
+/// (`regrex scan a.csv --json | regrex check b.csv --report -`).
+fn read_report(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    let text = if path == std::path::Path::new("-") {
+        std::io::read_to_string(std::io::stdin())
+            .map_err(|e| format!("cannot read standard input: {e}"))?
+    } else {
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
+    };
+    serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))
+}
+
 /// Checks the formulas of the saved report at `report` on `loaded`.
 pub(crate) fn check_report(
     source: &str,
     loaded: &regrex_io::Loaded,
     report: &std::path::Path,
 ) -> Result<regrex_io::recheck::RecheckReport, String> {
-    let text = std::fs::read_to_string(report)
-        .map_err(|e| format!("cannot read {}: {e}", report.display()))?;
-    let saved: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} is not JSON: {e}", report.display()))?;
+    let saved = read_report(report)?;
     regrex_io::recheck::recheck(source, loaded, &saved, &report.display().to_string())
 }
 
@@ -888,13 +906,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let opened = load(&file)?;
             let loaded = &opened.loaded;
             let derived = match &report {
-                Some(path) => {
-                    let text = std::fs::read_to_string(path)
-                        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                    let saved: serde_json::Value = serde_json::from_str(&text)
-                        .map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
-                    regrex_io::recheck::saved_derived(loaded, &saved)?
-                }
+                Some(path) => regrex_io::recheck::saved_derived(loaded, &read_report(path)?)?,
                 None => scan_columns(loaded, &[], &ScanConfig::default(), &|_| {})?.derived,
             };
             let options = regrex_io::fill::FillOptions {

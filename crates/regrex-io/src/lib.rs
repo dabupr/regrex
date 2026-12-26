@@ -139,13 +139,33 @@ pub fn is_spreadsheet(file_name: &str) -> bool {
 
 /// Loads a file from disk. The first row must hold the column names.
 pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, LoadError> {
-    let bytes =
-        std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let (bytes, name) = if path == std::path::Path::new("-") {
+        // `-` is standard input, as in `head -n 1000 data.csv | regrex scan -`.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut bytes)
+            .map_err(|e| err(format!("cannot read standard input: {e}")))?;
+        let name = stdin_name(&bytes);
+        (bytes, name)
+    } else {
+        let bytes =
+            std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        (bytes, name)
+    };
     let ((header, rows, sheets), above) = parse_bytes(name, &bytes, sheet)?;
     // The file is read: only its cells are kept from here on.
     drop(bytes);
     finish(header, rows, sheets, above)
+}
+
+/// A file name for data read from standard input, which has none: JSON
+/// when it starts with `[` or `{`, else CSV. Binary formats (Parquet,
+/// Arrow, SQLite, workbooks, gzip) are told by their first bytes anyway.
+fn stdin_name(bytes: &[u8]) -> &'static str {
+    match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'[' | b'{') => "stdin.json",
+        _ => "stdin.csv",
+    }
 }
 
 /// Loads a table given as text cells, row by row, as a CSV file with that
@@ -966,6 +986,13 @@ mod tests {
         let loaded = load_bytes("data.csv.gz", &gz.finish().unwrap(), None).unwrap();
         assert_eq!(loaded.header, ["x", "y"]);
         assert_eq!(loaded.table.columns[1], vec![2.0, 4.0]);
+    }
+
+    #[test]
+    fn standard_input_is_read_as_json_or_csv() {
+        assert_eq!(stdin_name(b"  [{\"x\": 1}]"), "stdin.json");
+        assert_eq!(stdin_name(b"{\"x\": 1}\n{\"x\": 2}"), "stdin.json");
+        assert_eq!(stdin_name(b"x,y\n1,2\n"), "stdin.csv");
     }
 
     #[test]
