@@ -599,12 +599,6 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     let mut converted = Vec::new();
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
-    // Names already given, so that a repeated header (`a,a`) gets `a_2`:
-    // two columns of one name make formulas such as `a = 2 * a`.
-    let mut used: Vec<String> = Vec::new();
-    // The header too, so that a file written back (`regrex fill`) and the
-    // rows shown name the second column `a_2` as the report does.
-    let mut renamed: Vec<(usize, String)> = Vec::new();
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let parsed: Vec<Option<(f64, u32)>> = cells
@@ -626,17 +620,6 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         } else {
             name
         };
-        let name = if used.contains(&name) {
-            let new = (2..)
-                .map(|k| format!("{name}_{k}"))
-                .find(|n| !used.contains(n) && !header.contains(n))
-                .unwrap_or_else(|| name.clone());
-            renamed.push((c, header_name.replacen(&name, &new, 1)));
-            new
-        } else {
-            name
-        };
-        used.push(name.clone());
         let mut labels = None;
         let mut hidden = Vec::new();
         let (values, decimals, timestamp) = if non_empty > 0 && numeric * 10 >= non_empty * 9 {
@@ -675,10 +658,6 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         table.timestamps.push(timestamp);
         table.labels.push(labels);
         push_hidden(&mut table, &mut converted, header_name, hidden);
-    }
-    let mut header = header;
-    for (c, new) in renamed {
-        header[c] = new;
     }
     Loaded {
         table,
@@ -801,14 +780,6 @@ mod tests {
             assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
             assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
         }
-    }
-
-    #[test]
-    fn a_repeated_column_name_gets_a_number() {
-        let (header, rows) = parse_csv("a,a,b,a_2\n1,2,3,4\n2,4,6,8\n").unwrap();
-        let loaded = build_table(header, rows, Vec::new());
-        assert_eq!(loaded.table.names, vec!["a", "a_3", "b", "a_2"]);
-        assert_eq!(loaded.header, vec!["a", "a_3", "b", "a_2"]);
     }
 
     #[test]
