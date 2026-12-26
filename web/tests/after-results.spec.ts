@@ -43,3 +43,23 @@ test("a formula says how many rows of the file it could not check", async ({ pag
   await expect(c).toContainText("all 36 rows", { timeout: 45_000 });
   await expect(c.locator(".unchecked")).toContainText("4 rows not checked");
 });
+
+test("your own formula can be written as in a spreadsheet", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByText("Test your own formula").click();
+  const own = page.locator("#own");
+  const check = async (column: string, formula: string) => {
+    await page.locator("#own-column").selectOption(column);
+    await page.locator("#own-formula").fill(formula);
+    await page.getByRole("button", { name: "Check" }).click();
+  };
+  await check("subtotal", "=price x quantity");
+  await expect(own.locator("article")).toContainText("subtotal = price * quantity");
+  await expect(own).toContainText("Read as price * quantity.");
+  await check("vat", "ROUND(net * 21%, 2)");
+  await expect(own.locator("article")).toContainText("vat = net * 0.21");
+  await check("vat", "sum(net)");
+  await expect(page.locator("#own-error")).toContainText('unknown function "sum"');
+  await expect(page.locator("#own-error")).toContainText("sqrt, exp, log");
+});

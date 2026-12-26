@@ -520,16 +520,44 @@ async function checkOwnFormula() {
   if (text.startsWith(column) && text.slice(column.length).trimStart().startsWith("=")) {
     text = text.slice(column.length).trimStart().slice(1);
   }
+  const names = state.info.columns.map((c) => c.name);
+  const written = text;
+  text = fromSpreadsheet(text, names);
+  const readAs = text.replace(/\s+/g, "") !== written.replace(/\s+/g, "")
+    ? [el("p", { class: "own-note muted" }, "Read as ", el("code", {}, text), ".")]
+    : [];
   showOwnError(null);
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
   try {
     const d = await engine.formula(column, text);
-    const names = state.info.columns.map((c) => c.name);
-    ui.ownResult.replaceChildren(...constantsNote(d.constants, names), derivedCard(d));
+    ui.ownResult.replaceChildren(...readAs, ...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
-    showOwnError((e as Error).message);
+    showOwnError(
+      `${(e as Error).message}. Write it with column names, numbers, + - * / ^ and the functions ` +
+        "sqrt, exp, log, abs, sin, cos and floor, such as price * quantity.",
+    );
   }
+}
+
+/**
+ * A formula written as in a spreadsheet, in the engine's terms: a leading =,
+ * × and ÷, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
+ * Regrex finds by itself.
+ */
+function fromSpreadsheet(text: string, columns: string[]): string {
+  const column = new Set(columns);
+  let t = text.trim().replace(/^=/, "").trim();
+  t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
+  // 21% with nothing after it is a percentage; 7 % 3 stays a remainder.
+  t = t.replace(/(\d+(?:\.\d+)?)\s*%(?=\s*(?:$|[),+\-*/^]))/g, (_, n: string) => String(Number(n) / 100));
+  for (const x of ["x", "X"]) {
+    if (!column.has(x)) t = t.replace(new RegExp(`(?<=[\\w.)])\\s+${x}\\s+(?=[\\w.(])`, "g"), " * ");
+  }
+  t = t.replace(/\b([A-Za-z]+)(?=\s*\()/g, (name) => (column.has(name) ? name : name.toLowerCase()));
+  const round = /^round\s*\((.*),\s*-?\d+\s*\)$/.exec(t);
+  if (round) t = round[1].trim();
+  return t;
 }
 
 /**
