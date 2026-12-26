@@ -522,12 +522,24 @@ pub(crate) fn pick_sheet(
 fn cell_text(c: &Data) -> String {
     match c {
         Data::Empty => String::new(),
-        Data::Float(f) => f.to_string(),
+        Data::Float(f) => excel_number_text(*f),
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => if *b { "1" } else { "0" }.to_string(),
         Data::DateTime(d) if d.is_datetime() => excel_date_text(d),
         other => other.to_string(),
     }
+}
+
+/// An Excel number as Excel shows it, to its 15 significant digits: a cell
+/// computed as 3 × 13.7 holds 41.099999999999994 and reads as 41.1. Without
+/// this the binary noise shows in the preview and counts as 15 decimals.
+fn excel_number_text(f: f64) -> String {
+    if !f.is_finite() {
+        return f.to_string();
+    }
+    format!("{f:.14e}")
+        .parse::<f64>()
+        .map_or_else(|_| f.to_string(), |g| g.to_string())
 }
 
 /// An Excel date as the text a CSV file would have, so that it is read as a
@@ -557,11 +569,24 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if s.is_empty() {
         return None;
     }
+    // Accounts write a negative amount in brackets: (396.83) is -396.83.
+    let (s, bracketed) = match s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        Some(inner) => (inner.trim(), true),
+        None => (s, false),
+    };
     let (s, percent) = match s.strip_suffix('%') {
         Some(rest) => (rest.trim(), true),
         None => (s, false),
     };
+    // A minus sign before the currency sign: -$12.50.
+    let (s, minus) = match s.strip_prefix('-') {
+        Some(rest) if rest.starts_with(|c: char| "€$£¥".contains(c)) => (rest, true),
+        _ => (s, false),
+    };
     let s = s.trim_matches(|c: char| "€$£¥ ".contains(c));
+    if (bracketed || minus) && s.starts_with(['-', '+']) {
+        return None;
+    }
     let last_comma = s.rfind(',');
     let last_dot = s.rfind('.');
     // The right-most separator is the decimal one, unless a lone comma is
@@ -598,7 +623,7 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     } else {
         value
     };
-    Some((value, decimals))
+    Some((if bracketed || minus { -value } else { value }, decimals))
 }
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
@@ -660,7 +685,37 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
+/// Header names that tell the columns apart: an empty one is `column3`
+/// (counted from 1), and a repeated one gets `_2`, `_3`: two columns
+/// called `price` would make `total = price * price` out of a price and a
+/// quantity.
+fn unique_header(header: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    header
+        .into_iter()
+        .enumerate()
+        .map(|(c, raw)| {
+            let (name, _) = regrex_core::units::split_header(&raw);
+            let (name, raw) = if name.is_empty() {
+                let name = format!("column{}", c + 1);
+                (name.clone(), name)
+            } else {
+                (name, raw)
+            };
+            if seen.insert(name.clone()) {
+                return raw;
+            }
+            let mut k = 2;
+            while !seen.insert(format!("{name}_{k}")) {
+                k += 1;
+            }
+            raw.replacen(&name, &format!("{name}_{k}"), 1)
+        })
+        .collect()
+}
+
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
+    let header = unique_header(header);
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
@@ -807,6 +862,45 @@ mod tests {
         // UTF-8 is read as it is.
         let loaded = load_bytes("a.csv", "descripció,preu\ncafè,1\n".as_bytes(), None).unwrap();
         assert_eq!(loaded.header, ["descripció", "preu"]);
+    }
+
+    #[test]
+    fn negative_amounts_in_brackets_or_before_a_currency_sign() {
+        assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        assert_eq!(parse_number_with("($1,250.00)", false), Some((-1250.0, 2)));
+        assert_eq!(parse_number_with("-$12.50", false), Some((-12.5, 2)));
+        assert_eq!(parse_number_with("-12,5 €", true), Some((-12.5, 1)));
+        assert_eq!(parse_number_with("(-3)", false), None);
+        assert_eq!(parse_number_with("(A)", false), None);
+    }
+
+    #[test]
+    fn empty_and_repeated_header_names_are_told_apart() {
+        let loaded = load_bytes("a.csv", b"price,price,,total,price\n1,2,3,4,5\n", None).unwrap();
+        assert_eq!(
+            loaded.header,
+            ["price", "price_2", "column3", "total", "price_3"]
+        );
+        assert_eq!(
+            loaded.table.names,
+            ["price", "price_2", "column3", "total", "price_3"]
+        );
+        let loaded = load_bytes("a.csv", b"speed (m/s),speed (m/s)\n1,2\n", None).unwrap();
+        assert_eq!(loaded.table.names, ["speed", "speed_2"]);
+    }
+
+    #[test]
+    fn excel_numbers_are_read_to_the_digits_excel_shows() {
+        assert_eq!(super::excel_number_text(3.0 * 13.7), "41.1");
+        assert_eq!(super::excel_number_text(82.19999999999999), "82.2");
+        assert_eq!(super::excel_number_text(0.1 + 0.2), "0.3");
+        assert_eq!(super::excel_number_text(2.5), "2.5");
+        assert_eq!(super::excel_number_text(123456789.0), "123456789");
+        assert_eq!(
+            super::excel_number_text(1.2345678901234e-7),
+            "0.00000012345678901234"
+        );
+        assert_eq!(super::excel_number_text(f64::NAN), "NaN");
     }
 
     #[test]

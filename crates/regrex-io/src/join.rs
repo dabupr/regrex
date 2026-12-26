@@ -113,7 +113,7 @@ fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), 
         .collect();
     if keys.is_empty() {
         return Err(err(format!(
-            "{b_name} has no column named as one of the first file, to match rows on"
+            "{b_name} has no column with the same name as one of the first file, so its rows cannot be matched"
         )));
     }
     let key = |row: crate::Row<'_>, side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
