@@ -264,7 +264,11 @@ function renderData() {
   ui.fileName.textContent = name;
   const texts = info.skipped.length + info.categories.length;
   const text = texts ? `, ${texts} text` : "";
-  ui.fileSummary.textContent = `${info.rows} rows, ${info.columns.length} numeric columns${text}`;
+  const above = info.lines_above_header;
+  const title = above
+    ? `. ${above} ${above === 1 ? "line" : "lines"} above the header ${above === 1 ? "was" : "were"} left out (a title or a note)`
+    : "";
+  ui.fileSummary.textContent = `${info.rows} rows, ${info.columns.length} numeric columns${text}${title}`;
 
   ui.sheetWrap.hidden = info.sheets.length < 2;
   ui.sheetLabel.textContent = columnarFormat(name, state.bytes) === "sqlite" ? "Table" : "Sheet";

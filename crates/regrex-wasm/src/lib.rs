@@ -85,6 +85,9 @@ struct CopiesCache {
 #[derive(Serialize)]
 struct Info<'a> {
     rows: usize,
+    /// Lines above the header that were left out (a title, a date, a blank
+    /// line), see [`regrex_io::header_line`].
+    lines_above_header: usize,
     header: &'a [String],
     preview: Vec<regrex_io::Row<'a>>,
     sheets: &'a [String],
@@ -421,6 +424,7 @@ impl Dataset {
         let t = &self.loaded.table;
         let info = Info {
             rows: t.n_rows(),
+            lines_above_header: self.loaded.lines_above_header,
             header: &self.loaded.header,
             preview: self.loaded.rows.iter().take(PREVIEW_ROWS).collect(),
             sheets: &self.loaded.sheets,

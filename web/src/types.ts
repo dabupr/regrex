@@ -19,6 +19,8 @@ export interface DatasetInfo {
   sheets: string[];
   columns: ColumnInfo[];
   skipped: string[];
+  /** Lines above the header that were left out (a title, a date, a blank line). */
+  lines_above_header: number;
   /** Text columns read as categories: they decide which formula applies. */
   categories: string[];
   /** How the table is laid out and what each column is for. */
