@@ -98,6 +98,14 @@ impl JoinedJson {
     }
 }
 
+/// The column named `name` exactly, or ignoring case.
+fn find_exact(table: &regrex_core::Table, name: &str) -> Option<usize> {
+    table
+        .names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+}
+
 /// Finds a numeric column by name, or by name ignoring case.
 pub fn column_index(table: &regrex_core::Table, name: &str) -> Result<usize, String> {
     let find = |name: &str| {
@@ -147,6 +155,24 @@ pub fn open(
         loaded = both;
     }
     for name in ignore {
+        // A text column read as numbers (`id` as `id#num`, a point as
+        // `point#x` and `point#y`) is ignored by its own name too.
+        let inside: Vec<usize> = (0..loaded.table.names.len())
+            .rev()
+            .filter(|&c| {
+                let n = &loaded.table.names[c];
+                n.len() > name.len() + 1
+                    && n.is_char_boundary(name.len())
+                    && n[..name.len()].eq_ignore_ascii_case(name)
+                    && n[name.len()..].starts_with('#')
+            })
+            .collect();
+        if !inside.is_empty() && find_exact(&loaded.table, name).is_none() {
+            for c in inside {
+                loaded.table.remove_column(c);
+            }
+            continue;
+        }
         let index = column_index(&loaded.table, name)?;
         loaded.table.remove_column(index);
     }

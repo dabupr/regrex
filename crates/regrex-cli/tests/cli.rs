@@ -1123,3 +1123,17 @@ fn a_dash_reads_the_file_or_the_report_from_standard_input() {
     assert!(ok, "{stderr}");
     assert!(stdout.contains("0.21 * net"), "{stdout}");
 }
+
+#[test]
+fn a_text_column_read_as_numbers_is_ignored_by_its_name() {
+    let mut csv = String::from("id,x,y\n");
+    for i in 0..30 {
+        csv.push_str(&format!("A{i:04},{i},{}\n", 2 * i + 1));
+    }
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["scan", "-", "--ignore", "id", "--json"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["columns"], serde_json::json!(["x", "y"]), "{stdout}");
+    assert_eq!(derived(&report, "y")["formula"], "2 * x + 1");
+}

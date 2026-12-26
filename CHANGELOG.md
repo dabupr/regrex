@@ -120,6 +120,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gzipped files (`data.csv.gz`, `rows.ndjson.gz`) are read as the file inside, where they gave `no numeric columns found`; a zip archive says to unzip it ([#329](https://github.com/dabupr/regrex/issues/329)).
 - A formula a report writes with a column read from text (`date = 60 * id#num + 28401120`) can be checked as written, where `#` was refused ([#330](https://github.com/dabupr/regrex/issues/330)).
 - `-` reads the file, or the saved report of `check --report` and `fill --report`, from standard input (`head -n 1000 big.csv | regrex scan -`), and piping the output into `head` no longer ends in a panic ([#332](https://github.com/dabupr/regrex/issues/332)).
+- `--ignore id` (MCP and Python `ignore`) leaves out the numbers read from a text column by the column's own name (`id#num`, or `point#x` and `point#y`), where it gave `no numeric column named "id"` ([#333](https://github.com/dabupr/regrex/issues/333)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28
