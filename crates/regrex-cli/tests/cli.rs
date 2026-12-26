@@ -1165,3 +1165,33 @@ fn describe_a_table_with_no_numbers() {
     assert!(!ok);
     assert!(stderr.contains("no numeric columns"), "{stderr}");
 }
+
+#[test]
+fn exported_formulas_of_two_files_say_how_they_were_matched() {
+    let dir = std::env::temp_dir().join(format!("regrex-export-join-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut a, mut b) = (String::from("id,qty,total\n"), String::from("id,price\n"));
+    for i in 0..40 {
+        let (p, q) = (1.5 + (i * 7 % 13) as f64, 1 + i % 9);
+        a.push_str(&format!("{i},{q},{}\n", p * q as f64));
+        b.push_str(&format!("{i},{p}\n"));
+    }
+    std::fs::write(dir.join("orders.csv"), a).unwrap();
+    std::fs::write(dir.join("prices.csv"), b).unwrap();
+    let path = |f: &str| dir.join(f).display().to_string();
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        &path("orders.csv"),
+        "--with",
+        &path("prices.csv"),
+        "--export",
+        "sql",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.starts_with("-- Found on orders with the columns of"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("matched on id"), "{stdout}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -476,7 +476,8 @@ fn render(
         value["partial"] = serde_json::json!({ "reason": "time_limit", "not_searched": names });
     }
     if let Some(target) = target {
-        value["export"] = regrex_io::export::to_json(loaded, &scanned.derived, target, table_name);
+        value["export"] =
+            regrex_io::export::to_json(loaded, &scanned.derived, target, table_name, joined);
     }
     serde_json::to_string_pretty(&value).map_err(value_error)
 }

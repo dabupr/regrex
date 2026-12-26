@@ -111,11 +111,12 @@ pub fn to_json(
     derived: &[DerivedColumn],
     target: Target,
     table_name: &str,
+    joined: Option<&crate::JoinedJson>,
 ) -> serde_json::Value {
     let exported = export(loaded, derived, target);
     serde_json::json!({
         "language": target.name(),
-        "code": render(&exported, target, table_name),
+        "code": render_joined(&exported, target, table_name, joined),
         "columns": exported,
     })
 }
@@ -123,7 +124,30 @@ pub fn to_json(
 /// The exported formulas as one piece of code to paste: an SQL query on
 /// `table_name`, a Python function or a list of Excel formulas.
 pub fn render(exported: &[Exported], target: Target, table_name: &str) -> String {
+    render_joined(exported, target, table_name, None)
+}
+
+/// [`render`] for formulas found on two files matched row by row
+/// (`joined`): a first comment says to match them the same way first.
+pub fn render_joined(
+    exported: &[Exported],
+    target: Target,
+    table_name: &str,
+    joined: Option<&crate::JoinedJson>,
+) -> String {
     let mut out = String::new();
+    if let Some(j) = joined {
+        let comment = match target {
+            Target::Sql => "--",
+            Target::Python | Target::Excel => "#",
+        };
+        out.push_str(&format!(
+            "{comment} Found on {table_name} with the columns of {} matched on {}: \
+             match the two the same way first.\n",
+            j.file,
+            j.keys.join(", ")
+        ));
+    }
     match target {
         Target::Sql => {
             out.push_str("-- Columns computed with the formulas Regrex found.\n");

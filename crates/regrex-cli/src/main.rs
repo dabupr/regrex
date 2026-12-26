@@ -507,6 +507,7 @@ fn table_name(file: &FileArgs) -> String {
 /// Prints the formulas found as code (`--export`).
 fn print_export(
     file: &FileArgs,
+    joined: Option<&regrex_io::JoinedJson>,
     loaded: &regrex_io::Loaded,
     derived: &[regrex_core::DerivedColumn],
     target: regrex_io::export::Target,
@@ -515,7 +516,7 @@ fn print_export(
     let exported = regrex_io::export::export(loaded, derived, target);
     print!(
         "{}",
-        regrex_io::export::render(&exported, target, &table_name(file))
+        regrex_io::export::render_joined(&exported, target, &table_name(file), joined)
     );
     if exported.is_empty() {
         eprintln!("No formulas found to export.");
@@ -672,6 +673,7 @@ fn run(cli: Cli) -> Result<(), String> {
             config.search.stop = stop_after(time_limit);
             let opened = load(&file)?;
             let loaded = &opened.loaded;
+            let joined = opened.joined.as_ref();
             let table = &loaded.table;
             let columns = own_names(table, &columns)?;
             let name = file.file.display().to_string();
@@ -688,10 +690,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     eprintln!("{stage}: {} = {}", table.names[d.target], d.formula_text);
                 });
                 stopped = q.stopped.clone();
-                export_json = export
-                    .map(|t| regrex_io::export::to_json(loaded, &q.derived, t, &table_name(&file)));
+                export_json = export.map(|t| {
+                    regrex_io::export::to_json(loaded, &q.derived, t, &table_name(&file), joined)
+                });
                 if let (Some(target), false, false) = (export, agent, file.json) {
-                    print_export(&file, loaded, &q.derived, target, &stopped);
+                    print_export(&file, joined, loaded, &q.derived, target, &stopped);
                     return Ok(());
                 }
                 if agent {
@@ -750,10 +753,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 let found = found?;
                 stopped = found.stopped.clone();
                 export_json = export.map(|t| {
-                    regrex_io::export::to_json(loaded, &found.derived, t, &table_name(&file))
+                    regrex_io::export::to_json(
+                        loaded,
+                        &found.derived,
+                        t,
+                        &table_name(&file),
+                        joined,
+                    )
                 });
                 if let (Some(target), false, false) = (export, agent, file.json) {
-                    print_export(&file, loaded, &found.derived, target, &stopped);
+                    print_export(&file, joined, loaded, &found.derived, target, &stopped);
                     return Ok(());
                 }
                 if agent {

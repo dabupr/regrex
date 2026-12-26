@@ -746,8 +746,13 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             };
             let with_export = |derived: &[regrex_core::DerivedColumn], mut value: Value| -> Value {
                 if let Some(target) = export {
-                    value["export"] =
-                        regrex_io::export::to_json(&opened.loaded, derived, target, &table_name);
+                    value["export"] = regrex_io::export::to_json(
+                        &opened.loaded,
+                        derived,
+                        target,
+                        &table_name,
+                        opened.joined.as_ref(),
+                    );
                 }
                 value
             };

@@ -126,6 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python `check(df, "vat = 0.21 * net")` takes the column from the formula ([#337](https://github.com/dabupr/regrex/issues/337)).
 - Python reads a unit in a column name of a table as a file does: `net (EUR)` is the column `net` in euros, so formulas say `0.21 * net` and can be checked back ([#338](https://github.com/dabupr/regrex/issues/338)).
 - `describe` (MCP `describe_table`, Python `describe_file`) works on a table or sheet with no numbers, listing its text columns and the other sheets, where it said `no numeric columns found`; the text says `1 row` and `1 column` ([#339](https://github.com/dabupr/regrex/issues/339)).
+- Formulas exported from a scan of two files (`--with`) start with a comment saying which file the other columns come from and the key to match them on ([#340](https://github.com/dabupr/regrex/issues/340)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28
