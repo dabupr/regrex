@@ -883,7 +883,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             Ok(value)
         }
         "describe_table" => {
-            let (path, opened) = load(args, access)?;
+            let (path, opened) = load_with(args, access, regrex_io::open::open_any)?;
             to_value(&regrex_io::describe::Description::new(
                 &path,
                 &opened.loaded,
@@ -1106,6 +1106,16 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
 }
 
 fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), ToolError> {
+    load_with(args, access, regrex_io::open)
+}
+
+/// Opens with `open`: [`regrex_io::open`], or [`regrex_io::open::open_any`]
+/// to describe a table that may have no numbers.
+fn load_with(
+    args: &Value,
+    access: &Access,
+    open: regrex_io::open::OpenFn,
+) -> Result<(String, regrex_io::Opened), ToolError> {
     let path = PathBuf::from(string(args, "path")?);
     let sheet = optional_string(args, "sheet")?;
     let with = optional_string(args, "with")?;
@@ -1118,7 +1128,7 @@ fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), To
         None => None,
     };
     regrex_io::open::check_sheet(&path, sheet.as_deref())?;
-    let opened = regrex_io::open(
+    let opened = open(
         &resolved,
         sheet.as_deref(),
         with.as_deref(),

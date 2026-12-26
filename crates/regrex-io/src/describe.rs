@@ -58,7 +58,7 @@ impl Description {
         Description {
             describe_schema_version: DESCRIBE_SCHEMA_VERSION,
             file: file.to_string(),
-            rows: loaded.table.n_rows(),
+            rows: loaded.rows.len(),
             lines_above_header: loaded.lines_above_header,
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
@@ -85,11 +85,13 @@ impl Description {
     /// A few lines for a person.
     pub fn to_text(&self) -> String {
         use std::fmt::Write;
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let mut s = format!(
-            "{}: {} rows, {} columns\n",
+            "{}: {}, {}\n",
             self.file,
-            self.rows,
-            self.columns.len()
+            plural(self.rows, "row", "rows"),
+            plural(self.columns.len(), "column", "columns")
         );
         if self.lines_above_header > 0 {
             let _ = writeln!(

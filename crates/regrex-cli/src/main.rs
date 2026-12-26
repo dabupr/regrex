@@ -236,8 +236,14 @@ fn main() -> ExitCode {
 /// Reads the file (and the `--with` file), telling on stderr how the rows
 /// of the two files were matched.
 fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
+    load_with(file, regrex_io::open)
+}
+
+/// [`load`] with `open`: [`regrex_io::open`], or
+/// [`regrex_io::open::open_any`] for a table that may have no numbers.
+fn load_with(file: &FileArgs, open: regrex_io::open::OpenFn) -> Result<regrex_io::Opened, String> {
     regrex_io::open::check_sheet(&file.file, file.sheet.as_deref())?;
-    let opened = regrex_io::open(
+    let opened = open(
         &file.file,
         file.sheet.as_deref(),
         file.with.as_deref(),
@@ -937,7 +943,7 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Command::Describe { file } => {
-            let opened = load(&file)?;
+            let opened = load_with(&file, regrex_io::open::open_any)?;
             let d = regrex_io::describe::Description::new(
                 &file.file.display().to_string(),
                 &opened.loaded,

@@ -393,6 +393,24 @@ fn open_file(
     regrex_io::open(path, sheet, with, ignore).map_err(value_error)
 }
 
+/// [`open_file`] for a table that may have no numeric column, to describe.
+fn open_file_any(
+    path: &std::path::Path,
+    sheet: Option<&str>,
+    with: Option<&std::path::Path>,
+) -> PyResult<regrex_io::open::Opened> {
+    for p in std::iter::once(path).chain(with) {
+        if !p.exists() {
+            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
+                "no such file: {}",
+                p.display()
+            )));
+        }
+    }
+    regrex_io::open::check_sheet(path, sheet).map_err(value_error)?;
+    regrex_io::open::open_any(path, sheet, with, &[]).map_err(value_error)
+}
+
 /// Whether the options ask for the agent report.
 fn agent_format(options: &Options) -> PyResult<bool> {
     match options.format.as_deref() {
@@ -605,7 +623,7 @@ fn describe_file_json(
     sheet: Option<String>,
     with_path: Option<std::path::PathBuf>,
 ) -> PyResult<String> {
-    let opened = open_file(&path, sheet.as_deref(), with_path.as_deref(), &[])?;
+    let opened = open_file_any(&path, sheet.as_deref(), with_path.as_deref())?;
     let source = path.display().to_string();
     Ok(py.detach(|| {
         regrex_io::describe::Description::new(&source, &opened.loaded, opened.joined.as_ref())

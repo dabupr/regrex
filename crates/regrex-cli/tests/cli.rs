@@ -1153,3 +1153,15 @@ fn fit_names_a_known_formula_among_other_inputs() {
     assert_eq!(best["formula"], "price * qty", "{stdout}");
     assert_eq!(best["known"]["id"], "line_total", "{stdout}");
 }
+
+#[test]
+fn describe_a_table_with_no_numbers() {
+    let csv = "name,city\nAnna,Girona\nJoan,Vic\n";
+    let (ok, stdout, stderr) = regrex_with_input(&["describe", "-"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.starts_with("-: 2 rows, 2 columns"), "{stdout}");
+    // A scan still says there is nothing to search.
+    let (ok, _, stderr) = regrex_with_input(&["scan", "-"], csv.as_bytes());
+    assert!(!ok);
+    assert!(stderr.contains("no numeric columns"), "{stderr}");
+}

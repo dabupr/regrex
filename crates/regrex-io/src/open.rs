@@ -142,6 +142,38 @@ pub fn open(
     with: Option<&Path>,
     ignore: &[String],
 ) -> Result<Opened, String> {
+    let opened = open_any(path, sheet, with, ignore)?;
+    if opened.loaded.table.columns.is_empty() {
+        let loaded = &opened.loaded;
+        let others: Vec<&str> = loaded
+            .sheets
+            .iter()
+            .map(String::as_str)
+            .filter(|s| Some(*s) != sheet)
+            .collect();
+        if sheet.is_none() && others.len() > 1 {
+            return Err(format!(
+                "no numeric columns found in {:?}; choose another sheet or table: {}",
+                others[0],
+                others[1..].join(", ")
+            ));
+        }
+        return Err("no numeric columns found".into());
+    }
+    Ok(opened)
+}
+
+/// The signature of [`open`] and [`open_any`], for callers that pick one.
+pub type OpenFn = fn(&Path, Option<&str>, Option<&Path>, &[String]) -> Result<Opened, String>;
+
+/// Like [`open`], also for a table with no numeric column, which can still
+/// be described (its text columns, their roles and relations).
+pub fn open_any(
+    path: &Path,
+    sheet: Option<&str>,
+    with: Option<&Path>,
+    ignore: &[String],
+) -> Result<Opened, String> {
     let mut loaded = load_path(path, sheet).map_err(|e| e.to_string())?;
     let mut joined = None;
     if let Some(other) = with {
@@ -176,24 +208,8 @@ pub fn open(
         let index = column_index(&loaded.table, name)?;
         loaded.table.remove_column(index);
     }
-    if loaded.table.columns.is_empty() {
-        if loaded.rows.is_empty() && !loaded.header.is_empty() {
-            return Err("the file has column names but no rows of data".into());
-        }
-        let others: Vec<&str> = loaded
-            .sheets
-            .iter()
-            .map(String::as_str)
-            .filter(|s| Some(*s) != sheet)
-            .collect();
-        if sheet.is_none() && others.len() > 1 {
-            return Err(format!(
-                "no numeric columns found in {:?}; choose another sheet or table: {}",
-                others[0],
-                others[1..].join(", ")
-            ));
-        }
-        return Err("no numeric columns found".into());
+    if loaded.rows.is_empty() && !loaded.header.is_empty() {
+        return Err("the file has column names but no rows of data".into());
     }
     Ok(Opened { loaded, joined })
 }
