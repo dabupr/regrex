@@ -2180,7 +2180,6 @@ pub(crate) fn row_tolerance<'a>(
     };
     // Far from zero, the relative error is taken of the column's range:
     // coordinates near 4 580 000 m spread over 15 km are not right within
-    // coordinates near 4 580 000 m spread over 15 km are not right rounding: None,
     // 4.6 m, which any formula of the other coordinate gets.
     let (lo, hi) = table.columns[target]
         .iter()
