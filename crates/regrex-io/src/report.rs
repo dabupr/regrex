@@ -32,6 +32,10 @@ pub struct ScanReport {
     /// a date, blank lines); absent when there were none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// The sheets of a workbook, or the tables of a database, when it has
+    /// more than one: the others can be read with `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<String>,
     /// Text columns read as categories: they tell rows apart but are not
     /// computed with.
     pub category_columns: Vec<String>,
@@ -1265,6 +1269,7 @@ impl ScanReport {
             columns: names.clone(),
             skipped_columns: loaded.skipped.clone(),
             lines_above_header: loaded.lines_above_header,
+            sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -1415,6 +1420,9 @@ impl ScanReport {
                 "Lines above the header left out: {}",
                 self.lines_above_header
             );
+        }
+        if !self.sheets.is_empty() {
+            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
         }
         if !self.skipped_columns.is_empty() {
             let _ = writeln!(

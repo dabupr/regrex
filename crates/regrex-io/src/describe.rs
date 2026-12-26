@@ -28,6 +28,10 @@ pub struct Description {
     /// a date); absent when there were none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// The sheets of a workbook, or the tables of a database, when it has
+    /// more than one: the others can be read with `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<String>,
     /// Every column of the file, in order, as in the agent report:
     /// `searched` tells whether a scan would search it, and
     /// `not_searched` why not.
@@ -56,6 +60,7 @@ impl Description {
             file: file.to_string(),
             rows: loaded.table.n_rows(),
             lines_above_header: loaded.lines_above_header,
+            sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -92,6 +97,9 @@ impl Description {
                 "Lines above the header left out: {}",
                 self.lines_above_header
             );
+        }
+        if !self.sheets.is_empty() {
+            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
         }
         if let Some(j) = &self.joined {
             let _ = writeln!(s, "{}", j.summary());

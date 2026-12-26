@@ -69,6 +69,7 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
 | `rows` | Number of data rows. |
 | `columns` | Numeric columns that were analysed. |
 | `skipped_columns` | Columns left out because they are not numeric. |
+| `sheets` | The sheets of a workbook or the tables of a SQLite database, when it has more than one, so the others can be read with `--sheet` (`sheet` in MCP and Python). Absent otherwise. The agent report and `describe` have it too. |
 | `lines_above_header` | Lines above the header of a CSV file that were left out, such as a title, a date and a blank line (absent when there were none). Rows are counted from the first row after the header. The agent report and `describe` have it too. |
 | `category_columns` | Text columns read as categories (codes, names, types): they can decide which formula applies and appear in split rules, but are never computed with. |
 | `structure` | How the table is laid out: `groups` (columns that split the rows into independent sequences, such as line and track), `order` (the column that orders the rows within each group, such as a chainage or a time, or `null`) and `roles[]`, one per column: `column`, `role` (`constant`, `flag`, `group key`, `order`, `regime`, `code`, `identifier` or `measurement`), `category`, `distinct` and `mean_run` (average rows a value holds along the order). |

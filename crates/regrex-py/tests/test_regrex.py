@@ -49,6 +49,8 @@ def test_scan_file_reads_a_sqlite_table(tmp_path):
     report = regrex.scan_file(db, sheet="invoices", ignore=["invoice"])
     vat = next(d for d in report["derived"] if d["column"] == "vat")
     assert vat["formula"] == "0.21 * net"
+    # The other tables are named, for the next call.
+    assert report["sheets"] == ["customers", "invoices"]
 
 
 def test_scan_mapping_with_missing_values():

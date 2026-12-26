@@ -80,6 +80,16 @@ pub struct Loaded {
     pub lines_above_header: usize,
 }
 
+/// The sheets of `loaded` for a report: all of them when there are two or
+/// more, else none (a CSV file, a workbook of one sheet).
+pub(crate) fn other_sheets(loaded: &Loaded) -> Vec<String> {
+    if loaded.sheets.len() > 1 {
+        loaded.sheets.clone()
+    } else {
+        Vec::new()
+    }
+}
+
 impl Loaded {
     /// The position in [`Loaded::header`] of the numeric column `name`: its
     /// header is `name`, or `name` with a unit (`net (EUR)` for `net`).
