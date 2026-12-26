@@ -717,14 +717,21 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 });
                 let value = if agent {
                     to_value(
-                        &regrex_io::agent::AgentReport::new(&path, loaded, &q.derived, &[], &[])
-                            .with_join(joined)
-                            .with_quick(table, &q)
-                            .with_tolerance(tolerance),
+                        &regrex_io::agent::AgentReport::new_stopped(
+                            &path,
+                            loaded,
+                            &q.derived,
+                            &[],
+                            &[],
+                            &q.stopped,
+                        )
+                        .with_join(joined)
+                        .with_quick(table, &q)
+                        .with_tolerance(tolerance),
                     )
                 } else {
                     to_value(
-                        &ScanReport::new(&path, loaded, &q.derived)
+                        &ScanReport::new_stopped(&path, loaded, &q.derived, &q.stopped)
                             .with_quick(table, &q)
                             .with_join(joined)
                             .with_tolerance(tolerance),
@@ -772,21 +779,23 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             };
             let value = if agent {
                 to_value(
-                    &regrex_io::agent::AgentReport::new(
+                    &regrex_io::agent::AgentReport::new_stopped(
                         &path,
                         loaded,
                         &found.derived,
                         &found.near_misses,
                         &columns,
+                        &found.stopped,
                     )
                     .with_join(joined)
                     .with_tolerance(tolerance),
                 )
             } else {
-                let mut report = ScanReport::new(&path, loaded, &found.derived)
-                    .with_near_misses(table, &found.near_misses)
-                    .with_join(joined)
-                    .with_tolerance(tolerance);
+                let mut report =
+                    ScanReport::new_stopped(&path, loaded, &found.derived, &found.stopped)
+                        .with_near_misses(table, &found.near_misses)
+                        .with_join(joined)
+                        .with_tolerance(tolerance);
                 if !columns.is_empty() {
                     report = report.with_requested(table, &columns);
                 }
@@ -1845,6 +1854,20 @@ mod tests {
             let partial = &r["structuredContent"]["partial"];
             assert_eq!(partial["reason"], "time_limit", "{r}");
             assert_eq!(partial["not_searched"].as_array().unwrap().len(), 6);
+            // Columns never searched are not reported as searched in vain.
+            let not_found = &r["structuredContent"]["not_found"];
+            assert!(not_found.as_array().is_none_or(Vec::is_empty), "{r}");
+            let r = call(
+                "scan_dataset",
+                json!({ "path": path.to_str().unwrap(), "time_limit_s": 1e-9, "quick": quick, "sample": 10, "format": "agent" }),
+            );
+            assert!(
+                r["structuredContent"]["unexplained"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{r}"
+            );
         }
         let r = call(
             "scan_dataset",

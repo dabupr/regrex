@@ -759,6 +759,27 @@ pub fn inputs_tried(
     select_inputs(table, target, config.max_inputs, &skip)
 }
 
+/// [`inputs_tried`] for each of `targets`, on all cores when the `parallel`
+/// feature is on: on a wide table each takes a fraction of a second, which
+/// a report of a hundred unexplained columns would otherwise add up.
+pub fn inputs_tried_all(
+    table: &Table,
+    targets: &[usize],
+    config: &ScanConfig,
+    copies: &[Option<DerivedColumn>],
+) -> Vec<Vec<usize>> {
+    let tried = |&t: &usize| inputs_tried(table, t, config, copies);
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        targets.par_iter().map(tried).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        targets.iter().map(tried).collect()
+    }
+}
+
 /// Scales tried between a column and its copy, besides 1: signs, powers of
 /// ten (units such as km and m, euros and cents) and minutes and hours.
 const COPY_SCALES: [f64; 18] = [

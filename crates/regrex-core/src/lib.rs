@@ -74,8 +74,8 @@ pub use relations::same_relations;
 pub use scan::{
     check_formula, diagnose_exception, explain_column, explain_column_detailed,
     explain_column_detailed_in, explain_column_in, explain_column_with_copies, find_copies,
-    fit_shape, infer_decimals, inputs_tried, scan, scan_detailed, Depth, DerivedColumn, ScanConfig,
-    ScanResult, Table,
+    fit_shape, infer_decimals, inputs_tried, inputs_tried_all, scan, scan_detailed, Depth,
+    DerivedColumn, ScanConfig, ScanResult, Table,
 };
 pub use search::{robust_power_law, search, spans_orders_of_magnitude, Candidate, SearchConfig};
 pub use stages::{scan_in_stages, stages_to, StageUpdate};

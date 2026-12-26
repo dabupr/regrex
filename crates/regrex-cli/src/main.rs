@@ -671,11 +671,17 @@ fn run(cli: Cli) -> Result<(), String> {
                     return Ok(());
                 }
                 if agent {
-                    let report =
-                        regrex_io::agent::AgentReport::new(&name, loaded, &q.derived, &[], &[])
-                            .with_join(opened.joined.as_ref())
-                            .with_quick(table, &q)
-                            .with_tolerance(tolerance);
+                    let report = regrex_io::agent::AgentReport::new_stopped(
+                        &name,
+                        loaded,
+                        &q.derived,
+                        &[],
+                        &[],
+                        &stopped,
+                    )
+                    .with_join(opened.joined.as_ref())
+                    .with_quick(table, &q)
+                    .with_tolerance(tolerance);
                     let partial = partial_note(table, &stopped);
                     println!(
                         "{}",
@@ -689,7 +695,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     );
                     return Ok(());
                 }
-                output::ScanReport::new(&name, loaded, &q.derived)
+                output::ScanReport::new_stopped(&name, loaded, &q.derived, &stopped)
                     .with_quick(table, &q)
                     .with_tolerance(tolerance)
             } else {
@@ -727,12 +733,13 @@ fn run(cli: Cli) -> Result<(), String> {
                     return Ok(());
                 }
                 if agent {
-                    let report = regrex_io::agent::AgentReport::new(
+                    let report = regrex_io::agent::AgentReport::new_stopped(
                         &name,
                         loaded,
                         &found.derived,
                         &found.near_misses,
                         &columns,
+                        &stopped,
                     )
                     .with_join(opened.joined.as_ref())
                     .with_tolerance(tolerance);
@@ -749,7 +756,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     );
                     return Ok(());
                 }
-                output::ScanReport::new(&name, loaded, &found.derived)
+                output::ScanReport::new_stopped(&name, loaded, &found.derived, &stopped)
                     .with_near_misses(table, &found.near_misses)
                     .with_tolerance(tolerance)
             };

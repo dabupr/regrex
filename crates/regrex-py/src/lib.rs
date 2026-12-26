@@ -396,12 +396,13 @@ fn render(
 ) -> PyResult<String> {
     let table = &loaded.table;
     let json = if agent {
-        let mut report = regrex_io::agent::AgentReport::new(
+        let mut report = regrex_io::agent::AgentReport::new_stopped(
             source,
             loaded,
             &scanned.derived,
             &scanned.near_misses,
             &scanned.columns,
+            &scanned.stopped,
         )
         .with_join(joined)
         .with_tolerance(options.tolerance);
@@ -410,10 +411,11 @@ fn render(
         }
         report.to_json()
     } else {
-        let mut report = ScanReport::new(source, loaded, &scanned.derived)
-            .with_near_misses(table, &scanned.near_misses)
-            .with_join(joined)
-            .with_tolerance(options.tolerance);
+        let mut report =
+            ScanReport::new_stopped(source, loaded, &scanned.derived, &scanned.stopped)
+                .with_near_misses(table, &scanned.near_misses)
+                .with_join(joined)
+                .with_tolerance(options.tolerance);
         if let Some(q) = quick {
             report = report.with_quick(table, q);
         }

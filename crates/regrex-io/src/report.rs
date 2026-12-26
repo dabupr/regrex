@@ -6,8 +6,8 @@
 use crate::Loaded;
 use regrex_core::expr::{format_number, BinaryOp, Expr, UnaryOp};
 use regrex_core::{
-    diagnose_exception, find_copies, inputs_tried, Candidate, DerivedColumn, NearMiss, Rejection,
-    ScanConfig, Table,
+    diagnose_exception, find_copies, inputs_tried_all, Candidate, DerivedColumn, NearMiss,
+    Rejection, ScanConfig, Table,
 };
 use serde::Serialize;
 use std::fmt::Write;
@@ -1215,17 +1215,22 @@ fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
 
 /// The searched columns of `table` missing from `derived`, with the inputs
 /// a scan with the default settings tries for them.
-fn not_found(table: &Table, derived: &[DerivedColumn]) -> Vec<NotFoundJson> {
+fn not_found(table: &Table, derived: &[DerivedColumn], stopped: &[usize]) -> Vec<NotFoundJson> {
     let config = ScanConfig::default();
     let copies = find_copies(table, &config);
-    (0..table.columns.len())
-        .filter(|&c| !derived.iter().any(|d| d.target == c))
-        .filter_map(|c| {
-            let inputs = inputs_tried(table, c, &config, &copies);
-            (!inputs.is_empty()).then(|| NotFoundJson {
-                column: table.names[c].clone(),
-                inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
-            })
+    // A column whose search was cut short is in `partial`, not here: its
+    // search may have found a formula given the time.
+    let targets: Vec<usize> = (0..table.columns.len())
+        .filter(|&c| !derived.iter().any(|d| d.target == c) && !stopped.contains(&c))
+        .collect();
+    let tried = inputs_tried_all(table, &targets, &config, &copies);
+    targets
+        .iter()
+        .zip(tried)
+        .filter(|(_, inputs)| !inputs.is_empty())
+        .map(|(&c, inputs)| NotFoundJson {
+            column: table.names[c].clone(),
+            inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
         })
         .collect()
 }
@@ -1233,6 +1238,17 @@ fn not_found(table: &Table, derived: &[DerivedColumn]) -> Vec<NotFoundJson> {
 impl ScanReport {
     /// Builds the report for `derived` columns found in `loaded`.
     pub fn new(file: &str, loaded: &Loaded, derived: &[DerivedColumn]) -> Self {
+        Self::new_stopped(file, loaded, derived, &[])
+    }
+
+    /// [`ScanReport::new`] for a scan cut short by a time limit or a
+    /// cancel: the `stopped` columns are left out of `not_found`.
+    pub fn new_stopped(
+        file: &str,
+        loaded: &Loaded,
+        derived: &[DerivedColumn],
+        stopped: &[usize],
+    ) -> Self {
         let names = &loaded.table.names;
         ScanReport {
             schema_version: SCHEMA_VERSION,
@@ -1257,7 +1273,7 @@ impl ScanReport {
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
-            not_found: not_found(&loaded.table, derived),
+            not_found: not_found(&loaded.table, derived, stopped),
             text_relations: TextRelationJson::all(loaded),
             rules: RuleJson::all(&loaded.table),
             placeholders: PlaceholderJson::all(&loaded.table),
