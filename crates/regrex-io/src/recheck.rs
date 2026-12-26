@@ -157,6 +157,32 @@ pub fn recheck(
     }
     let table = &loaded.table;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    // Columns this file has and the saved one did not: a renamed column
+    // is often among them (`vat` became `tax`).
+    let before: Vec<&str> = report
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(|cols| {
+            cols.iter()
+                .filter_map(|c| c.as_str().or_else(|| c.get("name").and_then(Value::as_str)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let new_columns: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !before.is_empty() && !before.contains(n))
+        .collect();
+    let missing = |what: String| -> String {
+        if new_columns.is_empty() {
+            what
+        } else {
+            format!(
+                "{what}; columns new in this file: {}",
+                new_columns.join(", ")
+            )
+        }
+    };
     let mut checks = Vec::new();
     for s in saved {
         let mut check = RecheckJson {
@@ -176,7 +202,7 @@ pub fn recheck(
         }
         let Some(target) = table.names.iter().position(|n| *n == s.column) else {
             check.status = "missing_columns";
-            check.reason = Some(format!("no numeric column {:?}", s.column));
+            check.reason = Some(missing(format!("no numeric column {:?}", s.column)));
             checks.push(check);
             continue;
         };
@@ -195,7 +221,7 @@ pub fn recheck(
             Ok((expr, unknown)) if unknown.is_empty() => expr,
             Ok((_, unknown)) => {
                 check.status = "missing_columns";
-                check.reason = Some(format!("no numeric column {}", quoted(&unknown)));
+                check.reason = Some(missing(format!("no numeric column {}", quoted(&unknown))));
                 checks.push(check);
                 continue;
             }

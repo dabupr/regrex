@@ -703,6 +703,19 @@ fn check_a_saved_report_on_a_new_file() {
         "{stdout}"
     );
 
+    // A renamed column: the columns new in the file are named.
+    let renamed = std::env::temp_dir().join(format!("regrex-renamed-{}.csv", std::process::id()));
+    let text = std::fs::read_to_string("tests/invoices.csv").unwrap();
+    let (head, rest) = text.split_once('\n').unwrap();
+    std::fs::write(&renamed, format!("{}\n{rest}", head.replace("vat", "tax"))).unwrap();
+    let (ok, stdout, stderr) = regrex(&["check", renamed.to_str().unwrap(), "--report", report]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("no numeric column \"vat\"; columns new in this file: tax"),
+        "{stdout}"
+    );
+    std::fs::remove_file(&renamed).unwrap();
+
     let (ok, _, stderr) = regrex(&[
         "check",
         "tests/invoices.csv",
