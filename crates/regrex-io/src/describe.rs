@@ -24,6 +24,10 @@ pub struct Description {
     pub file: String,
     /// Data rows.
     pub rows: usize,
+    /// Lines above the header of a CSV file that were left out (a title,
+    /// a date); absent when there were none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_above_header: usize,
     /// Every column of the file, in order, as in the agent report:
     /// `searched` tells whether a scan would search it, and
     /// `not_searched` why not.
@@ -51,6 +55,7 @@ impl Description {
             describe_schema_version: DESCRIBE_SCHEMA_VERSION,
             file: file.to_string(),
             rows: loaded.table.n_rows(),
+            lines_above_header: loaded.lines_above_header,
             columns: agent_columns(loaded, &copies, &[]),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -81,6 +86,13 @@ impl Description {
             self.rows,
             self.columns.len()
         );
+        if self.lines_above_header > 0 {
+            let _ = writeln!(
+                s,
+                "Lines above the header left out: {}",
+                self.lines_above_header
+            );
+        }
         if let Some(j) = &self.joined {
             let _ = writeln!(s, "{}", j.summary());
         }
@@ -141,4 +153,8 @@ impl Description {
 
 fn fmt(v: f64) -> String {
     regrex_core::expr::format_number(v)
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }

@@ -128,6 +128,17 @@ fn table_from(
     if names.len() != columns.len() {
         return Err(value_error("names and columns must have the same length"));
     }
+    if let Some(first) = columns.first() {
+        if let Some(i) = columns.iter().position(|c| c.len() != first.len()) {
+            return Err(value_error(format!(
+                "every column must have as many values: {:?} has {}, {:?} has {}",
+                names[0],
+                first.len(),
+                names[i],
+                columns[i].len()
+            )));
+        }
+    }
     let decimals = decimals.unwrap_or_else(|| vec![None; names.len()]);
     if decimals.len() != names.len() {
         return Err(value_error("names and decimals must have the same length"));
@@ -154,6 +165,7 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         rows: Default::default(),
         sheets: Vec::new(),
         converted: Vec::new(),
+        lines_above_header: 0,
     }
 }
 
@@ -396,12 +408,13 @@ fn render(
 ) -> PyResult<String> {
     let table = &loaded.table;
     let json = if agent {
-        let mut report = regrex_io::agent::AgentReport::new(
+        let mut report = regrex_io::agent::AgentReport::new_stopped(
             source,
             loaded,
             &scanned.derived,
             &scanned.near_misses,
             &scanned.columns,
+            &scanned.stopped,
         )
         .with_join(joined)
         .with_tolerance(options.tolerance);
@@ -410,10 +423,11 @@ fn render(
         }
         report.to_json()
     } else {
-        let mut report = ScanReport::new(source, loaded, &scanned.derived)
-            .with_near_misses(table, &scanned.near_misses)
-            .with_join(joined)
-            .with_tolerance(options.tolerance);
+        let mut report =
+            ScanReport::new_stopped(source, loaded, &scanned.derived, &scanned.stopped)
+                .with_near_misses(table, &scanned.near_misses)
+                .with_join(joined)
+                .with_tolerance(options.tolerance);
         if let Some(q) = quick {
             report = report.with_quick(table, q);
         }

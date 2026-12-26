@@ -17,7 +17,7 @@ use crate::report::{
     DerivedJson, NearMissJson, QuickJson, RangeJson, StructureJson, TextRelationJson, WhenJson,
 };
 use crate::Loaded;
-use regrex_core::{find_copies, inputs_tried, DerivedColumn, NearMiss, ScanConfig, Table};
+use regrex_core::{find_copies, inputs_tried_all, DerivedColumn, NearMiss, ScanConfig, Table};
 use serde::Serialize;
 
 /// Version of the agent report format. Fields may be added; existing ones
@@ -40,6 +40,11 @@ pub struct AgentReport {
     pub file: String,
     /// Data rows.
     pub rows: usize,
+    /// Lines above the header of a CSV file that were left out (a title,
+    /// a date); absent when there were none. Row numbers count from the
+    /// first row after the header.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_above_header: usize,
     /// Every column of the file, in order.
     pub columns: Vec<AgentColumn>,
     /// How the table is laid out: groups, order and what each column is
@@ -257,6 +262,20 @@ impl AgentReport {
         near_misses: &[NearMiss],
         columns: &[String],
     ) -> Self {
+        Self::new_stopped(file, loaded, derived, near_misses, columns, &[])
+    }
+
+    /// [`AgentReport::new`] for a scan cut short by a time limit or a
+    /// cancel: the `stopped` columns, listed in `partial`, are left out of
+    /// `unexplained`.
+    pub fn new_stopped(
+        file: &str,
+        loaded: &Loaded,
+        derived: &[DerivedColumn],
+        near_misses: &[NearMiss],
+        columns: &[String],
+        stopped: &[usize],
+    ) -> Self {
         let table = &loaded.table;
         let config = ScanConfig::default();
         let copies = find_copies(table, &config);
@@ -292,20 +311,25 @@ impl AgentReport {
             })
             .collect();
         misses.sort_by_key(|m| std::cmp::Reverse(m.matched_rows));
-        let unexplained = (0..table.columns.len())
+        let targets: Vec<usize> = (0..table.columns.len())
             .filter(|&c| requested(&table.names[c]) && !derived.iter().any(|d| d.target == c))
-            .filter_map(|c| {
-                let inputs = inputs_tried(table, c, &config, &copies);
-                (!inputs.is_empty()).then(|| AgentUnexplained {
-                    column: table.names[c].clone(),
-                    inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
-                })
+            .filter(|c| !stopped.contains(c))
+            .collect();
+        let tried = inputs_tried_all(table, &targets, &config, &copies);
+        let unexplained = targets
+            .iter()
+            .zip(tried)
+            .filter(|(_, inputs)| !inputs.is_empty())
+            .map(|(&c, inputs)| AgentUnexplained {
+                column: table.names[c].clone(),
+                inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
             })
             .collect();
         AgentReport {
             agent_schema_version: AGENT_SCHEMA_VERSION,
             file: file.to_string(),
             rows: table.n_rows(),
+            lines_above_header: loaded.lines_above_header,
             columns: out_columns,
             structure: StructureJson::new(table),
             text_relations: TextRelationJson::all(loaded),
@@ -447,6 +471,10 @@ pub(crate) fn agent_columns(
         });
     }
     out_columns
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Added to [`AgentReport::notes`] when a tolerance was given.

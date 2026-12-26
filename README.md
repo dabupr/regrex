@@ -75,7 +75,7 @@ Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix inc
 
 ## Files it reads
 
-CSV (comma, semicolon or tab; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
+CSV (comma, semicolon, tab or `|`; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. In the browser you can also paste cells copied from a spreadsheet.
 
 ## Web app
 
@@ -122,7 +122,7 @@ Options of `regrex scan`:
 | `--time-limit 30` | Stop starting new searches after 30 seconds and report what was found; the columns not searched to the end are listed (`partial` in JSON). Also for `fit`. |
 | `--verbose` | Tell on stderr what the search does for each column. Without it, a one-line progress display is shown when stderr is a terminal. |
 
-For example, on the exoplanets, `regrex scan exoplanets.csv --tolerance 0.05 --min-match 0.8` finds `period = 366.5 * semimajoraxis^1.5 / sqrt(hoststar_mass)` on 90% of the rows despite catalogue errors.
+For example, on the exoplanets, `regrex scan web/public/examples/exoplanets.csv --tolerance 0.05 --min-match 0.8` finds `period = 366.5 * semimajoraxis^1.5 / sqrt(hoststar_mass)` on 90% of the rows despite catalogue errors.
 
 ## Python
 
@@ -148,7 +148,7 @@ model = regrex.Regressor().fit(X, y)                  # scikit-learn style: pred
 
 ## AI assistants (MCP)
 
-`regrex mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with these tools: `scan_dataset`, `describe_table`, `fit_formula`, `fit_values`, `check_formula`, `check_report` and `check_units`. With Claude Code:
+`regrex mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server with these tools: `scan_dataset`, `describe_table`, `fit_formula`, `fit_values`, `check_formula`, `check_report`, `fill_table` and `check_units`. With Claude Code:
 
 ```sh
 claude mcp add regrex -- regrex mcp

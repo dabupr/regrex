@@ -21,12 +21,14 @@ use std::sync::{mpsc, Mutex};
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Regrex finds the formulas behind tabular data. \
-Use scan_dataset to find which columns of a CSV or spreadsheet are computed from \
-other columns, and which rows break those formulas. Use fit_formula to find \
-candidate formulas for one column, fit_values for numbers you already have, \
-check_formula to test a formula you suspect, check_report to check the formulas of a saved scan on a new file (next month's export), and check_units to see whether a \
-formula is dimensionally consistent. Formulas use + - * / ^, sqrt, exp, log, \
-sin, cos, and the constants pi and e.";
+Use describe_table to see what a file holds without searching, and scan_dataset to find \
+which columns of a CSV or spreadsheet are computed from other columns, and which rows \
+break those formulas. Use fit_formula to find candidate formulas for one column, \
+fit_values for numbers you already have, check_formula to test a formula you suspect, \
+check_report to check the formulas of a saved scan on a new file (next month's export), \
+fill_table to fill the empty cells of computed columns (it returns the changed cells and \
+writes no file), and check_units to see whether a formula is dimensionally consistent. \
+Formulas use + - * / ^, div, mod, sqrt, exp, log, sin, cos, and the constants pi and e.";
 
 /// Which files the server may open: those inside the allowed folders, up to
 /// a size limit. Paths are resolved (`..` and symbolic links) before they are
@@ -715,14 +717,21 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 });
                 let value = if agent {
                     to_value(
-                        &regrex_io::agent::AgentReport::new(&path, loaded, &q.derived, &[], &[])
-                            .with_join(joined)
-                            .with_quick(table, &q)
-                            .with_tolerance(tolerance),
+                        &regrex_io::agent::AgentReport::new_stopped(
+                            &path,
+                            loaded,
+                            &q.derived,
+                            &[],
+                            &[],
+                            &q.stopped,
+                        )
+                        .with_join(joined)
+                        .with_quick(table, &q)
+                        .with_tolerance(tolerance),
                     )
                 } else {
                     to_value(
-                        &ScanReport::new(&path, loaded, &q.derived)
+                        &ScanReport::new_stopped(&path, loaded, &q.derived, &q.stopped)
                             .with_quick(table, &q)
                             .with_join(joined)
                             .with_tolerance(tolerance),
@@ -770,21 +779,23 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             };
             let value = if agent {
                 to_value(
-                    &regrex_io::agent::AgentReport::new(
+                    &regrex_io::agent::AgentReport::new_stopped(
                         &path,
                         loaded,
                         &found.derived,
                         &found.near_misses,
                         &columns,
+                        &found.stopped,
                     )
                     .with_join(joined)
                     .with_tolerance(tolerance),
                 )
             } else {
-                let mut report = ScanReport::new(&path, loaded, &found.derived)
-                    .with_near_misses(table, &found.near_misses)
-                    .with_join(joined)
-                    .with_tolerance(tolerance);
+                let mut report =
+                    ScanReport::new_stopped(&path, loaded, &found.derived, &found.stopped)
+                        .with_near_misses(table, &found.near_misses)
+                        .with_join(joined)
+                        .with_tolerance(tolerance);
                 if !columns.is_empty() {
                     report = report.with_requested(table, &columns);
                 }
@@ -1843,6 +1854,20 @@ mod tests {
             let partial = &r["structuredContent"]["partial"];
             assert_eq!(partial["reason"], "time_limit", "{r}");
             assert_eq!(partial["not_searched"].as_array().unwrap().len(), 6);
+            // Columns never searched are not reported as searched in vain.
+            let not_found = &r["structuredContent"]["not_found"];
+            assert!(not_found.as_array().is_none_or(Vec::is_empty), "{r}");
+            let r = call(
+                "scan_dataset",
+                json!({ "path": path.to_str().unwrap(), "time_limit_s": 1e-9, "quick": quick, "sample": 10, "format": "agent" }),
+            );
+            assert!(
+                r["structuredContent"]["unexplained"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{r}"
+            );
         }
         let r = call(
             "scan_dataset",
