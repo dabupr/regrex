@@ -123,6 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--ignore id` (MCP and Python `ignore`) leaves out the numbers read from a text column by the column's own name (`id#num`, or `point#x` and `point#y`), where it gave `no numeric column named "id"` ([#333](https://github.com/dabupr/regrex/issues/333)).
 - `fit` (MCP `fit_formula`) names well-known formulas, as the scan does, also when the table has other columns ([#334](https://github.com/dabupr/regrex/issues/334)).
 - The scan text says `No derived columns found other than copies.` when the only formulas are copies, where it left a blank ([#335](https://github.com/dabupr/regrex/issues/335)).
+- Python `check(df, "vat = 0.21 * net")` takes the column from the formula ([#337](https://github.com/dabupr/regrex/issues/337)).
+- Python reads a unit in a column name of a table as a file does: `net (EUR)` is the column `net` in euros, so formulas say `0.21 * net` and can be checked back ([#338](https://github.com/dabupr/regrex/issues/338)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28

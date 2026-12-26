@@ -627,6 +627,23 @@ fn describe_rows_json(
     Ok(py.detach(|| regrex_io::describe::Description::new(&source, &loaded, None).to_json()))
 }
 
+/// split_header(header) -> (name, unit or None)
+///
+/// A header as a file is read: `vat (EUR)` is the column `vat` in euros.
+/// A header with no unit comes back whole.
+#[pyfunction]
+fn split_header(header: &str) -> (String, Option<String>) {
+    let (name, unit) = regrex_core::units::split_header(header);
+    match unit {
+        Some(_) => {
+            let rest = header.trim()[name.len()..].trim();
+            let text = rest[1..rest.len() - 1].trim().to_string();
+            (name, Some(text))
+        }
+        None => (header.to_string(), None),
+    }
+}
+
 fn scan_config(options: &Options) -> PyResult<ScanConfig> {
     let depth = match &options.depth {
         None => Depth::Normal,
@@ -819,5 +836,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate, m)?)?;
     m.add_function(wrap_pyfunction!(library_json, m)?)?;
+    m.add_function(wrap_pyfunction!(split_header, m)?)?;
     Ok(())
 }

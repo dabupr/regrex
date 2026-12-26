@@ -214,6 +214,32 @@ def _values(column: Any) -> "list[float]":
 
 
 def _columns(data: Any) -> "dict[str, list[float]]":
+    """The numeric columns of ``data``, named as a file would name them:
+    ``vat (EUR)`` is the column ``vat`` (see :func:`_header_units`)."""
+    cols = _raw_columns(data)
+    bare = {n: _native.split_header(n)[0] for n in cols}
+    if len(set(bare.values())) < len(bare):
+        return cols
+    return {bare[n]: v for n, v in cols.items()}
+
+
+def _header_units(data: Any) -> "dict[str, str]":
+    """The units written in the column names of ``data``, by bare name."""
+    if hasattr(data, "columns") and not isinstance(data, Mapping):
+        names = [str(n) for n in data.columns]
+    elif isinstance(data, Mapping):
+        names = [str(k) for k in data]
+    else:
+        return {}
+    out = {}
+    for n in names:
+        bare, unit = _native.split_header(n)
+        if unit is not None:
+            out[bare] = unit
+    return out
+
+
+def _raw_columns(data: Any) -> "dict[str, list[float]]":
     """Accepts a pandas/polars DataFrame, a mapping of name -> values, a list
     of records or a 2-D NumPy array."""
     if hasattr(data, "columns") and not isinstance(data, Mapping):
@@ -509,7 +535,9 @@ def scan(
         header, rows = text
         return json.loads(_native.scan_rows_json(header, rows, "<data>", _options(**options)))
     cols = _columns(data)
-    names = [n for n in cols if n not in set(ignore)]
+    ignored = {_native.split_header(n)[0] for n in ignore} | set(ignore)
+    names = [n for n in cols if n not in ignored]
+    units = {**_header_units(data), **(units or {})}
     unit_list = [units.get(n) for n in names] if units else None
     decimal_list = [decimals.get(n) for n in names] if decimals else None
     report = _native.scan_json(
@@ -822,7 +850,7 @@ class LibraryFormula(TypedDict):
 def check(
     data: Any,
     column: str,
-    formula: str,
+    formula: Optional[str] = None,
     *,
     decimals: Optional[Mapping[str, int]] = None,
     tolerance: Optional[float] = None,
@@ -836,7 +864,8 @@ def check(
     from the values, or given in ``decimals``), or within ``tolerance``
     (``0.01`` = 1 %) for measured data.
 
-    The formula may start with the column, as in ``"vat = 0.21 * net"``.
+    The formula may start with the column, as in ``"vat = 0.21 * net"``,
+    and then the column can be left out: ``check(df, "vat = 0.21 * net")``.
     Names written in another case than their column (``Net``) are that
     column. A name fitted as a constant that looks like a misspelled column
     (``nett``) is listed in ``warnings`` and raised as a
@@ -846,6 +875,14 @@ def check(
     ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
     diagnosis of each in ``exceptions``.
     """
+    if formula is None:
+        column, sep, formula = column.partition("=")
+        if not sep:
+            raise ValueError(
+                f"{column.strip()!r} names no column: write the formula as "
+                '"vat = 0.21 * net", or give the column and the formula apart'
+            )
+        column = column.strip()
     cols = _columns(data)
     names = list(cols)
     decimal_list = [decimals.get(n) for n in names] if decimals else None

@@ -546,3 +546,22 @@ def test_scan_a_numpy_array():
     report = regrex.scan(data, columns=["x1"])
     assert report["derived"][0]["formula"] == "3 * x0 + 2"
     assert [c["name"] for c in regrex.describe(data)["columns"]] == ["x0", "x1"]
+
+
+def test_check_takes_the_column_in_the_formula():
+    data = {"net": [10.0, 20, 30, 40], "vat": [2.1, 4.2, 6.3, 8.4]}
+    assert regrex.check(data, "vat = 0.21 * net")["matched_rows"] == 4
+    with pytest.raises(ValueError, match="names no column"):
+        regrex.check(data, "0.21 * net")
+
+
+def test_units_in_the_column_names_of_a_table_are_read_as_in_a_file():
+    data = {
+        "net (EUR)": [10.0, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+        "vat (EUR)": [2.1, 4.2, 6.3, 8.4, 10.5, 12.6, 14.7, 16.8, 18.9, 21.0],
+    }
+    report = regrex.scan(data)
+    assert report["columns"] == ["net", "vat"]
+    assert report["derived"][0]["formula"] in ("0.21 * net", "4.7619 * vat")
+    assert regrex.check(data, "vat = rate * net")["formula"] == "0.21 * net"
+    assert regrex.check(data, "vat (EUR)", "0.21 * net")["matched_rows"] == 10
