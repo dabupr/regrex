@@ -734,11 +734,20 @@ async function scanAll() {
   const checks: string[] = sample || fastFirst ? [] : [...columns];
   let looked = 0;
   let checked = 0;
+  let checksStarted: number | undefined;
   const progress = () => {
     const names = [...running].slice(0, 3).join(", ") + (running.size > 3 ? "…" : "");
     const rows = state!.info.rows.toLocaleString();
     const total = sample ? columns.length + provisional.size : fastFirst ? 2 * columns.length : columns.length;
-    const left = timeLeft(performance.now() - started, looked + checked, total);
+    // A quick look is many times faster than a full check, so each pass is
+    // timed on its own: while looking, only the look's end can be told.
+    const now = performance.now();
+    const looking = (sample || fastFirst) && looked < columns.length;
+    const left = looking
+      ? timeLeft(now - started, looked, columns.length).replace(/ left$/, " left for the fast look")
+      : checksStarted === undefined
+        ? ""
+        : timeLeft(now - checksStarted, checked, sample ? provisional.size : columns.length);
     const what = sample
       ? `Quick look on ${sample.toLocaleString()} of ${rows} rows: ${looked} of ${columns.length} columns` +
         (provisional.size ? ` · checked on all rows: ${checked} of ${provisional.size} formulas` : "")
@@ -746,7 +755,13 @@ async function scanAll() {
         ? `Fast look: ${looked} of ${columns.length} columns` + (looked ? ` · ${depth} search: ${checked} of ${columns.length}` : "")
         : `Checked ${checked} of ${columns.length} columns`;
     ui.progressText.textContent = `${what}${left ? ` · ${left}` : ""}${names ? ` · now ${names}` : ""}…`;
-    ui.meter.style.width = `${(100 * (looked + checked)) / Math.max(1, total)}%`;
+    // The looks take about a tenth of the time of the checks.
+    const toCheck = sample ? provisional.size : columns.length;
+    const share =
+      sample || fastFirst
+        ? 0.1 * (looked / Math.max(1, columns.length)) + (looking ? 0 : 0.9 * (checked / Math.max(1, toCheck)))
+        : (looked + checked) / Math.max(1, total);
+    ui.meter.style.width = `${100 * share}%`;
   };
   const live = liveResults(columns);
   // The worker that took a quick look at each column, to check it there.
@@ -820,6 +835,7 @@ async function scanAll() {
           // Quick looks first, so every column gets a first answer soon.
           const look = looks.length > 0;
           const column = (look ? looks.shift() : checks.shift()) as string;
+          if (!look) checksStarted ??= performance.now();
           active++;
           search(column, look).then(
             () => {
