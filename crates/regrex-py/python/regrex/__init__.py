@@ -237,6 +237,12 @@ def _columns(data: Any) -> "dict[str, list[float]]":
     )
 
 
+def _path(path: Any) -> str:
+    """A path given as text or a ``Path``, with a leading ``~`` read as the
+    home folder."""
+    return os.path.expanduser(os.fspath(path))
+
+
 def _cell_text(v: Any) -> str:
     """A cell as a CSV file would hold it: empty when missing."""
     if v is None or type(v).__name__ in ("NAType", "NaTType"):
@@ -574,10 +580,10 @@ def scan_file(
     :class:`FileNotFoundError`.
     """
     report = _native.scan_file_json(
-        str(path),
+        _path(path),
         sheet,
         list(ignore),
-        None if with_ is None else str(with_),
+        None if with_ is None else _path(with_),
         quick,
         sample,
         _options(
@@ -627,12 +633,12 @@ def fit_file(
     ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``.
     """
     out = _native.fit_file_json(
-        str(path),
+        _path(path),
         target,
         list(inputs or ()),
         sheet,
         list(ignore),
-        None if with_ is None else str(with_),
+        None if with_ is None else _path(with_),
         max_size,
         results,
         time_limit,
@@ -661,13 +667,13 @@ def check_report(
     """
     if isinstance(report, (str, os.PathLike)):
         name = str(report)
-        with open(report, encoding="utf-8") as f:
+        with open(_path(report), encoding="utf-8") as f:
             text = f.read()
     else:
         name = "report"
         text = json.dumps(report)
     out = _native.check_report_json(
-        str(path), text, name, sheet, None if with_ is None else str(with_)
+        _path(path), text, name, sheet, None if with_ is None else _path(with_)
     )
     return json.loads(out)
 
@@ -704,12 +710,12 @@ def fill_file(
     """
     text = None
     if isinstance(report, (str, os.PathLike)):
-        with open(report, encoding="utf-8") as f:
+        with open(_path(report), encoding="utf-8") as f:
             text = f.read()
     elif report is not None:
         text = json.dumps(report)
     out = _native.fill_file_json(
-        str(path), text, sheet, list(ignore), overwrite, min_confidence
+        _path(path), text, sheet, list(ignore), overwrite, min_confidence
     )
     return json.loads(out)
 
@@ -729,7 +735,7 @@ def describe_file(
     ``sheet`` and ``with_`` are as in :func:`scan_file`.
     """
     report = _native.describe_file_json(
-        str(path), sheet, None if with_ is None else str(with_)
+        _path(path), sheet, None if with_ is None else _path(with_)
     )
     return json.loads(report)
 
