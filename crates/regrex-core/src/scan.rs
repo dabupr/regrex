@@ -2414,9 +2414,36 @@ fn evenly_spaced(y: &[f64], rows: &[usize]) -> bool {
     if rows.len() < MIN_ROW_NUMBERS {
         return false;
     }
-    let step = y[rows[1]] - y[rows[0]];
-    step != 0.0 && rows.windows(2).all(|w| y[w[1]] - y[w[0]] == step)
+    // The step and the start that most rows follow: a few wrong cells
+    // (typed over) don't make a row number an ordinary column.
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let step = median(rows.windows(2).map(|w| y[w[1]] - y[w[0]]).collect());
+    if step == 0.0 || !step.is_finite() {
+        return false;
+    }
+    let start = median(
+        rows.iter()
+            .enumerate()
+            .map(|(i, &r)| y[r] - step * i as f64)
+            .collect(),
+    );
+    let following = rows
+        .iter()
+        .enumerate()
+        .filter(|&(i, &r)| {
+            let expected = start + step * i as f64;
+            (y[r] - expected).abs() <= 1e-9 * expected.abs().max(step.abs())
+        })
+        .count();
+    following as f64 >= ROW_NUMBER_SHARE * rows.len() as f64
 }
+
+/// Share of the rows that must follow the sequence for a column to count as
+/// a row number.
+const ROW_NUMBER_SHARE: f64 = 0.95;
 
 /// Whether the rows `formula` matches take too few values for its fitted
 /// constants to be believed: with three values (1, 15 and 30 minutes),
@@ -4192,6 +4219,23 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
         assert_eq!(texts, ["1 + column1 div 3"], "{texts:?}");
+    }
+
+    #[test]
+    fn a_row_number_with_a_few_wrong_cells_is_still_a_row_number() {
+        // Two cells of the row number typed over: still no formula that
+        // only stays within rounding of it (`3 * (id - time^(-0.25))`).
+        let mut table = exercise();
+        table.columns[0][23] = 26.0;
+        table.columns[0][85] = 70.0;
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(
+            found
+                .iter()
+                .all(|d| d.target != 0 || d.formula_text.contains("div")),
+            "{texts:?}"
+        );
     }
 
     #[test]
