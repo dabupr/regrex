@@ -361,11 +361,24 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if s.is_empty() {
         return None;
     }
+    // Accounts write a negative amount in brackets: (396.83) is -396.83.
+    let (s, bracketed) = match s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        Some(inner) => (inner.trim(), true),
+        None => (s, false),
+    };
     let (s, percent) = match s.strip_suffix('%') {
         Some(rest) => (rest.trim(), true),
         None => (s, false),
     };
+    // A minus sign before the currency sign: -$12.50.
+    let (s, minus) = match s.strip_prefix('-') {
+        Some(rest) if rest.starts_with(|c: char| "€$£¥".contains(c)) => (rest, true),
+        _ => (s, false),
+    };
     let s = s.trim_matches(|c: char| "€$£¥ ".contains(c));
+    if (bracketed || minus) && s.starts_with(['-', '+']) {
+        return None;
+    }
     let last_comma = s.rfind(',');
     let last_dot = s.rfind('.');
     // The right-most separator is the decimal one, unless a lone comma is
@@ -402,7 +415,7 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     } else {
         value
     };
-    Some((value, decimals))
+    Some((if bracketed || minus { -value } else { value }, decimals))
 }
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
@@ -618,6 +631,16 @@ mod tests {
         // UTF-8 is read as it is.
         let loaded = load_bytes("a.csv", "descripció,preu\ncafè,1\n".as_bytes(), None).unwrap();
         assert_eq!(loaded.header, ["descripció", "preu"]);
+    }
+
+    #[test]
+    fn negative_amounts_in_brackets_or_before_a_currency_sign() {
+        assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        assert_eq!(parse_number_with("($1,250.00)", false), Some((-1250.0, 2)));
+        assert_eq!(parse_number_with("-$12.50", false), Some((-12.5, 2)));
+        assert_eq!(parse_number_with("-12,5 €", true), Some((-12.5, 1)));
+        assert_eq!(parse_number_with("(-3)", false), None);
+        assert_eq!(parse_number_with("(A)", false), None);
     }
 
     #[test]

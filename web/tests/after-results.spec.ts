@@ -131,3 +131,14 @@ test("empty and repeated column names are told apart", async ({ page }) => {
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator('article[data-column="total"]')).toContainText("price * price_2", { timeout: 45_000 });
 });
+
+test("negative amounts written in brackets are read as numbers", async ({ page }) => {
+  const lines = ["amount,tax"];
+  for (let i = 1; i <= 30; i++) {
+    const a = i % 3 === 0 ? -i * 10.5 : i * 7.25;
+    lines.push(`${a < 0 ? `(${(-a).toFixed(2)})` : a.toFixed(2)},${(Math.abs(a) * 0.21).toFixed(2)}`);
+  }
+  await page.goto("./");
+  await page.locator("#file").setInputFiles({ name: "acct.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
+  await expect(page.locator("#preview thead")).toContainText("amountnumber");
+});
