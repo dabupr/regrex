@@ -264,7 +264,11 @@ function renderData() {
   ui.fileName.textContent = name;
   const texts = info.skipped.length + info.categories.length;
   const text = texts ? `, ${texts} text` : "";
-  ui.fileSummary.textContent = `${info.rows} rows, ${info.columns.length} numeric columns${text}`;
+  const above = info.lines_above_header;
+  const title = above
+    ? `. ${above} ${above === 1 ? "line" : "lines"} above the header ${above === 1 ? "was" : "were"} left out (a title or a note)`
+    : "";
+  ui.fileSummary.textContent = `${info.rows} rows, ${info.columns.length} numeric columns${text}${title}`;
 
   ui.sheetWrap.hidden = info.sheets.length < 2;
   ui.sheetLabel.textContent = columnarFormat(name, state.bytes) === "sqlite" ? "Table" : "Sheet";
@@ -1045,8 +1049,9 @@ function liveResults(columns: string[]) {
       ui.results.hidden = false;
       ui.independent.textContent = "Still searching: more formulas may appear below.";
       if (d.copy_of) return renderCopies(all.filter((x) => x.copy_of));
-      const card = derivedCard(d);
       const old = ui.cards.querySelector<HTMLElement>(`article[data-column="${CSS.escape(d.column)}"]`);
+      const card = freshCard(d, old);
+      if (old === card) return;
       if (old) {
         old.replaceWith(card);
         if (!d.provisional) card.classList.add("flash");
@@ -1377,6 +1382,30 @@ function fileRows(): number {
 }
 
 /** The card for one formula: status, inputs, known formula and the rows that break it. */
+/** What each card was drawn from, to keep a card whose formula did not change. */
+const cardSource = new WeakMap<HTMLElement, string>();
+
+/**
+ * The card of `d`, reusing `old` when it shows the same thing, so a chart or a
+ * section the visitor opened during the search stays as it is. A new card
+ * opens the sections that were open in the old one.
+ */
+function freshCard(d: Derived, old: HTMLElement | null | undefined): HTMLElement {
+  const source = JSON.stringify(d);
+  if (old && cardSource.get(old) === source) return old;
+  const card = derivedCard(d);
+  cardSource.set(card, source);
+  if (old) {
+    const opened = new Set(
+      [...old.querySelectorAll<HTMLDetailsElement>("details[open] > summary")].map((s) => s.textContent),
+    );
+    for (const s of card.querySelectorAll<HTMLElement>("details > summary")) {
+      if (opened.has(s.textContent)) (s.parentElement as HTMLDetailsElement).open = true;
+    }
+  }
+  return card;
+}
+
 function derivedCard(d: Derived): HTMLElement {
   const exceptions = d.exception_rows.length;
   const wrong = wrongRows(d).length;
@@ -1641,7 +1670,12 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
   ui.results.hidden = false;
   const main = state.derived.filter((d) => !d.copy_of);
   const copies = state.derived.filter((d) => d.copy_of);
-  const cards = main.map(derivedCard);
+  // A card the search already showed is kept when its formula is the same,
+  // so a chart opened while searching stays open.
+  const shown = new Map(
+    [...ui.cards.querySelectorAll<HTMLElement>("article[data-column]")].map((c) => [c.dataset.column, c]),
+  );
+  const cards = main.map((d) => freshCard(d, shown.get(d.column)));
   for (const d of state.derived) highlight(d.exception_rows);
   const none = cards.length === 0 && copies.length === 0;
   const trends = state.trends ?? [];
