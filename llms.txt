@@ -9,7 +9,7 @@ Regrex runs in the browser (WebAssembly, data never leaves the device), as a com
 - [README](https://github.com/dabupr/regrex/blob/main/README.md): what Regrex does, install and quick examples
 - [JSON output](https://github.com/dabupr/regrex/blob/main/docs/json-output.md): fields of scan and fit reports, formula syntax
 - [MCP server](https://github.com/dabupr/regrex/blob/main/docs/mcp.md): `regrex mcp` setup for Claude, Cursor and VS Code, and its tools
-- [Python package](https://github.com/dabupr/regrex/blob/main/crates/regrex-py/README.md): `regrex.search`, `regrex.scan`, `regrex.scan_file`, `regrex.describe_file`, `regrex.describe` (a DataFrame), `regrex.check` (a formula you suspect, constants fitted), `regrex.check_report`, `regrex.fit_file`, `regrex.fill_file`, `regrex.fit_shape`, `regrex.evaluate`, `regrex.library`, `regrex.Regressor` (scikit-learn style)
+- [Python package](https://github.com/dabupr/regrex/blob/main/crates/regrex-py/README.md): `regrex.search`, `regrex.scan` (a DataFrame, dict of columns or list of records; dates and text read as in a file), `regrex.scan_file`, `regrex.describe_file`, `regrex.describe` (a DataFrame), `regrex.check` (a formula you suspect, constants fitted), `regrex.check_report`, `regrex.fit_file`, `regrex.fill_file`, `regrex.fit_shape`, `regrex.evaluate`, `regrex.library`, `regrex.Regressor` (scikit-learn style)
 - [Roadmap](https://github.com/dabupr/regrex/blob/main/docs/ROADMAP.md): planned phases
 
 ## Usage
@@ -27,7 +27,7 @@ Regrex runs in the browser (WebAssembly, data never leaves the device), as a com
 - `regrex check NEW_FILE --report SAVED.json --json`: check the formulas of a saved scan on new data without searching (status holds, worse, broken; rows that break each one)
 - `regrex fill FILE -o repaired.csv --flag`: fill empty cells of computed columns from their formula (rounded like the column) and flag the cells that break it; `--overwrite` replaces them, `--report SAVED.json` skips the scan, `--json` prints only the per-column counts
 - `regrex fit FILE --target COLUMN --json`: candidate formulas for one column
-- `regrex mcp`: MCP server on stdio with tools `describe_table`, `scan_dataset` (with `with`, `quick`, `sample`, `time_limit_s` and `format: "agent"`; progress notifications and cancellation, partial results in `partial`), `fit_formula`, `fit_values`, `check_formula`, `check_report`, `fill_table` (fills gaps and returns the changed cells, writes no file), `check_units`; reads files only inside `--allow` folders (default: current folder), up to `--max-file-size` (default 2GB)
+- `regrex mcp`: MCP server on stdio with tools `describe_table`, `scan_dataset` (with `with`, `quick`, `sample`, `time_limit_s` and `format: "agent"`; progress notifications and cancellation, partial results in `partial`), `fit_formula` (with `time_limit_s`), `fit_values`, `check_formula`, `check_report`, `fill_table` (fills gaps and returns the changed cells, writes no file), `check_units`; reads files only inside `--allow` folders (default: current folder; paths may be relative, `~/...` or `file://` URIs), up to `--max-file-size` (default 2GB)
 - A typical agent session: `describe_table` on the file, then `scan_dataset` with `quick: true` and `format: "agent"`, then `check_formula` on what looks plausible
 - No AI inside: the same file and options always give the same result
 - Units in headers, such as `time (s)` or `distance [m]`, rule out formulas that mix incompatible units
