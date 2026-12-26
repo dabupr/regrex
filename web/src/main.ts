@@ -653,6 +653,9 @@ async function scanAll() {
   state.options = options;
   state.nearMisses = [];
   ui.scan.disabled = true;
+  // The report is written from the finished search: until then it would be empty.
+  ui.download.disabled = true;
+  ui.download.title = "Available when the search ends";
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
@@ -900,6 +903,8 @@ async function scanAll() {
     showError(`Something went wrong: ${(e as Error).message}`);
   } finally {
     ui.scan.disabled = false;
+    ui.download.disabled = false;
+    ui.download.title = "";
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
   }
@@ -1744,6 +1749,11 @@ const STATUS_TEXT: Record<Recheck["status"], string> = {
 };
 
 /** The formulas of a saved report, checked on the open file. */
+/** The singular or the plural form of a verb, for a count. */
+function verb(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
+}
+
 function renderRechecked(r: RecheckReport) {
   const pct = (x: number | null) => (x === null ? "–" : `${Math.round(100 * x)} %`);
   const count = (s: Recheck["status"]) => r.checks.filter((c) => c.status === s).length;
@@ -1751,13 +1761,20 @@ function renderRechecked(r: RecheckReport) {
   const from = r.report_file ? `, found in ${r.report_file},` : "";
   ui.recheckedSummary.textContent =
     `The ${r.checks.length} formulas of the saved report${from} checked on this file as they were written, without searching: ` +
-    `${count("holds")} still hold, ${count("worse")} hold on fewer rows, ${count("broken")} are broken` +
-    (count("missing_columns") ? `, ${count("missing_columns")} use columns this file does not have` : "") +
+    `${count("holds")} still ${verb(count("holds"), "holds", "hold")}, ` +
+    `${count("worse")} ${verb(count("worse"), "holds", "hold")} on fewer rows, ` +
+    `${count("broken")} ${verb(count("broken"), "is", "are")} broken` +
+    (count("missing_columns")
+      ? `, ${count("missing_columns")} ${verb(count("missing_columns"), "uses", "use")} columns this file does not have`
+      : "") +
     (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from their text` : "") +
     "." +
     (r.tolerance ? ` Rows match within ${100 * r.tolerance} % of their value, as in the report.` : "");
+  // What needs a look first: broken, then fewer rows, then the rest.
+  const order: Recheck["status"][] = ["broken", "worse", "holds", "missing_columns", "not_checkable"];
+  const checks = [...r.checks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
   ui.recheckedList.replaceChildren(
-    ...r.checks.map((c) => {
+    ...checks.map((c) => {
       const item = el(
         "li",
         {},
@@ -1781,7 +1798,7 @@ function renderRechecked(r: RecheckReport) {
               el(
                 "li",
                 {},
-                `Row ${x.row}: ${fmt(x.actual)} instead of ${fmt(x.expected)}` +
+                `Row ${x.row}: ${fmt(x.actual)} instead of ${fmt(c.result ? toDecimals(x.expected, c.result) : x.expected)}` +
                   (x.diagnosis ? ` (${x.diagnosis.description})` : ""),
               ),
             ),

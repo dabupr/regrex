@@ -63,3 +63,21 @@ test("your own formula can be written as in a spreadsheet", async ({ page }) => 
   await expect(page.locator("#own-error")).toContainText('unknown function "sum"');
   await expect(page.locator("#own-error")).toContainText("sqrt, exp, log");
 });
+
+test("a saved report checked on another file lists what needs a look first", async ({ page }) => {
+  const { readFile } = await import("node:fs/promises");
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="vat"]')).toContainText("vat = 0.21 * net", { timeout: 45_000 });
+  // The report is complete only when the search has ended.
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const saved = await readFile(await (await download).path());
+  const csv = await readFile(new URL("../../examples/data/tax_change.csv", import.meta.url));
+  await page.locator("#file").setInputFiles({ name: "tax_change.csv", mimeType: "text/csv", buffer: csv });
+  await page.locator("#saved-report").setInputFiles({ name: "invoices.regrex.json", mimeType: "application/json", buffer: saved });
+  await expect(page.locator("#rechecked-summary")).toContainText("1 holds on fewer rows");
+  await expect(page.locator(".rechecked > li").first()).toContainText("Holds on fewer rows");
+});

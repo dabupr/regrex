@@ -589,7 +589,7 @@ test("checks the formulas of a saved report on another file", async ({ page }) =
   const vat = section.locator(".rechecked > li", { hasText: "vat = 0.21 * net" });
   await expect(vat).toContainText("Holds on fewer rows");
   await expect(vat).toContainText("60 % of rows, was 98 %");
-  await expect(vat).toContainText("Row 4: 3.09 instead of 6.489 (used 0.1 instead of 0.21)");
+  await expect(vat).toContainText("Row 4: 3.09 instead of 6.49 (used 0.1 instead of 0.21)");
   await expect(section.locator(".rechecked > li", { hasText: "subtotal = price * quantity" })).toContainText("Columns missing");
 
   await page.locator("#saved-report").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from("{}") });
