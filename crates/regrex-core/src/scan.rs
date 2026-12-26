@@ -1244,7 +1244,7 @@ fn explain_column_inner(
                     rows: other_rows,
                     split,
                 });
-            } else if enough(&other, &other_rows) && !plausible {
+            } else if enough(&other, &other_rows) && !plausible && !again {
                 near_misses.extend(near_miss(
                     table,
                     target,

@@ -1256,7 +1256,12 @@ impl<'a> Context<'a> {
                 }
             }
         }
-        Some(canonicalize(&e.substitute_params(&params)))
+        // A constant that only scales the formula (`p` in `x / (p * c)`) is
+        // the outer scale fitted again: nothing holds it, and it drifts to
+        // any value (`34698 * x / (34728 * c)`). The outer scale is fitted
+        // by `affine_variants`; leave it out here.
+        let (_, core) = factor_scale(&e.substitute_params(&params));
+        Some(canonicalize(&core))
     }
 
     /// Refits every fitted-looking constant of `e` (not exponents or small
@@ -2069,6 +2074,35 @@ mod tests {
         let found = power_law(&inputs, &y, true).expect("a product of powers");
         assert_eq!(found.vars(), vec![0, 1, 2], "{found}");
         assert_eq!(found.to_string(), "x0^2 * x1^2 / x2^3", "{found}");
+    }
+
+    #[test]
+    fn a_constant_that_only_scales_is_left_to_the_outer_scale() {
+        // y = x0 / x1, measured to 0.5 %. In `p0 * x0 / (p1 * x1)` only
+        // the ratio of the two constants is held by the data, and fitted
+        // together they drift to any size (`34698 * x0 / (34728 * x1)`).
+        let n = 200usize;
+        let x0: Vec<f64> = (0..n)
+            .map(|i| 1.0 + ((i * 37) % 97) as f64 / 10.0)
+            .collect();
+        let x1: Vec<f64> = (0..n)
+            .map(|i| 1.0 + ((i * 53) % 89) as f64 / 10.0)
+            .collect();
+        let y: Vec<f64> = (0..n)
+            .map(|i| x0[i] / x1[i] * (1.0 + 0.005 * (((i * 7919) % 1000) as f64 / 500.0 - 1.0)))
+            .collect();
+        let inputs = [x0, x1];
+        let config = SearchConfig::default();
+        let ctx = Context::new(&inputs, &y, &config);
+        let times = |a, b| Expr::binary(BinaryOp::Mul, a, b);
+        let shape = Expr::binary(
+            BinaryOp::Div,
+            times(Expr::Param(0), Expr::Var(0)),
+            times(Expr::Param(1), Expr::Var(1)),
+        );
+        let fitted = ctx.fit_inner(&shape).unwrap();
+        let (scale, _) = factor_scale(&fitted);
+        assert_eq!(scale, 1.0, "{fitted}");
     }
 
     #[test]
