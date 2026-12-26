@@ -1195,3 +1195,27 @@ fn exported_formulas_of_two_files_say_how_they_were_matched() {
     assert!(stdout.contains("matched on id"), "{stdout}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn fill_with_the_report_of_another_file_says_so() {
+    let (ok, report, stderr) = regrex(&["scan", "tests/invoices.csv", "--json"]);
+    assert!(ok, "{stderr}");
+    let mut other = String::from("x,y\n");
+    for i in 0..30 {
+        other.push_str(&format!("{i},{}\n", 3 * i));
+    }
+    let dir = std::env::temp_dir().join(format!("regrex-fill-other-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = dir.join("invoices.json");
+    std::fs::write(&saved, report).unwrap();
+    let (ok, _, stderr) = regrex_with_input(
+        &["fill", "-", "--report", saved.to_str().unwrap()],
+        other.as_bytes(),
+    );
+    assert!(!ok);
+    assert!(
+        stderr.contains("none of the formulas of the report holds"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

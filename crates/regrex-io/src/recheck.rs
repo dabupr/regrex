@@ -291,7 +291,9 @@ pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColum
     let table = &loaded.table;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
     let mut out = Vec::new();
-    for s in saved_formulas(report)? {
+    let saved = saved_formulas(report)?;
+    let any_saved = !saved.is_empty();
+    for s in saved {
         if s.unsupported.is_some() {
             continue;
         }
@@ -319,6 +321,15 @@ pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColum
         if found.checked > 0 && found.matched as f64 >= BROKEN_SHARE * found.checked as f64 {
             out.push(found);
         }
+    }
+    // Filling nothing because the report is of another file, or none of
+    // its formulas holds here, would pass for a file with nothing to fill.
+    if any_saved && out.is_empty() {
+        return Err(
+            "none of the formulas of the report holds on this file, so none can \
+                    fill it; `regrex check --report` (MCP check_report) tells why for each"
+                .into(),
+        );
     }
     Ok(out)
 }
