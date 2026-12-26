@@ -62,6 +62,19 @@ def test_scan_mapping_with_missing_values():
     assert derived["total"]["checked_rows"] == 11
 
 
+def test_scan_records_and_unequal_columns():
+    price = [10.0, 5.5, 3.2, 8.0, 1.25, 99.9, 12.3, 7.0, 0.99, 45.0, 2.5, 18.75]
+    qty = [2, 4, 1, 3, 10, 1, 5, 6, 12, 2, 8, 3]
+    records = [{"price": p, "qty": q, "total": p * q} for p, q in zip(price, qty)]
+    del records[3]["total"]  # a missing key is an empty cell
+    derived = {d["column"]: d for d in regrex.scan(records)["derived"]}
+    assert derived["total"]["formula"] == "price * qty"
+    assert derived["total"]["checked_rows"] == 11
+    # Columns of different lengths are a ValueError, not a crash.
+    with pytest.raises(ValueError, match="as many values"):
+        regrex.scan({"a": [1, 2, 3], "b": [1, 2]})
+
+
 def test_scan_pandas_dataframe():
     pd = pytest.importorskip("pandas")
     df = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], "label": list("abcdefg")})

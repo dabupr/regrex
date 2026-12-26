@@ -225,7 +225,15 @@ def _columns(data: Any) -> "dict[str, list[float]]":
         return out
     if isinstance(data, Mapping):
         return {str(k): _values(vs) for k, vs in data.items()}
-    raise TypeError("expected a DataFrame or a mapping of column name to values")
+    if isinstance(data, Sequence) and data and all(isinstance(r, Mapping) for r in data):
+        # Records, as JSON gives them: [{"net": 10, "vat": 2.1}, ...]. A key
+        # missing from a row is an empty cell.
+        names = list(dict.fromkeys(str(k) for r in data for k in r))
+        return {n: _values([r.get(n) for r in data]) for n in names}
+    raise TypeError(
+        "expected a DataFrame, a mapping of column name to values, "
+        "or a list of records (dicts)"
+    )
 
 
 def _options(

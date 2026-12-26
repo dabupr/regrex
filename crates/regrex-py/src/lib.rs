@@ -128,6 +128,17 @@ fn table_from(
     if names.len() != columns.len() {
         return Err(value_error("names and columns must have the same length"));
     }
+    if let Some(first) = columns.first() {
+        if let Some(i) = columns.iter().position(|c| c.len() != first.len()) {
+            return Err(value_error(format!(
+                "every column must have as many values: {:?} has {}, {:?} has {}",
+                names[0],
+                first.len(),
+                names[i],
+                columns[i].len()
+            )));
+        }
+    }
     let decimals = decimals.unwrap_or_else(|| vec![None; names.len()]);
     if decimals.len() != names.len() {
         return Err(value_error("names and decimals must have the same length"));
