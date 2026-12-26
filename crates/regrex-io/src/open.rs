@@ -100,15 +100,19 @@ impl JoinedJson {
 
 /// Finds a numeric column by name, or by name ignoring case.
 pub fn column_index(table: &regrex_core::Table, name: &str) -> Result<usize, String> {
-    table
-        .names
-        .iter()
-        .position(|n| n == name)
-        .or_else(|| {
+    let find = |name: &str| {
+        table.names.iter().position(|n| n == name).or_else(|| {
             table
                 .names
                 .iter()
                 .position(|n| n.eq_ignore_ascii_case(name))
+        })
+    };
+    // `vat (EUR)`, as the header writes it, is the column `vat`.
+    find(name)
+        .or_else(|| {
+            let (bare, unit) = regrex_core::units::split_header(name);
+            unit.and_then(|_| find(&bare))
         })
         .ok_or_else(|| {
             let guess = crate::own_formula::likely_column(name, &table.names)

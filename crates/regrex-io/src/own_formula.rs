@@ -36,8 +36,17 @@ pub fn split_target(text: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// The column named `name`, or the only one named so ignoring case.
+/// The column named `name`, or the only one named so ignoring case, or
+/// either of these for `name` without a unit (`vat (EUR)`, as the header
+/// writes it, is the column `vat`).
 fn find_column(names: &[String], name: &str) -> Option<usize> {
+    find_named(names, name).or_else(|| {
+        let (bare, unit) = regrex_core::units::split_header(name);
+        unit.and_then(|_| find_named(names, &bare))
+    })
+}
+
+fn find_named(names: &[String], name: &str) -> Option<usize> {
     names.iter().position(|n| n == name).or_else(|| {
         let mut found = names
             .iter()

@@ -971,6 +971,15 @@ fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
     let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--export", "python"]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("df[\"net (EUR)\"]"), "{stdout}");
+    // A column named as its header writes it, unit included.
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        path.to_str().unwrap(),
+        "--formula",
+        "vat (EUR) = rate * net",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("Fitted constants: rate = 0.21"), "{stdout}");
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&out).unwrap();
 }
