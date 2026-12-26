@@ -193,6 +193,14 @@ pub fn check_sheet(path: &Path, sheet: Option<&str>) -> Result<(), String> {
         "arrow" | "feather" | "arrows" | "ipc" => "an Arrow file",
         _ => return Ok(()),
     };
+    // A workbook saved or renamed as `.csv` is read as the workbook it is.
+    let mut start = [0u8; 8];
+    let read = std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut start))
+        .unwrap_or(0);
+    if crate::looks_like_workbook(&start[..read]) {
+        return Ok(());
+    }
     Err(format!(
         "{} is {kind}, which has no sheets (sheet {sheet:?} was given); sheets apply to spreadsheets (.xlsx, .xls, .ods) and tables to SQLite databases",
         path.display()

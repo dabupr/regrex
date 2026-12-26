@@ -109,6 +109,14 @@ fn err(message: impl Into<String>) -> LoadError {
     LoadError(message.into())
 }
 
+/// Whether `bytes` start like an Excel or OpenDocument workbook (a zip
+/// archive, or the compound file of an old `.xls`), whatever the file's
+/// name says: a workbook saved or renamed as `.csv` is still read.
+pub(crate) fn looks_like_workbook(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+}
+
 /// Whether a file name looks like a spreadsheet rather than CSV text.
 pub fn is_spreadsheet(file_name: &str) -> bool {
     let ext = file_name
@@ -228,7 +236,7 @@ fn parse_bytes(
 ) -> Result<(Parsed, usize), LoadError> {
     Ok(if let Some(format) = Columnar::of(file_name, bytes) {
         (format.read(bytes, sheet)?, 0)
-    } else if is_spreadsheet(file_name) {
+    } else if is_spreadsheet(file_name) || looks_like_workbook(bytes) {
         (read_spreadsheet(bytes, sheet)?, 0)
     } else if is_json(file_name) {
         let text = decode_text(bytes);

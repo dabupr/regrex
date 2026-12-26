@@ -95,6 +95,12 @@ fn scan_xlsx_gives_the_same_result() {
     let csv = scan_json("tests/invoices.csv");
     let xlsx = scan_json("tests/invoices.xlsx");
     assert_eq!(csv["derived"], xlsx["derived"]);
+    // A workbook saved under a .csv name is still read as a workbook.
+    let renamed = std::env::temp_dir().join(format!("regrex-xlsx-as-{}.csv", std::process::id()));
+    std::fs::copy("tests/invoices.xlsx", &renamed).unwrap();
+    let as_csv = scan_json(renamed.to_str().unwrap());
+    assert_eq!(csv["derived"], as_csv["derived"]);
+    std::fs::remove_file(&renamed).unwrap();
 }
 
 #[test]
