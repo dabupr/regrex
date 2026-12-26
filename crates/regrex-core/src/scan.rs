@@ -1695,7 +1695,9 @@ fn best_formula(
         let matched = matching_rows(&formula, table, &rows, y_all, &tolerance);
         if !matched.is_empty()
             && !exact(&formula, &matched)
-            && (row_number || few_values_for(&formula, y_all, &matched))
+            && (row_number
+                || few_values_for(&formula, y_all, &matched)
+                || wiggly(&formula) && few_levels(y_all, &matched))
         {
             return;
         }
@@ -1759,6 +1761,11 @@ fn best_formula(
         let ops = &config.integer_ops;
         for formula in integer_formulas(table, candidates_cols, target, &rows, ops) {
             consider(formula, &mut best);
+        }
+        if ops.contains(&BinaryOp::IntDiv) {
+            for formula in step_formulas(table, candidates_cols, target, &rows) {
+                consider(formula, &mut best);
+            }
         }
     }
     // Rows of two kinds (two tax rates) spoil every sample of a few rows, but
@@ -2426,6 +2433,29 @@ fn few_values_for(formula: &Expr, y: &[f64], matched: &[usize]) -> bool {
     let constants = fitted_constants(formula);
     constants > 0 && distinct_values_in(y, matched, 2 * constants + 2) <= 2 * constants + 1
 }
+
+/// Whether the rows hold a handful of values, as a bucket or a rank does
+/// (1 to 5): a wiggly `cos(-221 / log(income))` can stay within rounding of
+/// such steps on most rows without any law behind it.
+fn few_levels(y: &[f64], matched: &[usize]) -> bool {
+    distinct_values_in(y, matched, FEW_LEVELS + 1) <= FEW_LEVELS
+}
+
+/// Whether the formula waves (a sine or cosine) or nests one transcendental
+/// function in another: shapes that bend to follow steps.
+fn wiggly(formula: &Expr) -> bool {
+    fn waves(e: &Expr) -> bool {
+        match e {
+            Expr::Unary(op, a) => matches!(op, UnaryOp::Sin | UnaryOp::Cos) || waves(a),
+            Expr::Binary(_, a, b) => waves(a) || waves(b),
+            _ => false,
+        }
+    }
+    waves(formula) || nests_transcendentals(formula)
+}
+
+/// Values a column of buckets or ranks takes at most, for [`few_levels`].
+const FEW_LEVELS: usize = 12;
 
 /// Constants of `formula` that were fitted, not whole numbers or halves
 /// (`100 - 100 * net / subtotal`, `x^0.5`).
@@ -3128,6 +3158,77 @@ fn integer_formulas(
     out
 }
 
+/// A column of decimals written in steps coarser than its last decimal
+/// (scores to the nearest half star, `0.5 * ((x + 0.25) div 0.5)`) from
+/// one input: rounded to the nearest step, down or up. The step is the one
+/// between the column's own values.
+fn step_formulas(table: &Table, inputs: &[usize], target: usize, rows: &[usize]) -> Vec<Expr> {
+    let Some(d) = table.decimals.get(target).copied().flatten() else {
+        return Vec::new();
+    };
+    if d == 0 || d > 6 || rows.len() < MIN_INTEGER_ROWS {
+        return Vec::new();
+    }
+    let unit = 10f64.powi(-(d as i32));
+    let y = &table.columns[target];
+    // The values in units of the last decimal, and the step between them.
+    let mut units: Vec<i64> = rows.iter().map(|&r| (y[r] / unit).round() as i64).collect();
+    units.sort_unstable();
+    units.dedup();
+    if units.len() < 3 {
+        return Vec::new();
+    }
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a.abs()
+    };
+    let step_units = units.windows(2).fold(0, |g, w| gcd(g, w[1] - w[0]));
+    if step_units < 2 {
+        return Vec::new();
+    }
+    let step = step_units as f64 * unit;
+    let sample = spread(rows, INTEGER_FIT_ROWS);
+    let mut out = Vec::new();
+    for &input in inputs {
+        let x = &table.columns[input];
+        // Up: the smallest unit of the input below a whole step.
+        let x_unit = table
+            .decimals
+            .get(input)
+            .copied()
+            .flatten()
+            .map_or(1e-9, |dx| 10f64.powi(-(dx as i32)));
+        let offsets = [step / 2.0, 0.0, step - x_unit];
+        let best = offsets
+            .iter()
+            .map(|&c| {
+                let matched = sample
+                    .iter()
+                    .filter(|&&r| {
+                        let f = step * ((x[r] + c) / step).floor();
+                        (f - y[r]).abs() <= unit / 2.0
+                    })
+                    .count();
+                (matched, c)
+            })
+            .max_by_key(|&(m, _)| m);
+        if let Some((matched, c)) = best {
+            if matched * 2 > sample.len() {
+                let mut inner = Expr::Var(input);
+                if c != 0.0 {
+                    let c = (c / x_unit.min(unit)).round() * x_unit.min(unit);
+                    inner = Expr::binary(BinaryOp::Add, inner, Expr::Const(c));
+                }
+                let e = Expr::binary(BinaryOp::IntDiv, inner, Expr::Const(step));
+                out.push(Expr::binary(BinaryOp::Mul, Expr::Const(step), e));
+            }
+        }
+    }
+    out
+}
+
 /// Steps up to this get every offset in [`integer_formulas`] (a compass
 /// in degrees).
 const MAX_STEP_OFFSETS: f64 = 360.0;
@@ -3523,6 +3624,50 @@ mod tests {
         let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
         assert_eq!(d.formula_text, "15 * ((dir + 7) div 15)");
         assert_eq!(d.matched, 300);
+    }
+
+    #[test]
+    fn waves_on_a_bucket_column_are_curve_fitting() {
+        // police_killings (FiveThirtyEight): the national income quintile,
+        // 1 to 5, came out as `2.25 * cos(-221 / log(h_income)) + 3`.
+        let parse = |t: &str| crate::parse::parse_template(t, &["x"]).unwrap().0;
+        let bucket: Vec<f64> = (0..100).map(|i| (i % 5 + 1) as f64).collect();
+        let rows: Vec<usize> = (0..100).collect();
+        assert!(few_levels(&bucket, &rows));
+        let spread: Vec<f64> = (0..100).map(f64::from).collect();
+        assert!(!few_levels(&spread, &rows));
+        for t in [
+            "2.25 * cos(-221 / log(x)) + 3",
+            "3 - 2.5 * cos(x^0.19)",
+            "exp(sin(x))",
+        ] {
+            assert!(wiggly(&parse(t)), "{t}");
+        }
+        for t in ["4 + 2 * (x div 128)", "log(x) + 1", "sqrt(x) - 12"] {
+            assert!(!wiggly(&parse(t)), "{t}");
+        }
+    }
+
+    #[test]
+    fn scores_rounded_to_half_stars_are_found() {
+        // Ratings out of 5 with two decimals, and the same to the nearest
+        // half star, as review sites print them.
+        let score: Vec<f64> = (0..150)
+            .map(|i| ((i * 53 + i * i * 7) % 401) as f64 / 100.0 + 1.0)
+            .collect();
+        let stars: Vec<f64> = score
+            .iter()
+            .map(|s| 0.5 * ((s + 0.25) / 0.5).floor())
+            .collect();
+        let table = Table {
+            names: vec!["score".into(), "stars".into()],
+            columns: vec![score, stars],
+            decimals: vec![Some(2), Some(1)],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "0.5 * ((score + 0.25) div 0.5)");
+        assert_eq!(d.matched, 150);
     }
 
     #[test]
