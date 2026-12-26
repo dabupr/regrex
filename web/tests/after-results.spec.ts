@@ -164,3 +164,17 @@ test("a file dropped on the page outside the drop zone is opened", async ({ page
   await page.dispatchEvent("#preview", "drop", { dataTransfer: data });
   await expect(page.locator("#file-name")).toHaveText("dropped.csv");
 });
+
+test("along the rows, a point that breaks the formula says what the formula gives", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const total = page.locator('article[data-column="total"]');
+  await expect(total).toContainText("59 of 60 rows", { timeout: 45_000 });
+  await total.getByText("Chart: file against formula").click();
+  await total.getByRole("button", { name: /Along/ }).click();
+  await total.locator(".fchart-canvas").focus();
+  for (let i = 0; i < 17; i++) await page.keyboard.press("ArrowRight");
+  await expect(total.locator(".fchart-tip")).toContainText("Row 17");
+  await expect(total.locator(".fchart-tip")).toContainText("Formula gives: 89.3");
+});
