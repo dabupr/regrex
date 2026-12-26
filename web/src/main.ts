@@ -185,6 +185,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
 function showError(message: string | null) {
   ui.error.hidden = message === null;
   ui.error.textContent = message ?? "";
+  // The message sits at the top; a second file or a saved report is chosen
+  // far below it, where it would go unseen.
+  if (message !== null) {
+    const box = ui.error.getBoundingClientRect();
+    if (box.top < 0 || box.bottom > window.innerHeight) ui.error.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
 }
 
 /** Loads one sheet (or SQLite table) of a file into the engine. */
@@ -242,9 +248,12 @@ function renderData() {
   const { info, name } = state;
   // Leaving the start page: Back in the browser comes back to it.
   // It also starts at the top: the example clicked may sit low on the start page.
+  // Keyboard focus moves to the file name: the example or drop zone it was
+  // on is gone.
   if (!ui.start.hidden) {
     history.pushState({ view: "data" }, "");
     window.scrollTo(0, 0);
+    queueMicrotask(() => ui.fileName.focus({ preventScroll: true }));
   }
   ui.start.hidden = true;
   ui.how.hidden = true;
@@ -517,16 +526,44 @@ async function checkOwnFormula() {
   if (text.startsWith(column) && text.slice(column.length).trimStart().startsWith("=")) {
     text = text.slice(column.length).trimStart().slice(1);
   }
+  const names = state.info.columns.map((c) => c.name);
+  const written = text;
+  text = fromSpreadsheet(text, names);
+  const readAs = text.replace(/\s+/g, "") !== written.replace(/\s+/g, "")
+    ? [el("p", { class: "own-note muted" }, "Read as ", el("code", {}, text), ".")]
+    : [];
   showOwnError(null);
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
   try {
     const d = await engine.formula(column, text);
-    const names = state.info.columns.map((c) => c.name);
-    ui.ownResult.replaceChildren(...constantsNote(d.constants, names), derivedCard(d));
+    ui.ownResult.replaceChildren(...readAs, ...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
-    showOwnError((e as Error).message);
+    showOwnError(
+      `${(e as Error).message}. Write it with column names, numbers, + - * / ^ and the functions ` +
+        "sqrt, exp, log, abs, sin, cos and floor, such as price * quantity.",
+    );
   }
+}
+
+/**
+ * A formula written as in a spreadsheet, in the engine's terms: a leading =,
+ * × and ÷, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
+ * Regrex finds by itself.
+ */
+function fromSpreadsheet(text: string, columns: string[]): string {
+  const column = new Set(columns);
+  let t = text.trim().replace(/^=/, "").trim();
+  t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
+  // 21% with nothing after it is a percentage; 7 % 3 stays a remainder.
+  t = t.replace(/(\d+(?:\.\d+)?)\s*%(?=\s*(?:$|[),+\-*/^]))/g, (_, n: string) => String(Number(n) / 100));
+  for (const x of ["x", "X"]) {
+    if (!column.has(x)) t = t.replace(new RegExp(`(?<=[\\w.)])\\s+${x}\\s+(?=[\\w.(])`, "g"), " * ");
+  }
+  t = t.replace(/\b([A-Za-z]+)(?=\s*\()/g, (name) => (column.has(name) ? name : name.toLowerCase()));
+  const round = /^round\s*\((.*),\s*-?\d+\s*\)$/.exec(t);
+  if (round) t = round[1].trim();
+  return t;
 }
 
 /**
@@ -622,6 +659,12 @@ async function scanAll() {
   state.options = options;
   state.nearMisses = [];
   ui.scan.disabled = true;
+  // The report is written from the finished search: until then it would be empty.
+  ui.download.disabled = true;
+  ui.download.title = "Available when the search ends";
+  // The live list is redrawn at every step, too often to be read out: a
+  // screen reader hears that the search started, then the summary.
+  $("progress-status").textContent = "Searching for formulas…";
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
@@ -703,11 +746,20 @@ async function scanAll() {
   const checks: string[] = sample || fastFirst ? [] : [...columns];
   let looked = 0;
   let checked = 0;
+  let checksStarted: number | undefined;
   const progress = () => {
     const names = [...running].slice(0, 3).join(", ") + (running.size > 3 ? "…" : "");
     const rows = state!.info.rows.toLocaleString();
     const total = sample ? columns.length + provisional.size : fastFirst ? 2 * columns.length : columns.length;
-    const left = timeLeft(performance.now() - started, looked + checked, total);
+    // A quick look is many times faster than a full check, so each pass is
+    // timed on its own: while looking, only the look's end can be told.
+    const now = performance.now();
+    const looking = (sample || fastFirst) && looked < columns.length;
+    const left = looking
+      ? timeLeft(now - started, looked, columns.length).replace(/ left$/, " left for the fast look")
+      : checksStarted === undefined
+        ? ""
+        : timeLeft(now - checksStarted, checked, sample ? provisional.size : columns.length);
     const what = sample
       ? `Quick look on ${sample.toLocaleString()} of ${rows} rows: ${looked} of ${columns.length} columns` +
         (provisional.size ? ` · checked on all rows: ${checked} of ${provisional.size} formulas` : "")
@@ -715,7 +767,13 @@ async function scanAll() {
         ? `Fast look: ${looked} of ${columns.length} columns` + (looked ? ` · ${depth} search: ${checked} of ${columns.length}` : "")
         : `Checked ${checked} of ${columns.length} columns`;
     ui.progressText.textContent = `${what}${left ? ` · ${left}` : ""}${names ? ` · now ${names}` : ""}…`;
-    ui.meter.style.width = `${(100 * (looked + checked)) / Math.max(1, total)}%`;
+    // The looks take about a tenth of the time of the checks.
+    const toCheck = sample ? provisional.size : columns.length;
+    const share =
+      sample || fastFirst
+        ? 0.1 * (looked / Math.max(1, columns.length)) + (looking ? 0 : 0.9 * (checked / Math.max(1, toCheck)))
+        : (looked + checked) / Math.max(1, total);
+    ui.meter.style.width = `${100 * share}%`;
   };
   const live = liveResults(columns);
   // The worker that took a quick look at each column, to check it there.
@@ -789,6 +847,7 @@ async function scanAll() {
           // Quick looks first, so every column gets a first answer soon.
           const look = looks.length > 0;
           const column = (look ? looks.shift() : checks.shift()) as string;
+          if (!look) checksStarted ??= performance.now();
           active++;
           search(column, look).then(
             () => {
@@ -842,6 +901,10 @@ async function scanAll() {
       renderResults(checked, stopped && { why: stopped, skipped });
       suspectsShown = SUSPECTS_PAGE;
       renderSuspects();
+      // The button pressed was disabled during the search, which drops the
+      // keyboard focus: it goes on to the results.
+      if (document.activeElement === document.body || document.activeElement === ui.scan)
+        $("results-title").focus({ preventScroll: true });
       // The first chart opened is then drawn at once.
       engine.prepareCharts();
     }
@@ -849,6 +912,8 @@ async function scanAll() {
     showError(`Something went wrong: ${(e as Error).message}`);
   } finally {
     ui.scan.disabled = false;
+    ui.download.disabled = false;
+    ui.download.title = "";
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
   }
@@ -1028,6 +1093,17 @@ function wrongRows(d: Derived): number[] {
   return d.exception_rows.filter((r) => !other.has(r));
 }
 
+/**
+ * A value an exact formula gives, rounded like the column is written in the file:
+ * vat with 2 decimals gives 62.94, not 62.937.
+ */
+function toDecimals(x: number | null, d: Derived): number | null {
+  // An approximate formula misses by less than its error: keep every digit.
+  if (d.within != null) return x;
+  const decimals = state?.info.columns.find((c) => c.name === d.column)?.decimals;
+  return decimals == null || x === null || !Number.isFinite(x) ? x : Number(x.toFixed(decimals));
+}
+
 /** Rows that break a formula followed by almost every other row, with their cells. */
 async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
   const reasons = new Map<number, Suspect["reasons"]>();
@@ -1053,11 +1129,23 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
       const why = x
         ? x.diagnosis?.kind === "other_cell"
           ? `${d.column}: ${x.diagnosis.description}`
-          : `${d.column} is ${fmt(x.actual)}, the formula gives ${fmt(x.expected)}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
+          : `${d.column} is ${fmt(x.actual)}, the formula gives ${fmt(toDecimals(x.expected, d))}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
         : `${d.column} breaks ${d.column} = ${d.formula}`;
       const blamed = x?.diagnosis?.kind !== "other_cell";
       reasons.set(row, [...(reasons.get(row) ?? []), { column: d.column, text: why, blamed }]);
     }
+  }
+  // A wrong cell breaks its own formula and the formulas that use it. Its
+  // own line comes first; the others only say that they need no fix.
+  for (const [row, list] of reasons) {
+    if (!list.some((r) => r.blamed)) continue;
+    const formulas = new Map(derived.map((d) => [d.column, d.formula]));
+    reasons.set(row, [
+      ...list.filter((r) => r.blamed),
+      ...list
+        .filter((r) => !r.blamed)
+        .map((r) => ({ ...r, text: `It also breaks ${r.column} = ${formulas.get(r.column)}, so ${r.column} needs no fix.` })),
+    ]);
   }
   const rows = [...reasons.keys()].sort((a, b) => a - b);
   const cells = await engine.rows(rows);
@@ -1098,7 +1186,9 @@ function renderSuspects() {
   ui.suspicious.hidden = n === 0;
   if (n === 0) return;
   const columnIndex = new Map(info.header.map((h, i) => [headerName(h), i]));
-  const head = el("tr", {}, el("th", { class: "text" }, "Row"), ...info.header.map((h) => el("th", {}, h)), el("th", { class: "text" }, "Why"));
+  // "Why" comes right after the row number: on a phone or a wide file the
+  // last column is off screen, and it is what the row is listed for.
+  const head = el("tr", {}, el("th", { class: "text" }, "Row"), el("th", { class: "text" }, "Why"), ...info.header.map((h) => el("th", {}, h)));
   // A long list is shown a page at a time; the CSV export has every row.
   const shown = suspects.slice(0, suspectsShown);
   const body = shown.map((s) => {
@@ -1107,8 +1197,8 @@ function renderSuspects() {
       "tr",
       { "data-row": String(s.row) },
       el("td", { class: "rownum" }, String(s.row)),
-      ...info.header.map((_, c) => el("td", { class: bad.has(c) ? "bad-cell" : "" }, s.cells[c] ?? "")),
       el("td", { class: "text why" }, ...s.reasons.flatMap((r, i) => (i ? [el("br"), r.text] : [r.text]))),
+      ...info.header.map((_, c) => el("td", { class: bad.has(c) ? "bad-cell" : "" }, s.cells[c] ?? "")),
     );
   });
   ui.suspiciousTable.replaceChildren(el("thead", {}, head), el("tbody", {}, ...body));
@@ -1274,28 +1364,42 @@ function knownNode(k: Known): HTMLElement {
       "Source: ",
       source,
       " · ",
-      el("a", { href: `library.html#${encodeURIComponent(k.id)}` }, "See it in the library"),
+      // A new tab: leaving the page would lose the results.
+      el("a", { href: `library.html#${encodeURIComponent(k.id)}`, target: "_blank", rel: "noopener" }, "See it in the library"),
     ),
   );
   return el("details", { class: "known" }, el("summary", {}, el("span", { class: "badge" }, "Known formula"), ` ${k.name}`), body);
+}
+
+/** Rows in the open file. */
+function fileRows(): number {
+  return state?.info.rows ?? 0;
 }
 
 /** The card for one formula: status, inputs, known formula and the rows that break it. */
 function derivedCard(d: Derived): HTMLElement {
   const exceptions = d.exception_rows.length;
   const wrong = wrongRows(d).length;
+  const checked = d.checked_rows.toLocaleString();
+  const matched = d.matched_rows.toLocaleString();
   const status =
     exceptions === 0
-      ? el("span", { class: "ok" }, `✓ all ${d.checked_rows} rows`)
+      ? el("span", { class: "ok" }, `✓ all ${checked} rows`)
       : d.other
         ? el(
             "span",
             { class: wrong ? "warn" : "ok" },
-            `${d.matched_rows} of ${d.checked_rows} rows${
+            `${matched} of ${checked} rows${
               wrong ? `, ${wrong} with no formula` : d.more_formulas?.length ? ", the rest with other formulas" : ", the rest with a second formula"
             }`,
           )
-        : el("span", { class: "warn", title: "Partial: the formula holds on most rows, not all" }, `Partial · ${d.matched_rows} of ${d.checked_rows} rows`);
+        : el("span", { class: "warn", title: "Partial: the formula holds on most rows, not all" }, `Partial · ${matched} of ${checked} rows`);
+  // "all 197,977 rows" in a file of 200,000 needs a word on the others.
+  const unchecked = fileRows() - d.checked_rows;
+  if (unchecked > 0 && !d.provisional && !d.between_rows)
+    status.append(
+      el("span", { class: "muted unchecked" }, ` · ${unchecked.toLocaleString()} ${unchecked === 1 ? "row" : "rows"} not checked: a cell is empty, or the formula cannot be worked out there`),
+    );
   const state = d.provisional ? "provisional" : exceptions === 0 ? "exact" : d.other && !wrong ? "exact" : "partial";
   if (d.provisional) {
     // A quick first look: shown at once, checked on all rows next.
@@ -1367,7 +1471,7 @@ function derivedCard(d: Derived): HTMLElement {
         {},
         el("td", {}, String(x.row)),
         el("td", {}, fmt(x.actual)),
-        el("td", {}, fmt(x.expected)),
+        el("td", {}, fmt(toDecimals(x.expected, d))),
         el("td", { class: "muted" }, x.diagnosis ? x.diagnosis.description : ""),
       ),
     );
@@ -1512,6 +1616,11 @@ function renderGraph(derived: Derived[]) {
     const go = () => {
       const card = ui.cards.querySelector<HTMLElement>(`article[data-column="${CSS.escape(node.dataset.column ?? "")}"]`);
       card?.scrollIntoView({ behavior: "smooth", block: "center" });
+      // As a link would, it takes the keyboard focus there too.
+      if (card) {
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+      }
       card?.classList.remove("flash");
       void card?.offsetWidth; // restart the animation
       card?.classList.add("flash");
@@ -1578,12 +1687,22 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
   // A column set by a rule, such as survived = 1 when alive = yes, has its answer there.
   for (const r of [...state.info.text_relations, ...state.info.rules]) found.add(r.column);
   const rest = columns.filter((c) => !found.has(c));
-  const notes = rest.length ? [`No formula found for: ${rest.join(", ")}.`] : [];
+  const notes: string[] = [];
+  // A stopped search says so first: on a wide file the list of columns with
+  // no formula would bury it.
   if (stopped) {
     const why = stopped.why === "time" ? "The time limit was reached" : "The search was stopped";
-    notes.push(`${why} before checking: ${stopped.skipped.join(", ")}.`);
+    notes.push(`${why} before checking ${stopped.skipped.length} of the columns: ${someNames(stopped.skipped)}.`);
   }
+  if (rest.length) notes.push(`No formula found for: ${someNames(rest)}.`);
   ui.independent.textContent = notes.join(" ");
+}
+
+/** Up to 20 column names, and how many more: a wide file has hundreds. */
+function someNames(names: string[]): string {
+  const shown = 20;
+  if (names.length <= shown + 2) return names.join(", ");
+  return `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
 }
 
 /** Relations between text columns, as found when the file was read. */
@@ -1655,6 +1774,11 @@ const STATUS_TEXT: Record<Recheck["status"], string> = {
 };
 
 /** The formulas of a saved report, checked on the open file. */
+/** The singular or the plural form of a verb, for a count. */
+function verb(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
+}
+
 function renderRechecked(r: RecheckReport) {
   const pct = (x: number | null) => (x === null ? "–" : `${Math.round(100 * x)} %`);
   const count = (s: Recheck["status"]) => r.checks.filter((c) => c.status === s).length;
@@ -1662,13 +1786,20 @@ function renderRechecked(r: RecheckReport) {
   const from = r.report_file ? `, found in ${r.report_file},` : "";
   ui.recheckedSummary.textContent =
     `The ${r.checks.length} formulas of the saved report${from} checked on this file as they were written, without searching: ` +
-    `${count("holds")} still hold, ${count("worse")} hold on fewer rows, ${count("broken")} are broken` +
-    (count("missing_columns") ? `, ${count("missing_columns")} use columns this file does not have` : "") +
+    `${count("holds")} still ${verb(count("holds"), "holds", "hold")}, ` +
+    `${count("worse")} ${verb(count("worse"), "holds", "hold")} on fewer rows, ` +
+    `${count("broken")} ${verb(count("broken"), "is", "are")} broken` +
+    (count("missing_columns")
+      ? `, ${count("missing_columns")} ${verb(count("missing_columns"), "uses", "use")} columns this file does not have`
+      : "") +
     (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from their text` : "") +
     "." +
     (r.tolerance ? ` Rows match within ${100 * r.tolerance} % of their value, as in the report.` : "");
+  // What needs a look first: broken, then fewer rows, then the rest.
+  const order: Recheck["status"][] = ["broken", "worse", "holds", "missing_columns", "not_checkable"];
+  const checks = [...r.checks].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
   ui.recheckedList.replaceChildren(
-    ...r.checks.map((c) => {
+    ...checks.map((c) => {
       const item = el(
         "li",
         {},
@@ -1692,7 +1823,7 @@ function renderRechecked(r: RecheckReport) {
               el(
                 "li",
                 {},
-                `Row ${x.row}: ${fmt(x.actual)} instead of ${fmt(x.expected)}` +
+                `Row ${x.row}: ${fmt(x.actual)} instead of ${fmt(c.result ? toDecimals(x.expected, c.result) : x.expected)}` +
                   (x.diagnosis ? ` (${x.diagnosis.description})` : ""),
               ),
             ),
@@ -1768,6 +1899,17 @@ ui.drop.addEventListener("drop", (e) => {
   const f = (e as DragEvent).dataTransfer?.files[0];
   if (f) void readFile(f);
 });
+// A file dropped anywhere else, such as on the table of the file already
+// open, is opened too: the browser would otherwise leave the page to show it.
+document.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f) void readFile(f);
+});
 async function fetchExample(file: string): Promise<ArrayBuffer> {
   const res = await fetch(`${import.meta.env.BASE_URL}examples/${file}`);
   if (!res.ok) throw new Error(`${file}: ${res.status} ${res.statusText}`);
@@ -1819,8 +1961,18 @@ document.addEventListener("paste", (e) => {
   applyExampleAdvanced(undefined);
   void openFile("pasted cells", new TextEncoder().encode(text).buffer as ArrayBuffer);
 });
-ui.sheet.addEventListener("change", () => {
-  if (state) void openFile(state.name, state.bytes, ui.sheet.value, state.other);
+ui.sheet.addEventListener("change", async () => {
+  if (!state) return;
+  const chosen = ui.sheet.value;
+  const shown = state.sheet ?? state.info.sheets[0];
+  await openFile(state.name, state.bytes, chosen, state.other);
+  // A sheet that cannot be read leaves the one shown, and the list says so:
+  // a search would otherwise run on the sheet named in the list.
+  if (state.sheet !== chosen && shown !== undefined) {
+    ui.sheet.value = shown;
+    const why = ui.error.textContent?.replace(/^Could not read [^:]*: /, "").replace("in this file", `in the sheet "${chosen}"`) ?? "";
+    showError(`${why} The sheet "${shown}" is still shown.`);
+  }
 });
 ui.scan.addEventListener("click", () => void scanAll());
 ui.columnFilter.addEventListener("input", filterColumnPanel);
