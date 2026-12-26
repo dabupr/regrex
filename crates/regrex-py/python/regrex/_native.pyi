@@ -32,6 +32,13 @@ def scan_rows_json(
 def describe_rows_json(
     header: Sequence[str], rows: Sequence[Sequence[str]], source: str
 ) -> str: ...
+def fill_rows_json(
+    header: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    report: Optional[str] = None,
+    overwrite: bool = False,
+    min_confidence: str = "likely",
+) -> str: ...
 def scan_file_json(
     path: str,
     sheet: Optional[str] = None,

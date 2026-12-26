@@ -50,6 +50,7 @@ __all__ = [
     "LibraryFormula",
     "describe",
     "describe_file",
+    "fill",
     "fill_file",
     "ScanReport",
     "Description",
@@ -718,6 +719,27 @@ def fill_file(
         _path(path), text, sheet, list(ignore), overwrite, min_confidence
     )
     return json.loads(out)
+
+
+def fill(
+    data: Any,
+    *,
+    report: Any = None,
+    overwrite: bool = False,
+    min_confidence: str = "likely",
+) -> Dict[str, Any]:
+    """Like :func:`fill_file`, for a DataFrame, a mapping of column name to
+    values or a list of records: the same ``columns``, ``changes`` and
+    repaired ``header`` and ``rows`` (as text, written the way each column
+    writes its values). Nothing is changed in ``data``."""
+    text = None
+    if isinstance(report, (str, os.PathLike)):
+        with open(_path(report), encoding="utf-8") as f:
+            text = f.read()
+    elif report is not None:
+        text = json.dumps(report)
+    header, rows = _all_text(data)
+    return json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
 
 
 def describe_file(

@@ -109,6 +109,17 @@ def test_describe_a_dataframe_like_its_file():
     assert regrex.describe([{"a": 1}, {"a": 2, "b": 3}])["rows"] == 2
 
 
+def test_fill_a_dataframe_like_its_file():
+    pd = pytest.importorskip("pandas")
+    path = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
+    from_file = regrex.fill_file(str(path))
+    from_frame = regrex.fill(pd.read_csv(path))
+    assert from_frame["changes"] == from_file["changes"]
+    assert from_frame["changes_total"] == from_file["changes_total"] > 0
+    with pytest.raises(FileNotFoundError):
+        regrex.fill_file("no-such-file.csv")
+
+
 def test_errors_are_value_errors():
     with pytest.raises(ValueError, match="unknown unit"):
         regrex.search({"x": [1.0, 2.0]}, [1.0, 2.0], units={"x": "parsecs"}, target_unit="m")

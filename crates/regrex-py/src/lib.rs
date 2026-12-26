@@ -478,6 +478,34 @@ fn fill_file_json(
     overwrite: bool,
     min_confidence: String,
 ) -> PyResult<String> {
+    let opened = open_file(&path, sheet.as_deref(), None, &ignore)?;
+    fill_loaded(py, &opened.loaded, report, overwrite, min_confidence)
+}
+
+/// fill_rows(header, rows, report, overwrite, min_confidence) -> JSON
+///
+/// Like fill_file, for a table given as text cells (a data frame).
+#[pyfunction]
+#[pyo3(signature = (header, rows, report=None, overwrite=false, min_confidence="likely".to_string()))]
+fn fill_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    report: Option<String>,
+    overwrite: bool,
+    min_confidence: String,
+) -> PyResult<String> {
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    fill_loaded(py, &loaded, report, overwrite, min_confidence)
+}
+
+fn fill_loaded(
+    py: Python<'_>,
+    loaded: &regrex_io::Loaded,
+    report: Option<String>,
+    overwrite: bool,
+    min_confidence: String,
+) -> PyResult<String> {
     use regrex_core::confidence::Confidence;
     let min_confidence = match min_confidence.as_str() {
         "sure" => Confidence::Sure,
@@ -492,8 +520,6 @@ fn fill_file_json(
     let saved: Option<serde_json::Value> = report
         .map(|r| serde_json::from_str(&r).map_err(value_error))
         .transpose()?;
-    let opened = regrex_io::open(&path, sheet.as_deref(), None, &ignore).map_err(value_error)?;
-    let loaded = &opened.loaded;
     let derived = match &saved {
         Some(saved) => regrex_io::recheck::saved_derived(loaded, saved).map_err(value_error)?,
         None => {
@@ -784,6 +810,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;
