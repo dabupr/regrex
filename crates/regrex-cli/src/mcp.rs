@@ -521,6 +521,7 @@ fn tools() -> Value {
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "Columns to use as inputs (default: all others)." },
                     "max_size": { "type": "integer", "minimum": 1, "maximum": 9, "description": "Maximum formula size (default 7)." },
                     "results": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Number of formulas to return (default 10)." },
+                    "time_limit_s": { "type": "number", "exclusiveMinimum": 0, "description": "Optional time limit in seconds: the search stops then and returns the best formulas found so far, with partial (reason time_limit). On many rows and inputs a fit can take minutes; give inputs to make it faster." },
                 })),
                 "required": ["path", "target"],
             },
@@ -817,18 +818,37 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             ))
         }
         "fit_formula" => {
+            let time_limit = number(args, "time_limit_s")?;
+            let stop = match time_limit {
+                Some(t) if t > 0.0 && t.is_finite() => call
+                    .stop
+                    .clone()
+                    .with_time_limit(std::time::Duration::from_secs_f64(t)),
+                Some(t) => return Err(format!("time_limit_s must be above 0, got {t}").into()),
+                None => call.stop.clone(),
+            };
             let (_, opened) = load(args, access)?;
             let loaded = opened.loaded;
+            let started = std::time::Instant::now();
             let report = fit_column(
                 &loaded,
                 &string(args, "target")?,
                 &strings(args, "inputs")?,
                 size(args, "max_size", 7, 9)?,
                 size(args, "results", 10, 50)?,
-                &call.stop,
-                false,
+                &stop,
+                true,
             )?;
-            to_value(&report)
+            let timed_out = time_limit.is_some_and(|t| started.elapsed().as_secs_f64() >= t);
+            if stop.is_stopped() && !timed_out {
+                // Cancelled: what was found so far would look finished.
+                return Err("cancelled".to_string().into());
+            }
+            let mut value = to_value(&report)?;
+            if stop.is_stopped() {
+                value["partial"] = json!({ "reason": "time_limit" });
+            }
+            Ok(value)
         }
         "fit_values" => fit_values(args, call),
         "check_formula" => {
@@ -1838,6 +1858,26 @@ mod tests {
         let r = call(
             "scan_dataset",
             json!({ "path": path, "progressive": true, "quick": true }),
+        );
+        assert_eq!(r["isError"], true);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_time_limit_stops_a_fit_with_what_it_found() {
+        let path = noise_file("fit-limit", 50, 3);
+        let r = call(
+            "fit_formula",
+            json!({ "path": path.to_str().unwrap(), "target": "c0", "time_limit_s": 1e-9 }),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        assert_eq!(
+            r["structuredContent"]["partial"]["reason"], "time_limit",
+            "{r}"
+        );
+        let r = call(
+            "fit_formula",
+            json!({ "path": path.to_str().unwrap(), "target": "c0", "time_limit_s": 0 }),
         );
         assert_eq!(r["isError"], true);
         std::fs::remove_file(path).unwrap();
