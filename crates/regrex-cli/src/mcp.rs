@@ -2031,7 +2031,10 @@ mod tests {
         assert_eq!(args["report"], "not json");
         // One name for a list, and a number written as text, are read too.
         let args = json!({ "columns": "vat", "time_limit_s": "10" });
-        assert_eq!(strings(&args, "columns").ok(), Some(vec!["vat".to_string()]));
+        assert_eq!(
+            strings(&args, "columns").ok(),
+            Some(vec!["vat".to_string()])
+        );
         assert_eq!(number(&args, "time_limit_s").ok(), Some(Some(10.0)));
         assert!(number(&json!({ "t": "soon" }), "t").is_err());
     }
