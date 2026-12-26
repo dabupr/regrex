@@ -2069,16 +2069,32 @@ fn robust_constants(
     if rows.len() >= 2 * sample_size {
         attempts.extend(samples(rows, sample_size, n_samples));
     }
+    // On very many rows, the fits are compared on a spread of them, and
+    // only the best one is counted on all (a fast look at 500 000 rows).
+    let judged: Vec<usize> = if rows.len() > SAMPLED_SCORE_ROWS {
+        spread(rows, SCORE_SAMPLE_ROWS)
+    } else {
+        Vec::new()
+    };
     let mut best: Option<(Vec<f64>, usize)> = None;
     for subset in &attempts {
         if let Some(p) = fit_on(subset) {
             let need = best.as_ref().map_or(0, |(_, bm)| bm + 1);
-            if let Some(m) = score_from(&p, need) {
+            let m = if judged.is_empty() {
+                score_from(&p, need)
+            } else {
+                let f = shape.substitute_params(&p);
+                count_matching(&f, table, &judged, y_all, &tolerance, need)
+            };
+            if let Some(m) = m {
                 best = Some((p, m));
             }
         }
     }
     let (mut params, mut matched) = best?;
+    if !judged.is_empty() {
+        matched = score_from(&params, 0)?;
+    }
     // Refine on the rows the best fit matches, which are free of wrong rows.
     let inliers = matching_rows(
         &shape.substitute_params(&params),
@@ -2744,6 +2760,9 @@ fn count_matching(
     tolerance: &dyn Fn(usize) -> f64,
     need: usize,
 ) -> Option<usize> {
+    if let Some(counted) = count_matching_compiled(formula, table, rows, y, tolerance, need) {
+        return counted;
+    }
     let mut row_values = vec![0.0; table.columns.len()];
     let mut matched = 0;
     for (i, &r) in rows.iter().enumerate() {
@@ -2760,6 +2779,60 @@ fn count_matching(
     }
     (matched >= need).then_some(matched)
 }
+
+/// [`count_matching`] with the compiled formula, a block of rows at a
+/// time, when the rows are many and most rows of the table: `None` when
+/// it doesn't apply. The values are the same as row by row.
+fn count_matching_compiled(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    y: &[f64],
+    tolerance: &dyn Fn(usize) -> f64,
+    need: usize,
+) -> Option<Option<usize>> {
+    let n_rows = y.len();
+    if rows.len() < COMPILED_MATCH_ROWS
+        || 2 * rows.len() < n_rows
+        || table.columns.iter().any(|c| c.len() != n_rows)
+        || !rows.windows(2).all(|w| w[0] < w[1])
+    {
+        return None;
+    }
+    let program = crate::program::Program::compile(formula);
+    let mut values = vec![0.0; COMPILED_BLOCK];
+    let mut matched = 0;
+    let mut i = 0;
+    while i < rows.len() {
+        if matched + (rows.len() - i) < need {
+            return Some(None);
+        }
+        let first = rows[i];
+        let end = (first + COMPILED_BLOCK).min(n_rows);
+        let out = &mut values[..end - first];
+        program.eval_from(&table.columns, &[], first, out);
+        while i < rows.len() && rows[i] < end {
+            let r = rows[i];
+            let pred = out[r - first];
+            if pred.is_finite() && (pred - y[r]).abs() <= tolerance(r) {
+                matched += 1;
+            }
+            i += 1;
+        }
+    }
+    Some((matched >= need).then_some(matched))
+}
+
+/// Rows above which [`robust_constants`] compares its fits on a spread of
+/// [`SCORE_SAMPLE_ROWS`] rows.
+const SAMPLED_SCORE_ROWS: usize = 50_000;
+const SCORE_SAMPLE_ROWS: usize = 20_000;
+
+/// Rows from which [`count_matching`] evaluates the compiled formula.
+const COMPILED_MATCH_ROWS: usize = 4096;
+
+/// Rows of the table the compiled formula is evaluated on at a time.
+const COMPILED_BLOCK: usize = 4096;
 
 /// Picks the columns most related to the target: by absolute correlation
 /// with the target, its logarithm or its square root, so products and
