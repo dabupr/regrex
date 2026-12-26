@@ -111,8 +111,11 @@ pub fn column_index(table: &regrex_core::Table, name: &str) -> Result<usize, Str
                 .position(|n| n.eq_ignore_ascii_case(name))
         })
         .ok_or_else(|| {
+            let guess = crate::own_formula::likely_column(name, &table.names)
+                .map(|c| format!("; did you mean {c:?}?"))
+                .unwrap_or_default();
             format!(
-                "no numeric column named {name:?} (columns: {})",
+                "no numeric column named {name:?}{guess} (columns: {})",
                 table.names.join(", ")
             )
         })

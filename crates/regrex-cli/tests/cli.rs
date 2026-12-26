@@ -134,6 +134,9 @@ fn helpful_errors() {
         "{stderr}"
     );
     assert!(stderr.contains("price"), "{stderr}");
+    let (ok, _, stderr) = regrex(&["fit", "tests/invoices.csv", "--target", "ttal"]);
+    assert!(!ok);
+    assert!(stderr.contains("did you mean \"total\"?"), "{stderr}");
 
     let (ok, _, stderr) = regrex(&["scan", "tests/missing.csv"]);
     assert!(!ok);
