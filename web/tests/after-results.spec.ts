@@ -120,3 +120,14 @@ test("a column chosen in the graph with the keyboard takes the focus to its form
   await page.keyboard.press("Enter");
   await expect(page.locator('article[data-column="vat"]')).toBeFocused();
 });
+
+test("empty and repeated column names are told apart", async ({ page }) => {
+  const lines = ["price,price,,total"];
+  for (let i = 1; i <= 30; i++) lines.push(`${i * 1.5},${(i % 7) + 1},${((i % 7) + 1) * 2},${i * 1.5 * ((i % 7) + 1)}`);
+  await page.goto("./");
+  await page.locator("#file").setInputFiles({ name: "dup.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
+  await expect(page.locator("#preview thead")).toContainText("price_2");
+  await expect(page.locator("#preview thead")).toContainText("column3");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="total"]')).toContainText("price * price_2", { timeout: 45_000 });
+});

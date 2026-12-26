@@ -464,7 +464,37 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
+/// Header names that tell the columns apart: an empty one is `column3`
+/// (counted from 1), and a repeated one gets `_2`, `_3`: two columns
+/// called `price` would make `total = price * price` out of a price and a
+/// quantity.
+fn unique_header(header: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    header
+        .into_iter()
+        .enumerate()
+        .map(|(c, raw)| {
+            let (name, _) = regrex_core::units::split_header(&raw);
+            let (name, raw) = if name.is_empty() {
+                let name = format!("column{}", c + 1);
+                (name.clone(), name)
+            } else {
+                (name, raw)
+            };
+            if seen.insert(name.clone()) {
+                return raw;
+            }
+            let mut k = 2;
+            while !seen.insert(format!("{name}_{k}")) {
+                k += 1;
+            }
+            raw.replacen(&name, &format!("{name}_{k}"), 1)
+        })
+        .collect()
+}
+
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
+    let header = unique_header(header);
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
@@ -588,6 +618,21 @@ mod tests {
         // UTF-8 is read as it is.
         let loaded = load_bytes("a.csv", "descripció,preu\ncafè,1\n".as_bytes(), None).unwrap();
         assert_eq!(loaded.header, ["descripció", "preu"]);
+    }
+
+    #[test]
+    fn empty_and_repeated_header_names_are_told_apart() {
+        let loaded = load_bytes("a.csv", b"price,price,,total,price\n1,2,3,4,5\n", None).unwrap();
+        assert_eq!(
+            loaded.header,
+            ["price", "price_2", "column3", "total", "price_3"]
+        );
+        assert_eq!(
+            loaded.table.names,
+            ["price", "price_2", "column3", "total", "price_3"]
+        );
+        let loaded = load_bytes("a.csv", b"speed (m/s),speed (m/s)\n1,2\n", None).unwrap();
+        assert_eq!(loaded.table.names, ["speed", "speed_2"]);
     }
 
     #[test]
