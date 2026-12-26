@@ -244,10 +244,24 @@ fn parse_bytes(
     bytes: &[u8],
     sheet: Option<&str>,
 ) -> Result<(Parsed, usize), LoadError> {
+    // A gzipped file (`data.csv.gz`) is read as the file inside.
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut inside = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(bytes), &mut inside)
+            .map_err(|e| err(format!("cannot unpack the gzipped file: {e}")))?;
+        let name = file_name.strip_suffix(".gz").unwrap_or(file_name);
+        return parse_bytes(name, &inside, sheet);
+    }
     Ok(if let Some(format) = Columnar::of(file_name, bytes) {
         (format.read(bytes, sheet)?, 0)
     } else if is_spreadsheet(file_name) || looks_like_workbook(bytes) {
-        read_spreadsheet(bytes, sheet)?
+        read_spreadsheet(bytes, sheet).map_err(|e| {
+            if bytes.starts_with(b"PK") && !is_spreadsheet(file_name) {
+                err("the file is a zip archive, not a workbook: unzip it and read the file inside")
+            } else {
+                e
+            }
+        })?
     } else if is_json(file_name) {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -942,6 +956,16 @@ mod tests {
             0
         );
         assert_eq!(sheet_header_row(&rows[..1]), 0);
+    }
+
+    #[test]
+    fn a_gzipped_file_is_read_as_the_file_inside() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(b"x,y\n1,2\n2,4\n").unwrap();
+        let loaded = load_bytes("data.csv.gz", &gz.finish().unwrap(), None).unwrap();
+        assert_eq!(loaded.header, ["x", "y"]);
+        assert_eq!(loaded.table.columns[1], vec![2.0, 4.0]);
     }
 
     #[test]

@@ -1127,6 +1127,7 @@ dependencies = [
  "bytes",
  "calamine",
  "csv",
+ "flate2",
  "parquet",
  "regrex-core",
  "regrex-formulas",

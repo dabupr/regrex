@@ -194,7 +194,7 @@ enum Command {
 
 #[derive(Args)]
 struct FileArgs {
-    /// A CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db).
+    /// A CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). A gzipped file (data.csv.gz) is read as the file inside.
     file: PathBuf,
     /// Sheet of a spreadsheet, or table of a SQLite database, to read (default: the first one).
     #[arg(long)]

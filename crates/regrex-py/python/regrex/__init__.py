@@ -565,7 +565,8 @@ def scan_file(
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
-    .feather) or a SQLite database (.sqlite, .db).
+    .feather) or a SQLite database (.sqlite, .db), gzipped or not
+    (``data.csv.gz``).
 
     ``sheet`` picks the sheet of a spreadsheet or the table of a database
     (default: the first one). Units can be given in the headers, as in
