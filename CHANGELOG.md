@@ -114,7 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reports on a workbook or a SQLite database of several sheets or tables list them (`sheets` in the JSON, scan, agent and describe reports, and `Sheets: Cover, Sales, Tiny` in the text), so an agent knows what else the file holds ([#319](https://github.com/dabupr/regrex/issues/319)).
 - `--with` matches rows on a column named with other capitals in the second file (`ID` and `id`), when only one column there has that name ([#322](https://github.com/dabupr/regrex/issues/322)).
 - A comma at the end of every line no longer makes a column with no name, shown as `Skipped (free text): ` ([#324](https://github.com/dabupr/regrex/issues/324)).
-- Python `scan`, `describe` and `fill` take a 2-D NumPy array, with columns named `column1`, `column2`, ... ([#326](https://github.com/dabupr/regrex/issues/326)).
+- Python `scan`, `describe` and `fill` take a 2-D NumPy array, with columns named `x0`, `x1`, ... as `Regressor` names them ([#326](https://github.com/dabupr/regrex/issues/326)).
 - The MCP server refuses an argument a tool does not take, naming the one meant (`colums`: did you mean `columns`?) and those it takes, where it was left out before and the call did something else than asked ([#327](https://github.com/dabupr/regrex/issues/327)).
 - A title and blank rows above the header of a spreadsheet are left out, as in a CSV file, instead of the title being read as a column name ([#328](https://github.com/dabupr/regrex/issues/328)).
 - Gzipped files (`data.csv.gz`, `rows.ndjson.gz`) are read as the file inside, where they gave `no numeric columns found`; a zip archive says to unzip it ([#329](https://github.com/dabupr/regrex/issues/329)).

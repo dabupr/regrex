@@ -543,6 +543,6 @@ def test_scan_a_numpy_array():
     np = pytest.importorskip("numpy")
     x = np.arange(30.0)
     data = np.column_stack([x, 3 * x + 2])
-    report = regrex.scan(data, columns=["column2"])
-    assert report["derived"][0]["formula"] == "3 * column1 + 2"
-    assert [c["name"] for c in regrex.describe(data)["columns"]] == ["column1", "column2"]
+    report = regrex.scan(data, columns=["x1"])
+    assert report["derived"][0]["formula"] == "3 * x0 + 2"
+    assert [c["name"] for c in regrex.describe(data)["columns"]] == ["x0", "x1"]
