@@ -65,24 +65,24 @@
           </article>
           <article>
             <h3><span class="how-icon">▤</span> A formula per type</h3>
-            <p>When a text column such as <code>curve_type</code> decides the rule: 0 on straights, constant on each
-              curve, a ramp on each transition curve.</p>
+            <p>When a text column such as <code>shipping</code> decides the rule: free for pickup, a fixed fee for
+              standard, a fee per kilo for express.</p>
           </article>
           <article>
             <h3><span class="how-icon">↧</span> Between rows</h3>
-            <p>When the rows follow an order: a running total, a chainage that grows by the distance between
-              points, or a gradient that is the slope of the height.</p>
+            <p>When the rows follow an order: a running total, a balance that grows by each deposit, or a speed
+              that is the change of distance over the change of time.</p>
           </article>
           <article>
             <h3><span class="how-icon">Aa</span> Text columns</h3>
-            <p>A key made of two columns (<code>line|track</code>), codes that go with one name, numbers hidden in
-              codes such as <code>SIG1234</code>, and columns that set another (each circuit has one interlocking).</p>
+            <p>A key made of two columns (<code>country|city</code>), codes that go with one name, numbers hidden in
+              codes such as <code>INV-1234</code>, and columns that set another (each city is in one country).</p>
           </article>
           <article>
             <h3><span class="how-icon">⇄</span> Two files together</h3>
             <p>Add a second file and its rows are matched with the first on the columns both have, or on the
-              nearest point when both give coordinates, so you find that a measured value equals the designed one,
-              or which track and chainage each switch sits on.</p>
+              nearest point when both give coordinates, so you find that a measured value equals the planned one,
+              or which store each delivery is nearest to.</p>
           </article>
           <article>
             <h3><span class="how-icon">≈</span> Almost and approximate</h3>
@@ -102,18 +102,11 @@
           </div>
           <div class="actions">
             <label id="sheet-wrap" hidden><span id="sheet-label">Sheet</span> <select id="sheet"></select></label>
+            <button id="another" type="button">Open another file</button>
             <button id="scan" class="primary" type="button">Find derived columns</button>
           </div>
         </div>
         <ul id="structure" class="structure" aria-label="How the table is laid out"></ul>
-        <div class="join">
-          <input id="other-file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db" hidden />
-          <button id="add-other" type="button">⇄ Match with a second file</button>
-          <span id="joined" class="muted"></span>
-          <button id="remove-other" type="button" class="link" hidden>Use this file alone</button>
-          <input id="saved-report" type="file" accept=".json,application/json" hidden />
-          <button id="check-saved" type="button" title="Open a report saved with Download JSON (or regrex scan --json) and check its formulas on this file, without searching">✓ Check the formulas of a saved report</button>
-        </div>
         <p class="hint muted">Untick columns that are not data, such as IDs or invoice numbers.</p>
         <div class="table-wrap"><table id="preview"></table></div>
         <button id="preview-more" type="button" class="link" hidden></button>
@@ -178,6 +171,21 @@
           <p id="own-error" class="error" role="alert" hidden></p>
           <div id="own-result"></div>
         </details>
+
+        <details id="more-tools" class="panel">
+          <summary>Two files or a saved report</summary>
+          <p class="hint muted">Match this file with a second one that shares columns, such as an order number, or that also gives
+            coordinates, to find relations between the two. Or open a report saved with <b>Download JSON</b> and check its
+            formulas on this file, without searching again.</p>
+          <div class="join">
+            <input id="other-file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db" hidden />
+            <button id="add-other" type="button">⇄ Match with a second file</button>
+            <span id="joined" class="muted"></span>
+            <button id="remove-other" type="button" class="link" hidden>Use this file alone</button>
+            <input id="saved-report" type="file" accept=".json,application/json" hidden />
+            <button id="check-saved" type="button" title="Open a report saved with Download JSON (or regrex scan --json)">✓ Check the formulas of a saved report</button>
+          </div>
+        </details>
       </section>
 
       <section id="progress" hidden>
@@ -211,7 +219,10 @@
             <div class="partial"><dt>Partial</dt><dd>It holds on most rows but not all. A few rows that break it are probably typing or copy mistakes, and are listed with the cell to check. Many rows usually mean a group that follows another rule.</dd></div>
             <div class="approx"><dt>≈ Approximate</dt><dd>It only holds to within a small error, which is shown. The values were rounded or measured, not computed with this exact formula.</dd></div>
             <div><dt>Per type</dt><dd>A text column decides the rule: each of its values has its own formula, shown in a table.</dd></div>
-            <div><dt>Between rows</dt><dd>The value depends on the previous row, in the order of the table: a running total, a chainage, a slope.</dd></div>
+            <div><dt>Between rows</dt><dd>The value depends on the previous row, in the order of the table: a running total, a balance, a slope.</dd></div>
+            <div><dt>sure, likely, doubtful</dt><dd>How much to trust a formula. <b>Sure</b>: it holds on many rows with few numbers fitted to the data. <b>Likely</b>: probably right, with a caveat. <b>Doubtful</b>: few rows, or many rows that break it, so it may be a coincidence. Select the badge to see why.</dd></div>
+            <div><dt>Known formula</dt><dd>The formula is in the <a href="library.html">formula library</a>, such as a line total or a tax amount. Open it to see its name and where it comes from.</dd></div>
+            <div class="partial"><dt>⚠ Suspicious rows</dt><dd>Single cells that break a formula every other row follows, with the value the formula expects. Check them first: they are often typing mistakes.</dd></div>
             <div><dt>Colours</dt><dd>Each column keeps its colour everywhere: in the preview, the formulas, the tables and the graph.</dd></div>
           </dl>
         </details>
