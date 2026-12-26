@@ -234,7 +234,7 @@ test("a long search can be stopped and run again", async ({ page }) => {
   await page.getByLabel(/Deep/).check();
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect(page.locator("#independent")).toContainText("The search was stopped before checking:");
+  await expect(page.locator("#independent")).toContainText(/The search was stopped before checking \d+ of the columns: /);
   await expect(page.locator("#progress")).toBeHidden();
 
   // The engine works again after stopping.

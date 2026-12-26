@@ -1672,12 +1672,22 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
   // A column set by a rule, such as survived = 1 when alive = yes, has its answer there.
   for (const r of [...state.info.text_relations, ...state.info.rules]) found.add(r.column);
   const rest = columns.filter((c) => !found.has(c));
-  const notes = rest.length ? [`No formula found for: ${rest.join(", ")}.`] : [];
+  const notes: string[] = [];
+  // A stopped search says so first: on a wide file the list of columns with
+  // no formula would bury it.
   if (stopped) {
     const why = stopped.why === "time" ? "The time limit was reached" : "The search was stopped";
-    notes.push(`${why} before checking: ${stopped.skipped.join(", ")}.`);
+    notes.push(`${why} before checking ${stopped.skipped.length} of the columns: ${someNames(stopped.skipped)}.`);
   }
+  if (rest.length) notes.push(`No formula found for: ${someNames(rest)}.`);
   ui.independent.textContent = notes.join(" ");
+}
+
+/** Up to 20 column names, and how many more: a wide file has hundreds. */
+function someNames(names: string[]): string {
+  const shown = 20;
+  if (names.length <= shown + 2) return names.join(", ");
+  return `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
 }
 
 /** Relations between text columns, as found when the file was read. */

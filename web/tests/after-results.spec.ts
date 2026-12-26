@@ -95,3 +95,18 @@ test("an Excel workbook shows numbers as Excel does and keeps a readable sheet",
   await expect(page.locator("#error")).toContainText('No numeric columns found in the sheet "Notes". The sheet "Data" is still shown.');
   await expect(page.locator("#sheet")).toHaveValue("Data");
 });
+
+test("on a wide file the columns with no formula are listed in short", async ({ page }) => {
+  const names = Array.from({ length: 40 }, (_, i) => `s${i}`);
+  const lines = [[...names, "sum01"].join(",")];
+  let seed = 3;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let r = 0; r < 30; r++) {
+    const v = names.map(() => Math.round(random() * 10000) / 100);
+    lines.push([...v, Math.round((v[0] + v[1]) * 100) / 100].join(","));
+  }
+  await page.goto("./");
+  await page.locator("#file").setInputFiles({ name: "wide.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#independent")).toContainText(/No formula found for: .* and \d+ more\./, { timeout: 90_000 });
+});
