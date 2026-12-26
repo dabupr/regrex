@@ -80,6 +80,19 @@ pub struct Loaded {
     pub lines_above_header: usize,
 }
 
+impl Loaded {
+    /// The position in [`Loaded::header`] of the numeric column `name`: its
+    /// header is `name`, or `name` with a unit (`net (EUR)` for `net`).
+    /// `None` for a column read from inside a text column (`id#num`).
+    pub fn header_position(&self, name: &str) -> Option<usize> {
+        self.header.iter().position(|h| h == name).or_else(|| {
+            self.header
+                .iter()
+                .position(|h| regrex_core::units::split_header(h).0 == name)
+        })
+    }
+}
+
 /// Why a file could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadError(pub String);
@@ -581,6 +594,9 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     // Names already given, so that a repeated header (`a,a`) gets `a_2`:
     // two columns of one name make formulas such as `a = 2 * a`.
     let mut used: Vec<String> = Vec::new();
+    // The header too, so that a file written back (`regrex fill`) and the
+    // rows shown name the second column `a_2` as the report does.
+    let mut renamed: Vec<(usize, String)> = Vec::new();
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let parsed: Vec<Option<(f64, u32)>> = cells
@@ -603,10 +619,12 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
             name
         };
         let name = if used.contains(&name) {
-            (2..)
+            let new = (2..)
                 .map(|k| format!("{name}_{k}"))
                 .find(|n| !used.contains(n) && !header.contains(n))
-                .unwrap_or(name)
+                .unwrap_or_else(|| name.clone());
+            renamed.push((c, header_name.replacen(&name, &new, 1)));
+            new
         } else {
             name
         };
@@ -649,6 +667,10 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         table.timestamps.push(timestamp);
         table.labels.push(labels);
         push_hidden(&mut table, &mut converted, header_name, hidden);
+    }
+    let mut header = header;
+    for (c, new) in renamed {
+        header[c] = new;
     }
     Loaded {
         table,
@@ -778,6 +800,7 @@ mod tests {
         let (header, rows) = parse_csv("a,a,b,a_2\n1,2,3,4\n2,4,6,8\n").unwrap();
         let loaded = build_table(header, rows, Vec::new());
         assert_eq!(loaded.table.names, vec!["a", "a_3", "b", "a_2"]);
+        assert_eq!(loaded.header, vec!["a", "a_3", "b", "a_2"]);
     }
 
     #[test]

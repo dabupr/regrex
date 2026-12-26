@@ -938,6 +938,38 @@ fn fill_repairs_missing_cells_and_flags_wrong_ones() {
 }
 
 #[test]
+fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
+    // `net (EUR)` is the column `net`; `?` and `NA` stand for missing cells.
+    let path = std::env::temp_dir().join(format!("regrex-units-fill-{}.csv", std::process::id()));
+    let mut csv = String::from("net (EUR),vat (EUR)\n");
+    for i in 1..=40 {
+        let net = 7 * i;
+        let vat = match i {
+            5 => "?".to_string(),
+            9 => "NA".to_string(),
+            _ => format!("{:.2}", 0.21 * net as f64),
+        };
+        csv.push_str(&format!("{net},{vat}\n"));
+    }
+    std::fs::write(&path, csv).unwrap();
+    let out = path.with_file_name(format!("regrex-units-filled-{}.csv", std::process::id()));
+    let (ok, stdout, stderr) =
+        regrex(&["fill", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("vat = 0.21 * net: 2 filled"), "{stdout}");
+    let filled = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = filled.lines().collect();
+    assert_eq!(lines[0], "net (EUR),vat (EUR)");
+    assert_eq!(lines[5], "35,7.35", "{filled}");
+    assert_eq!(lines[9], "63,13.23", "{filled}");
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--export", "python"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("df[\"net (EUR)\"]"), "{stdout}");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&out).unwrap();
+}
+
+#[test]
 fn fill_uses_a_saved_report_and_refuses_two_files() {
     let (path, original) = damaged_invoices("report");
     let report = path.with_file_name("report.json");

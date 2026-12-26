@@ -321,12 +321,14 @@ impl Writer<'_> {
         if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == name) {
             return Err(format!("{name} is read from text ({how})"));
         }
-        let Some(position) = self.loaded.header.iter().position(|h| h == name) else {
+        let Some(position) = self.loaded.header_position(name) else {
             return Err(format!("{name} is not a column of the file"));
         };
+        // The column as the file names it, unit included (`net (EUR)`).
+        let header = &self.loaded.header[position];
         Ok(match self.target {
-            Target::Sql => sql_name(name),
-            Target::Python => format!("df[{}]", py_string(name)),
+            Target::Sql => sql_name(header),
+            Target::Python => format!("df[{}]", py_string(header)),
             Target::Excel => format!("{}2", column_letters(position)),
         })
     }

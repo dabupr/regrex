@@ -157,8 +157,8 @@ pub fn recheck(
     }
     let table = &loaded.table;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-    // Columns this file has and the saved one did not: a renamed column
-    // is often among them (`vat` became `tax`).
+    // Columns this file has and the saved one did not, when as many saved
+    // ones are gone: a renamed column (`vat` became `tax`).
     let before: Vec<&str> = report
         .get("columns")
         .and_then(Value::as_array)
@@ -168,11 +168,17 @@ pub fn recheck(
                 .collect()
         })
         .unwrap_or_default();
-    let new_columns: Vec<&str> = names
+    let mut new_columns: Vec<&str> = names
         .iter()
         .copied()
         .filter(|n| !before.is_empty() && !before.contains(n))
         .collect();
+    // Only as many new columns as saved ones gone looks like a rename;
+    // another table altogether (more or fewer columns) does not.
+    let gone = before.iter().filter(|b| !names.contains(b)).count();
+    if new_columns.len() != gone {
+        new_columns.clear();
+    }
     let missing = |what: String| -> String {
         if new_columns.is_empty() {
             what
