@@ -1206,6 +1206,22 @@ impl DerivedJson {
     }
 }
 
+/// Looks up a fitted formula in the library, on the inputs it uses: the
+/// library matches a formula of `price` and `qty` only when given those
+/// two, not every input the fit was offered.
+fn known_candidate(expr: &regrex_core::Expr, inputs: &[String], target: &str) -> Option<KnownJson> {
+    let used = expr.vars();
+    let names: Vec<String> = used.iter().map(|&v| inputs[v].clone()).collect();
+    let candidate = |values: &[f64]| {
+        let mut row = vec![0.0; inputs.len()];
+        for (k, &v) in used.iter().enumerate() {
+            row[v] = values[k];
+        }
+        expr.eval_row(&row, &[])
+    };
+    KnownJson::identify(&candidate, &names, target)
+}
+
 /// Looks up the formula of a derived column in the library.
 fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
     // The library is matched on random real inputs, where `x div 100` looks
@@ -1780,11 +1796,7 @@ impl FitReport {
                     max_abs_error: c.max_abs_error,
                     exact: c.exact,
                     within_1pct: c.within_1pct,
-                    known: KnownJson::identify(
-                        &|x: &[f64]| c.expr.eval_row(x, &[]),
-                        inputs,
-                        target,
-                    ),
+                    known: known_candidate(&c.expr, inputs, target),
                 })
                 .collect(),
         }

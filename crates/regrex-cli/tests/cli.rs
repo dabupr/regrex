@@ -1137,3 +1137,19 @@ fn a_text_column_read_as_numbers_is_ignored_by_its_name() {
     assert_eq!(report["columns"], serde_json::json!(["x", "y"]), "{stdout}");
     assert_eq!(derived(&report, "y")["formula"], "2 * x + 1");
 }
+
+#[test]
+fn fit_names_a_known_formula_among_other_inputs() {
+    let mut csv = String::from("id,price,qty,total\n");
+    for i in 0..40 {
+        let (p, q) = (1.5 + (i * 7 % 13) as f64, 1 + i % 9);
+        csv.push_str(&format!("{i},{p},{q},{}\n", p * q as f64));
+    }
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["fit", "-", "--target", "total", "--json"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    let fit: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let best = &fit["candidates"][0];
+    assert_eq!(best["formula"], "price * qty", "{stdout}");
+    assert_eq!(best["known"]["id"], "line_total", "{stdout}");
+}
