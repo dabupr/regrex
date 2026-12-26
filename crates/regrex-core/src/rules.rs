@@ -68,6 +68,18 @@ const MAX_ATOMS: usize = 200;
 /// Rows per key a map from one column must have on average.
 const ROWS_PER_KEY: usize = 5;
 
+/// Whether columns `a` and `b` are the same text column, or numbers read
+/// out of it (`note` and `note#count`, `geom#x` and `geom#y`): one is
+/// computed from the other, so a rule between them always holds.
+fn read_from_same_text(table: &Table, a: usize, b: usize) -> bool {
+    let (na, nb) = (&table.names[a], &table.names[b]);
+    if !(na.contains('#') || nb.contains('#')) {
+        return false;
+    }
+    let base = |n: &str| n.split('#').next().unwrap_or(n).to_string();
+    base(na) == base(nb)
+}
+
 /// Every rule that sets a flag or a category of `table`.
 ///
 /// `skip` lists columns not to explain (copies, identifiers).
@@ -100,10 +112,16 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
             continue;
         }
         // A column set by this one (adult_male by who) would explain it
-        // in a circle, and a code that holds the label (`L3|1` for line
-        // `L3`) says nothing new.
+        // in a circle, a code that holds the label (`L3|1` for line `L3`)
+        // says nothing new, and neither does a number read out of the
+        // same text (`note#count` from `note`).
         let excluded: Vec<usize> = (0..cols.len())
-            .filter(|&c| c != t && (set_by(table, &cols, t, c) || holds_label(table, t, c)))
+            .filter(|&c| {
+                c != t
+                    && (set_by(table, &cols, t, c)
+                        || holds_label(table, t, c)
+                        || read_from_same_text(table, t, c))
+            })
             .collect();
         let ctx = Ctx {
             table,
@@ -1142,6 +1160,28 @@ mod tests {
             ),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn no_rule_links_a_number_to_the_text_it_was_read_from() {
+        // note holds ok, "urgent, call" or nothing; note#count is the
+        // length of that list, so it always follows note.
+        let mut s = 5;
+        let n = 200;
+        let (mut note, mut count, mut other) = (vec![], vec![], vec![]);
+        for _ in 0..n {
+            let label = (lcg(&mut s) * 2.0).floor();
+            note.push(label);
+            count.push(label + 1.0);
+            other.push((lcg(&mut s) * 10.0).floor());
+        }
+        let t = table(
+            &["note", "note#count", "qty"],
+            vec![note, count, other],
+            vec![Some(vec!["ok", "urgent, call"]), None, None],
+        );
+        let found = texts(&t);
+        assert!(found.iter().all(|r| !r.contains("note")), "{found:?}");
     }
 
     #[test]
