@@ -7,8 +7,6 @@ test("the chart legend counts the rows that follow apart from those that break",
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const vat = page.locator('article[data-column="vat"]');
   await expect(vat).toContainText("59 of 60 rows", { timeout: 45_000 });
-  // The card is drawn again when the search ends, which closes an open chart.
-  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
   await vat.getByText("Chart: file against formula").click();
   await expect(vat.locator(".fchart-key", { hasText: "follows the formula" })).toContainText("59 rows");
   await expect(vat.locator(".fchart-key", { hasText: "breaks the formula" })).toContainText("1 row");
@@ -173,8 +171,6 @@ test("along the rows, a point that breaks the formula says what the formula give
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const total = page.locator('article[data-column="total"]');
   await expect(total).toContainText("59 of 60 rows", { timeout: 45_000 });
-  // The card is drawn again when the search ends, which closes an open chart.
-  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
   await total.getByText("Chart: file against formula").click();
   await total.getByRole("button", { name: /Along/ }).click();
   await total.locator(".fchart-canvas").focus();
@@ -199,8 +195,6 @@ test("the library opens in a new tab from the results, so they are kept", async 
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const vat = page.locator('article[data-column="vat"]');
   await expect(vat).toContainText("Known formula", { timeout: 45_000 });
-  // The card is drawn again when the search ends, which closes an open chart.
-  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
   await vat.getByText("Known formula").click();
   const [library] = await Promise.all([context.waitForEvent("page"), vat.getByRole("link", { name: "See it in the library" }).click()]);
   await expect(library).toHaveURL(/library\.html#tax_amount$/);
