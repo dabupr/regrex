@@ -24,6 +24,14 @@ pub struct Description {
     pub file: String,
     /// Data rows.
     pub rows: usize,
+    /// Lines above the header of a CSV file that were left out (a title,
+    /// a date); absent when there were none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_above_header: usize,
+    /// The sheets of a workbook, or the tables of a database, when it has
+    /// more than one: the others can be read with `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<String>,
     /// Every column of the file, in order, as in the agent report:
     /// `searched` tells whether a scan would search it, and
     /// `not_searched` why not.
@@ -50,7 +58,9 @@ impl Description {
         Description {
             describe_schema_version: DESCRIBE_SCHEMA_VERSION,
             file: file.to_string(),
-            rows: loaded.table.n_rows(),
+            rows: loaded.rows.len(),
+            lines_above_header: loaded.lines_above_header,
+            sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -75,12 +85,24 @@ impl Description {
     /// A few lines for a person.
     pub fn to_text(&self) -> String {
         use std::fmt::Write;
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let mut s = format!(
-            "{}: {} rows, {} columns\n",
+            "{}: {}, {}\n",
             self.file,
-            self.rows,
-            self.columns.len()
+            plural(self.rows, "row", "rows"),
+            plural(self.columns.len(), "column", "columns")
         );
+        if self.lines_above_header > 0 {
+            let _ = writeln!(
+                s,
+                "Lines above the header left out: {}",
+                self.lines_above_header
+            );
+        }
+        if !self.sheets.is_empty() {
+            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
+        }
         if let Some(j) = &self.joined {
             let _ = writeln!(s, "{}", j.summary());
         }
@@ -141,4 +163,8 @@ impl Description {
 
 fn fmt(v: f64) -> String {
     regrex_core::expr::format_number(v)
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }

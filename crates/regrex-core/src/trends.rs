@@ -173,26 +173,35 @@ pub fn trends(table: &Table, derived: &[DerivedColumn]) -> Vec<Trend> {
         .filter(|&c| profile.role(c) == Some(crate::profile::Role::Order))
         .filter(|&c| is_measurement(table, c) && repeats(table, c))
         .collect();
-    let all = measurements
+    let targets: Vec<usize> = measurements
         .iter()
         .copied()
         .filter(|&t| !derived.iter().any(|d| d.target == t))
-        .filter_map(|t| {
-            // A column computed from the target is related to it by that
-            // formula already (`vat = 0.21 * net` is no trend of net).
-            let inputs: Vec<usize> = measurements
-                .iter()
-                .chain(&times)
-                .copied()
-                .filter(|&c| {
-                    !derived
-                        .iter()
-                        .any(|d| d.target == c && d.inputs.contains(&t))
-                })
-                .collect();
-            best_trend(table, t, &inputs)
-        })
         .collect();
+    let trend_of = |&t: &usize| {
+        // A column computed from the target is related to it by that
+        // formula already (`vat = 0.21 * net` is no trend of net).
+        let inputs: Vec<usize> = measurements
+            .iter()
+            .chain(&times)
+            .copied()
+            .filter(|&c| {
+                !derived
+                    .iter()
+                    .any(|d| d.target == c && d.inputs.contains(&t))
+            })
+            .collect();
+        best_trend(table, t, &inputs)
+    };
+    // On a wide table each column takes a fraction of a second: on all
+    // cores, the order of the columns is kept.
+    #[cfg(feature = "parallel")]
+    let all: Vec<Trend> = {
+        use rayon::prelude::*;
+        targets.par_iter().filter_map(trend_of).collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let all: Vec<Trend> = targets.iter().filter_map(trend_of).collect();
     once_per_pair(all)
 }
 

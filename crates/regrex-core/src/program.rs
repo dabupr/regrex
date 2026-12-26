@@ -121,15 +121,33 @@ impl Program {
     /// Evaluates the formula on the first `out.len()` rows, writing the
     /// values to `out`.
     pub fn eval_into(&self, columns: &[Vec<f64>], params: &[f64], out: &mut [f64]) {
+        self.eval_from(columns, params, 0, out);
+    }
+
+    /// Evaluates the formula on the `out.len()` rows from row `first`.
+    pub(crate) fn eval_from(
+        &self,
+        columns: &[Vec<f64>],
+        params: &[f64],
+        first: usize,
+        out: &mut [f64],
+    ) {
         STACK.with(|stack| match stack.try_borrow_mut() {
-            Ok(mut stack) => self.run(columns, params, out, &mut stack),
+            Ok(mut stack) => self.run(columns, params, first, out, &mut stack),
             // Called again from inside a run (never in practice): use a
             // stack of its own.
-            Err(_) => self.run(columns, params, out, &mut Vec::new()),
+            Err(_) => self.run(columns, params, first, out, &mut Vec::new()),
         });
     }
 
-    fn run(&self, columns: &[Vec<f64>], params: &[f64], out: &mut [f64], stack: &mut Vec<f64>) {
+    fn run(
+        &self,
+        columns: &[Vec<f64>],
+        params: &[f64],
+        first: usize,
+        out: &mut [f64],
+        stack: &mut Vec<f64>,
+    ) {
         let need = self.depth.max(1) * BLOCK;
         if stack.len() < need {
             stack.resize(need, 0.0);
@@ -143,7 +161,7 @@ impl Program {
                 match *op {
                     Op::Push(leaf) => {
                         let dst = &mut stack[top * BLOCK..top * BLOCK + len];
-                        load(leaf, columns, params, start, dst);
+                        load(leaf, columns, params, first + start, dst);
                         top += 1;
                     }
                     Op::Unary(u) => {
@@ -152,13 +170,13 @@ impl Program {
                     }
                     Op::BinaryLeafRight(b, leaf) => {
                         let dst = &mut stack[(top - 1) * BLOCK..(top - 1) * BLOCK + len];
-                        with_leaf(leaf, columns, params, start, len, |rhs| {
+                        with_leaf(leaf, columns, params, first + start, len, |rhs| {
                             binary_right(b, dst, rhs)
                         });
                     }
                     Op::BinaryLeafLeft(b, leaf) => {
                         let dst = &mut stack[(top - 1) * BLOCK..(top - 1) * BLOCK + len];
-                        with_leaf(leaf, columns, params, start, len, |lhs| {
+                        with_leaf(leaf, columns, params, first + start, len, |lhs| {
                             binary_left(b, lhs, dst)
                         });
                     }
@@ -338,6 +356,26 @@ fn binary_left(b: BinaryOp, lhs: Operand<'_>, dst: &mut [f64]) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rows_from_an_offset_are_the_rows_of_the_whole_run() {
+        // (x0 + 2) * sqrt(x1) - x0 / 3, over more than one block.
+        let e = crate::parse::parse_template("(x + 2) * sqrt(y) - x / 3", &["x", "y"])
+            .unwrap()
+            .0;
+        let n = 3 * BLOCK + 17;
+        let cols = vec![
+            (0..n).map(|i| i as f64 * 0.37).collect::<Vec<f64>>(),
+            (0..n).map(|i| (i % 91) as f64).collect::<Vec<f64>>(),
+        ];
+        let program = Program::compile(&e);
+        let all = program.eval(&cols, &[], n);
+        for first in [0, 5, BLOCK - 1, BLOCK + 3, n - 40] {
+            let mut out = vec![0.0; (n - first).min(BLOCK + 9)];
+            program.eval_from(&cols, &[], first, &mut out);
+            assert_eq!(out, all[first..first + out.len()]);
+        }
+    }
     use super::*;
     use crate::parse::parse_template;
 

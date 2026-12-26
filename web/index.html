@@ -25,8 +25,10 @@
         </p>
         <label id="drop" class="drop" tabindex="0">
           <input id="file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db" hidden />
-          <strong>Drop a data file here</strong>
-          <span>or click to choose one</span>
+          <strong class="pointer-fine">Drop a data file here</strong>
+          <span class="pointer-fine">or click to choose one</span>
+          <strong class="pointer-coarse">Choose a data file</strong>
+          <span class="pointer-coarse">from your device or a cloud drive</span>
         </label>
         <section class="gallery" aria-labelledby="gallery-title">
           <h2 id="gallery-title">Or try an example</h2>
@@ -97,7 +99,7 @@
       <section id="data" hidden>
         <div class="bar">
           <div>
-            <h2 id="file-name"></h2>
+            <h2 id="file-name" tabindex="-1"></h2>
             <p id="file-summary" class="muted"></p>
           </div>
           <div class="actions">
@@ -131,7 +133,7 @@
             <label><input type="radio" name="source" value="search" /> <b>Any formula</b>
               <span class="muted">Builds formulas from the operations below, including ones nobody has named.</span></label>
             <label><input type="radio" name="source" value="library" /> <b>Only known formulas</b>
-              <span class="muted">Tries every formula of the <a href="library.html">library</a> with your columns, fitting one
+              <span class="muted">Tries every formula of the <a href="library.html" target="_blank" rel="noopener">library</a> with your columns, fitting one
                 constant such as a tax rate. Quicker, above all with one domain, but it only finds formulas that are in the library.</span></label>
             <label class="only">Domain <select id="domain"><option value="">every domain</option></select></label>
           </fieldset>
@@ -194,7 +196,8 @@
           <p id="progress-text" class="muted"></p>
           <button id="stop" type="button">Stop</button>
         </div>
-        <ul id="progress-live" class="progress-live" aria-live="polite"></ul>
+        <p id="progress-status" class="sr-only" role="status"></p>
+        <ul id="progress-live" class="progress-live"></ul>
       </section>
 
       <section id="rechecked" hidden>
@@ -207,7 +210,7 @@
 
       <section id="results" hidden>
         <div class="bar">
-          <h2>Results</h2>
+          <h2 id="results-title" tabindex="-1">Results</h2>
           <button id="download" type="button">Download JSON</button>
         </div>
         <div id="copy-all" class="copy-as" hidden></div>
@@ -221,7 +224,7 @@
             <div><dt>Per type</dt><dd>A text column decides the rule: each of its values has its own formula, shown in a table.</dd></div>
             <div><dt>Between rows</dt><dd>The value depends on the previous row, in the order of the table: a running total, a balance, a slope.</dd></div>
             <div><dt>sure, likely, doubtful</dt><dd>How much to trust a formula. <b>Sure</b>: it holds on many rows with few numbers fitted to the data. <b>Likely</b>: probably right, with a caveat. <b>Doubtful</b>: few rows, or many rows that break it, so it may be a coincidence. Select the badge to see why.</dd></div>
-            <div><dt>Known formula</dt><dd>The formula is in the <a href="library.html">formula library</a>, such as a line total or a tax amount. Open it to see its name and where it comes from.</dd></div>
+            <div><dt>Known formula</dt><dd>The formula is in the <a href="library.html" target="_blank" rel="noopener">formula library</a>, such as a line total or a tax amount. Open it to see its name and where it comes from.</dd></div>
             <div class="partial"><dt>⚠ Suspicious rows</dt><dd>Single cells that break a formula every other row follows, with the value the formula expects. Check them first: they are often typing mistakes.</dd></div>
             <div><dt>Colours</dt><dd>Each column keeps its colour everywhere: in the preview, the formulas, the tables and the graph.</dd></div>
           </dl>

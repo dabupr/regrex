@@ -75,6 +75,32 @@ pub struct Loaded {
     /// how: `(column, "times as minutes")`. Covers `true`/`false`, times,
     /// dates and numbers followed by a unit.
     pub converted: Vec<(String, String)>,
+    /// Lines above the header of a CSV file that were left out: a title,
+    /// a date, a blank line (see [`header_line`]).
+    pub lines_above_header: usize,
+}
+
+/// The sheets of `loaded` for a report: all of them when there are two or
+/// more, else none (a CSV file, a workbook of one sheet).
+pub(crate) fn other_sheets(loaded: &Loaded) -> Vec<String> {
+    if loaded.sheets.len() > 1 {
+        loaded.sheets.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+impl Loaded {
+    /// The position in [`Loaded::header`] of the numeric column `name`: its
+    /// header is `name`, or `name` with a unit (`net (EUR)` for `net`).
+    /// `None` for a column read from inside a text column (`id#num`).
+    pub fn header_position(&self, name: &str) -> Option<usize> {
+        self.header.iter().position(|h| h == name).or_else(|| {
+            self.header
+                .iter()
+                .position(|h| regrex_core::units::split_header(h).0 == name)
+        })
+    }
 }
 
 /// Why a file could not be loaded.
@@ -93,6 +119,14 @@ fn err(message: impl Into<String>) -> LoadError {
     LoadError(message.into())
 }
 
+/// Whether `bytes` start like an Excel or OpenDocument workbook (a zip
+/// archive, or the compound file of an old `.xls`), whatever the file's
+/// name says: a workbook saved or renamed as `.csv` is still read.
+pub(crate) fn looks_like_workbook(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+}
+
 /// Whether a file name looks like a spreadsheet rather than CSV text.
 pub fn is_spreadsheet(file_name: &str) -> bool {
     let ext = file_name
@@ -105,13 +139,46 @@ pub fn is_spreadsheet(file_name: &str) -> bool {
 
 /// Loads a file from disk. The first row must hold the column names.
 pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, LoadError> {
-    let bytes =
-        std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let (header, rows, sheets) = parse_bytes(name, &bytes, sheet)?;
+    let (bytes, name) = if path == std::path::Path::new("-") {
+        // `-` is standard input, as in `head -n 1000 data.csv | regrex scan -`.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut bytes)
+            .map_err(|e| err(format!("cannot read standard input: {e}")))?;
+        let name = stdin_name(&bytes);
+        (bytes, name)
+    } else {
+        let bytes =
+            std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        (bytes, name)
+    };
+    let ((header, rows, sheets), above) = parse_bytes(name, &bytes, sheet)?;
     // The file is read: only its cells are kept from here on.
     drop(bytes);
-    finish(header, rows, sheets)
+    finish(header, rows, sheets, above)
+}
+
+/// A file name for data read from standard input, which has none: JSON
+/// when it starts with `[` or `{`, else CSV. Binary formats (Parquet,
+/// Arrow, SQLite, workbooks, gzip) are told by their first bytes anyway.
+fn stdin_name(bytes: &[u8]) -> &'static str {
+    match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'[' | b'{') => "stdin.json",
+        _ => "stdin.csv",
+    }
+}
+
+/// Loads a table given as text cells, row by row, as a CSV file with that
+/// header would be read: numbers, dates, times, `true`/`false`, categories
+/// and units in the header (`time (s)`). For data frames whose columns are
+/// not all numbers.
+pub fn load_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> Result<Loaded, LoadError> {
+    finish(
+        header,
+        rows.into_iter().collect::<TextRows>(),
+        Vec::new(),
+        0,
+    )
 }
 
 /// Whether a file name looks like JSON (`.json`) or JSON lines (`.ndjson`,
@@ -187,26 +254,45 @@ impl Columnar {
 /// spreadsheets and JSON. The first row of CSV and spreadsheets must hold
 /// the column names. For a SQLite database, `sheet` names the table.
 pub fn load_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Loaded, LoadError> {
-    let (header, rows, sheets) = parse_bytes(file_name, bytes, sheet)?;
-    finish(header, rows, sheets)
+    let ((header, rows, sheets), above) = parse_bytes(file_name, bytes, sheet)?;
+    finish(header, rows, sheets, above)
 }
 
 /// The header and rows of a file, as text, and its sheets.
-fn parse_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadError> {
+fn parse_bytes(
+    file_name: &str,
+    bytes: &[u8],
+    sheet: Option<&str>,
+) -> Result<(Parsed, usize), LoadError> {
+    // A gzipped file (`data.csv.gz`) is read as the file inside.
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut inside = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(bytes), &mut inside)
+            .map_err(|e| err(format!("cannot unpack the gzipped file: {e}")))?;
+        let name = file_name.strip_suffix(".gz").unwrap_or(file_name);
+        return parse_bytes(name, &inside, sheet);
+    }
     Ok(if let Some(format) = Columnar::of(file_name, bytes) {
-        format.read(bytes, sheet)?
-    } else if is_spreadsheet(file_name) {
-        read_spreadsheet(bytes, sheet)?
+        (format.read(bytes, sheet)?, 0)
+    } else if is_spreadsheet(file_name) || looks_like_workbook(bytes) {
+        read_spreadsheet(bytes, sheet).map_err(|e| {
+            if bytes.starts_with(b"PK") && !is_spreadsheet(file_name) {
+                err("the file is a zip archive, not a workbook: unzip it and read the file inside")
+            } else {
+                e
+            }
+        })?
     } else if is_json(file_name) {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = json::parse(text)?;
-        (header, rows.into(), Vec::new())
+        ((header, rows.into(), Vec::new()), 0)
     } else {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let above = header_line(text);
         let (header, rows) = parse_csv(text)?;
-        (header, rows, Vec::new())
+        ((header, rows, Vec::new()), above)
     })
 }
 
@@ -245,22 +331,95 @@ fn windows_1252(b: u8) -> char {
     }
 }
 
-fn finish(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Result<Loaded, LoadError> {
+fn finish(
+    header: Vec<String>,
+    rows: TextRows,
+    sheets: Vec<String>,
+    lines_above_header: usize,
+) -> Result<Loaded, LoadError> {
     if header.is_empty() {
         return Err(err("the file is empty"));
     }
-    Ok(build_table(header, rows, sheets))
+    Ok(Loaded {
+        lines_above_header,
+        ..build_table(header, rows, sheets)
+    })
 }
 
-/// Parses CSV text, guessing the delimiter (`,`, `;` or tab) from the
-/// header line. Returns the header and the rows as text.
-pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
-    let first_line = text.lines().next().unwrap_or("");
-    let delimiter = b";\t,"
+/// Lines a report exported from a bank, an ERP or an accounting tool puts
+/// above its header (`Sales report 2025`, a date, a blank line), which
+/// [`parse_csv`] leaves out: the header is the first line with at least
+/// two cells that the next two non-blank lines match in number of cells
+/// (one line, when only one follows), when every line above it is blank or
+/// a single cell. 0 otherwise, so the first line is taken as before.
+pub fn header_line(text: &str) -> usize {
+    const LOOK: usize = 30;
+    let lines: Vec<&str> = text.lines().take(LOOK + 3).collect();
+    let fields = |line: &str, d: u8| -> usize {
+        if line.trim().is_empty() {
+            return 0;
+        }
+        csv::ReaderBuilder::new()
+            .delimiter(d)
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(line.as_bytes())
+            .records()
+            .next()
+            .and_then(Result::ok)
+            .map_or(0, |r| r.len())
+    };
+    for (i, line) in lines.iter().enumerate().take(LOOK) {
+        let d = delimiter_of(line);
+        let n = fields(line, d);
+        if n < 2 {
+            continue;
+        }
+        // Only lines of one cell (a title, a date) or blank ones are left
+        // out: a line of several cells is the header, even when the rows
+        // below have one more (a trailing separator).
+        if lines[..i].iter().any(|l| fields(l, d) > 1) {
+            return 0;
+        }
+        let next: Vec<usize> = lines[i + 1..]
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .take(2)
+            .map(|l| fields(l, d))
+            .collect();
+        if !next.is_empty() && next.iter().all(|&m| m == n) {
+            return i;
+        }
+    }
+    0
+}
+
+/// The delimiter a CSV header line uses: the most frequent of `|`, `;`,
+/// tab and `,` (a comma when none is there).
+fn delimiter_of(line: &str) -> u8 {
+    b"|;\t,"
         .iter()
         .copied()
-        .max_by_key(|d| first_line.bytes().filter(|b| b == d).count())
-        .unwrap_or(b',');
+        .max_by_key(|d| line.bytes().filter(|b| b == d).count())
+        .unwrap_or(b',')
+}
+
+/// Parses CSV text, guessing the delimiter (`,`, `;`, tab or `|`) from the
+/// header line. Returns the header and the rows as text.
+pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
+    // Skip a title, a date or blank lines above the header.
+    let skip = header_line(text);
+    let text = if skip > 0 {
+        let start = text
+            .match_indices('\n')
+            .nth(skip - 1)
+            .map_or(text.len(), |(i, _)| i + 1);
+        &text[start..]
+    } else {
+        text
+    };
+    let first_line = text.lines().next().unwrap_or("");
+    let delimiter = delimiter_of(first_line);
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
@@ -290,12 +449,14 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
 
 type Parsed = (Vec<String>, TextRows, Vec<String>);
 
-fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadError> {
+/// The sheet's header, rows and sheet names, and the rows above its header
+/// that were left out (a title, a date, blank rows: see [`sheet_header_row`]).
+fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize), LoadError> {
     let mut workbook: Sheets<_> = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| err(format!("cannot open the spreadsheet: {e}")))?;
     let sheets = workbook.sheet_names().to_vec();
     let name = match sheet {
-        Some(s) => s.to_string(),
+        Some(s) => pick_sheet(&sheets, s, "sheet", "the workbook")?,
         None => sheets
             .first()
             .cloned()
@@ -307,19 +468,78 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<Parsed, LoadErr
     let mut rows = range
         .rows()
         .map(|r| r.iter().map(cell_text).collect::<Vec<String>>());
+    let first: Vec<Vec<String>> = rows.by_ref().take(HEADER_LOOK + 3).collect();
+    let above = sheet_header_row(&first);
+    let mut rows = first.into_iter().skip(above).chain(rows);
     let header = rows.next().ok_or_else(|| err("the sheet is empty"))?;
-    Ok((header, rows.collect::<TextRows>(), sheets))
+    Ok(((header, rows.collect::<TextRows>(), sheets), above))
+}
+
+/// How many of the first rows of a sheet the header is looked for in.
+const HEADER_LOOK: usize = 30;
+
+/// The row of a sheet's header: the first one with two cells or more, when
+/// only rows of one cell (a title, a date) or blank ones are above it and the
+/// next row with cells has two or more too. 0 otherwise.
+fn sheet_header_row(rows: &[Vec<String>]) -> usize {
+    let filled = |r: &Vec<String>| r.iter().filter(|c| !c.trim().is_empty()).count();
+    let Some(i) = rows.iter().take(HEADER_LOOK).position(|r| filled(r) >= 2) else {
+        return 0;
+    };
+    let next = rows[i + 1..].iter().map(filled).find(|&m| m > 0);
+    if next.is_some_and(|m| m >= 2) {
+        i
+    } else {
+        0
+    }
+}
+
+/// The name in `names` that `wanted` means: the same name, or else the only
+/// one that differs from it in case (`sales` for `Sales`). Otherwise an
+/// error that lists the names there are.
+pub(crate) fn pick_sheet(
+    names: &[String],
+    wanted: &str,
+    kind: &str,
+    holder: &str,
+) -> Result<String, LoadError> {
+    if names.iter().any(|n| n == wanted) {
+        return Ok(wanted.to_string());
+    }
+    let same_case: Vec<&String> = names
+        .iter()
+        .filter(|n| n.to_lowercase() == wanted.to_lowercase())
+        .collect();
+    if let [only] = same_case[..] {
+        return Ok(only.clone());
+    }
+    Err(err(format!(
+        "no {kind} named {wanted:?}; {holder} has: {}",
+        names.join(", ")
+    )))
 }
 
 fn cell_text(c: &Data) -> String {
     match c {
         Data::Empty => String::new(),
-        Data::Float(f) => f.to_string(),
+        Data::Float(f) => excel_number_text(*f),
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => if *b { "1" } else { "0" }.to_string(),
         Data::DateTime(d) if d.is_datetime() => excel_date_text(d),
         other => other.to_string(),
     }
+}
+
+/// An Excel number as Excel shows it, to its 15 significant digits: a cell
+/// computed as 3 × 13.7 holds 41.099999999999994 and reads as 41.1. Without
+/// this the binary noise shows in the preview and counts as 15 decimals.
+fn excel_number_text(f: f64) -> String {
+    if !f.is_finite() {
+        return f.to_string();
+    }
+    format!("{f:.14e}")
+        .parse::<f64>()
+        .map_or_else(|_| f.to_string(), |g| g.to_string())
 }
 
 /// An Excel date as the text a CSV file would have, so that it is read as a
@@ -349,11 +569,24 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if s.is_empty() {
         return None;
     }
+    // Accounts write a negative amount in brackets: (396.83) is -396.83.
+    let (s, bracketed) = match s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        Some(inner) => (inner.trim(), true),
+        None => (s, false),
+    };
     let (s, percent) = match s.strip_suffix('%') {
         Some(rest) => (rest.trim(), true),
         None => (s, false),
     };
+    // A minus sign before the currency sign: -$12.50.
+    let (s, minus) = match s.strip_prefix('-') {
+        Some(rest) if rest.starts_with(|c: char| "€$£¥".contains(c)) => (rest, true),
+        _ => (s, false),
+    };
     let s = s.trim_matches(|c: char| "€$£¥ ".contains(c));
+    if (bracketed || minus) && s.starts_with(['-', '+']) {
+        return None;
+    }
     let last_comma = s.rfind(',');
     let last_dot = s.rfind('.');
     // The right-most separator is the decimal one, unless a lone comma is
@@ -390,7 +623,7 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     } else {
         value
     };
-    Some((value, decimals))
+    Some((if bracketed || minus { -value } else { value }, decimals))
 }
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
@@ -452,11 +685,42 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
+/// Header names that tell the columns apart: an empty one is `column3`
+/// (counted from 1), and a repeated one gets `_2`, `_3`: two columns
+/// called `price` would make `total = price * price` out of a price and a
+/// quantity.
+fn unique_header(header: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    header
+        .into_iter()
+        .enumerate()
+        .map(|(c, raw)| {
+            let (name, _) = regrex_core::units::split_header(&raw);
+            let (name, raw) = if name.is_empty() {
+                let name = format!("column{}", c + 1);
+                (name.clone(), name)
+            } else {
+                (name, raw)
+            };
+            if seen.insert(name.clone()) {
+                return raw;
+            }
+            let mut k = 2;
+            while !seen.insert(format!("{name}_{k}")) {
+                k += 1;
+            }
+            raw.replacen(&name, &format!("{name}_{k}"), 1)
+        })
+        .collect()
+}
+
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
+    let header = unique_header(header);
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
     let mut converted = Vec::new();
+    let (header, rows) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
     for (c, header_name) in header.iter().enumerate() {
@@ -527,7 +791,29 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         header,
         sheets,
         converted,
+        lines_above_header: 0,
     }
+}
+
+/// `header` and `rows` without the columns that have no name and no
+/// value, such as the one a comma at the end of every line makes.
+fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, TextRows) {
+    let blank = |c: usize| {
+        let h = header[c].trim();
+        (h.is_empty() || h == format!("column{}", c + 1))
+            && rows
+                .iter()
+                .all(|r| r.get(c).unwrap_or("").trim().is_empty())
+    };
+    let keep: Vec<usize> = (0..header.len()).filter(|&c| !blank(c)).collect();
+    if keep.len() == header.len() || keep.is_empty() {
+        return (header, rows);
+    }
+    let mut kept = TextRows::new();
+    for r in rows.iter() {
+        kept.push(keep.iter().map(|&c| r.get(c).unwrap_or("")));
+    }
+    (keep.iter().map(|&c| header[c].clone()).collect(), kept)
 }
 
 #[cfg(test)]
@@ -579,6 +865,45 @@ mod tests {
     }
 
     #[test]
+    fn negative_amounts_in_brackets_or_before_a_currency_sign() {
+        assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        assert_eq!(parse_number_with("($1,250.00)", false), Some((-1250.0, 2)));
+        assert_eq!(parse_number_with("-$12.50", false), Some((-12.5, 2)));
+        assert_eq!(parse_number_with("-12,5 €", true), Some((-12.5, 1)));
+        assert_eq!(parse_number_with("(-3)", false), None);
+        assert_eq!(parse_number_with("(A)", false), None);
+    }
+
+    #[test]
+    fn empty_and_repeated_header_names_are_told_apart() {
+        let loaded = load_bytes("a.csv", b"price,price,,total,price\n1,2,3,4,5\n", None).unwrap();
+        assert_eq!(
+            loaded.header,
+            ["price", "price_2", "column3", "total", "price_3"]
+        );
+        assert_eq!(
+            loaded.table.names,
+            ["price", "price_2", "column3", "total", "price_3"]
+        );
+        let loaded = load_bytes("a.csv", b"speed (m/s),speed (m/s)\n1,2\n", None).unwrap();
+        assert_eq!(loaded.table.names, ["speed", "speed_2"]);
+    }
+
+    #[test]
+    fn excel_numbers_are_read_to_the_digits_excel_shows() {
+        assert_eq!(super::excel_number_text(3.0 * 13.7), "41.1");
+        assert_eq!(super::excel_number_text(82.19999999999999), "82.2");
+        assert_eq!(super::excel_number_text(0.1 + 0.2), "0.3");
+        assert_eq!(super::excel_number_text(2.5), "2.5");
+        assert_eq!(super::excel_number_text(123456789.0), "123456789");
+        assert_eq!(
+            super::excel_number_text(1.2345678901234e-7),
+            "0.00000012345678901234"
+        );
+        assert_eq!(super::excel_number_text(f64::NAN), "NaN");
+    }
+
+    #[test]
     fn excel_dates_and_times_are_read_as_dates_and_times() {
         // Written by Excel as serial numbers: 45292 for 2024-01-01, 0.3333
         // for 08:00.
@@ -627,6 +952,66 @@ mod tests {
     }
 
     #[test]
+    fn csv_with_pipes() {
+        // Database dumps often separate cells with `|`, with or without a
+        // decimal comma.
+        for text in [
+            "price|qty|total\n1.5|2|3\n2.25|4|9\n",
+            "price|qty|total\n1,5|2|3\n2,25|4|9\n",
+        ] {
+            let (header, rows) = parse_csv(text).unwrap();
+            let loaded = build_table(header, rows, Vec::new());
+            assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
+            assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
+        }
+    }
+
+    #[test]
+    fn title_lines_above_the_header_are_left_out() {
+        let text =
+            "Sales report 2025\nGenerated 2025-12-01\n\nprice,qty,total\n1.5,2,3\n2.5,4,10\n";
+        assert_eq!(header_line(text), 3);
+        let (header, rows) = parse_csv(text).unwrap();
+        assert_eq!(header, vec!["price", "qty", "total"]);
+        assert_eq!(rows.len(), 2);
+        let loaded = load_bytes("report.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.lines_above_header, 3);
+        assert_eq!(loaded.table.columns[0], vec![1.5, 2.5]);
+        // An ordinary file, a single row, one column, rows with a trailing
+        // separator: the first line stays the header.
+        for text in [
+            "a,b\n1,2\n3,4\n",
+            "a,b\n1,2\n",
+            "a\n1\n2\n",
+            "a,b\n1,2,\n3,4,\n5,6,\n",
+            "x;y\n1,5;2\n",
+        ] {
+            assert_eq!(header_line(text), 0, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_is_found_in_another_case_or_the_names_are_listed() {
+        let names = vec!["Cover".to_string(), "Sales".to_string()];
+        assert_eq!(
+            pick_sheet(&names, "Sales", "sheet", "the workbook").unwrap(),
+            "Sales"
+        );
+        assert_eq!(
+            pick_sheet(&names, "sales", "sheet", "the workbook").unwrap(),
+            "Sales"
+        );
+        let e = pick_sheet(&names, "Nope", "sheet", "the workbook").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "no sheet named \"Nope\"; the workbook has: Cover, Sales"
+        );
+        // Two names that differ only in case: neither is guessed.
+        let names = vec!["sales".to_string(), "SALES".to_string()];
+        assert!(pick_sheet(&names, "Sales", "sheet", "the workbook").is_err());
+    }
+
+    #[test]
     fn units_are_read_from_headers() {
         let (header, rows) = parse_csv("time (s),distance [m],note\n1,4.9,a\n2,19.6,b\n").unwrap();
         let loaded = build_table(header, rows, Vec::new());
@@ -667,5 +1052,51 @@ mod tests {
         let loaded = build_table(header, rows, Vec::new());
         assert!(loaded.table.columns[0][1].is_nan());
         assert_eq!(loaded.table.columns[1], vec![2.0, 4.0, 6.0]);
+    }
+
+    #[test]
+    fn title_rows_above_a_sheet_header_are_left_out() {
+        let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let rows = [
+            row(&["Sales report 2026", ""]),
+            row(&["", ""]),
+            row(&["net", "vat"]),
+            row(&["2", "0.42"]),
+        ];
+        assert_eq!(sheet_header_row(&rows), 2);
+        // A header in the first row stays there, even with empty cells.
+        assert_eq!(
+            sheet_header_row(&[row(&["net", "vat"]), row(&["2", ""])]),
+            0
+        );
+        assert_eq!(sheet_header_row(&rows[..1]), 0);
+    }
+
+    #[test]
+    fn a_gzipped_file_is_read_as_the_file_inside() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(b"x,y\n1,2\n2,4\n").unwrap();
+        let loaded = load_bytes("data.csv.gz", &gz.finish().unwrap(), None).unwrap();
+        assert_eq!(loaded.header, ["x", "y"]);
+        assert_eq!(loaded.table.columns[1], vec![2.0, 4.0]);
+    }
+
+    #[test]
+    fn standard_input_is_read_as_json_or_csv() {
+        assert_eq!(stdin_name(b"  [{\"x\": 1}]"), "stdin.json");
+        assert_eq!(stdin_name(b"{\"x\": 1}\n{\"x\": 2}"), "stdin.json");
+        assert_eq!(stdin_name(b"x,y\n1,2\n"), "stdin.csv");
+    }
+
+    #[test]
+    fn a_comma_at_the_end_of_each_line_makes_no_column() {
+        let (header, rows) = parse_csv("x,y,\n1,3,\n2,6,\n").unwrap();
+        let loaded = build_table(header, rows, Vec::new());
+        assert_eq!(loaded.header, ["x", "y"]);
+        assert!(loaded.skipped.is_empty());
+        // A column with a name is kept even when it is empty.
+        let (header, rows) = parse_csv("x,note\n1,\n2,\n").unwrap();
+        assert_eq!(build_table(header, rows, Vec::new()).header, ["x", "note"]);
     }
 }

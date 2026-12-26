@@ -53,6 +53,7 @@ const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString(
 
 /** Builds the chart of `d`; resolves once the first view is drawn. */
 export async function formulaChart(d: Derived, source: ChartSource): Promise<HTMLElement> {
+  const expected = new Map((d.exceptions ?? []).map((x) => [x.row, x.expected]));
   const item = chartItem(d);
   let data = await source(item);
   let view = data.meta.view;
@@ -307,7 +308,7 @@ export async function formulaChart(d: Derived, source: ChartSource): Promise<HTM
       if (g.rows === 0) return;
       const label = meta.groups.length === 1 ? "follows the formula" : g.label;
       legend.append(
-        toggle(label, `var(${groupVar(i, meta)})`, !hidden.has(i), () => (hidden.has(i) ? hidden.delete(i) : hidden.add(i)), count(g.rows, "row")),
+        toggle(label, `var(${groupVar(i, meta)})`, !hidden.has(i), () => (hidden.has(i) ? hidden.delete(i) : hidden.add(i)), count(g.rows - g.broken, "row")),
       );
     });
     const totalBroken = meta.groups.reduce((a, g) => a + g.broken, 0);
@@ -377,6 +378,10 @@ export async function formulaChart(d: Derived, source: ChartSource): Promise<HTM
       meta.view === "formula" ? `Formula gives: ${short(x)}` : `${meta.x_label}: ${short(x)}`,
     );
     if (meta.groups.length > 1 && group) tip.append(el("br"), el("span", { class: "muted" }, group.label));
+    // Along the rows, the formula's value is not on the chart: for a row that
+    // breaks the formula, say what it gives.
+    const gives = meta.view !== "formula" && broken === 1 ? expected.get(row) : undefined;
+    if (gives !== undefined && gives !== null) tip.append(el("br"), `Formula gives: ${short(gives)}`);
     if (broken === 1) tip.append(el("br"), el("span", { class: "fchart-bad" }, "Breaks the formula"));
     if (c > 1) tip.append(el("br"), el("span", { class: "muted" }, `and ${count(c - 1, "nearby row")} like it`));
     tip.hidden = false;

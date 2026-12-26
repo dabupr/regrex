@@ -6,8 +6,8 @@
 use crate::Loaded;
 use regrex_core::expr::{format_number, BinaryOp, Expr, UnaryOp};
 use regrex_core::{
-    diagnose_exception, find_copies, inputs_tried, Candidate, DerivedColumn, NearMiss, Rejection,
-    ScanConfig, Table,
+    diagnose_exception, find_copies, inputs_tried_all, Candidate, DerivedColumn, NearMiss,
+    Rejection, ScanConfig, Table,
 };
 use serde::Serialize;
 use std::fmt::Write;
@@ -28,6 +28,14 @@ pub struct ScanReport {
     pub columns: Vec<String>,
     /// Text columns left out (free text, about one value per row).
     pub skipped_columns: Vec<String>,
+    /// Lines above the header of a CSV file that were left out (a title,
+    /// a date, blank lines); absent when there were none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_above_header: usize,
+    /// The sheets of a workbook, or the tables of a database, when it has
+    /// more than one: the others can be read with `sheet`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<String>,
     /// Text columns read as categories: they tell rows apart but are not
     /// computed with.
     pub category_columns: Vec<String>,
@@ -178,6 +186,10 @@ impl TrendJson {
             regrex_core::expr::format_number(self.typical_error)
         )
     }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// `v` rounded to `digits` significant digits.
@@ -1194,6 +1206,22 @@ impl DerivedJson {
     }
 }
 
+/// Looks up a fitted formula in the library, on the inputs it uses: the
+/// library matches a formula of `price` and `qty` only when given those
+/// two, not every input the fit was offered.
+fn known_candidate(expr: &regrex_core::Expr, inputs: &[String], target: &str) -> Option<KnownJson> {
+    let used = expr.vars();
+    let names: Vec<String> = used.iter().map(|&v| inputs[v].clone()).collect();
+    let candidate = |values: &[f64]| {
+        let mut row = vec![0.0; inputs.len()];
+        for (k, &v) in used.iter().enumerate() {
+            row[v] = values[k];
+        }
+        expr.eval_row(&row, &[])
+    };
+    KnownJson::identify(&candidate, &names, target)
+}
+
 /// Looks up the formula of a derived column in the library.
 fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
     // The library is matched on random real inputs, where `x div 100` looks
@@ -1215,17 +1243,22 @@ fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
 
 /// The searched columns of `table` missing from `derived`, with the inputs
 /// a scan with the default settings tries for them.
-fn not_found(table: &Table, derived: &[DerivedColumn]) -> Vec<NotFoundJson> {
+fn not_found(table: &Table, derived: &[DerivedColumn], stopped: &[usize]) -> Vec<NotFoundJson> {
     let config = ScanConfig::default();
     let copies = find_copies(table, &config);
-    (0..table.columns.len())
-        .filter(|&c| !derived.iter().any(|d| d.target == c))
-        .filter_map(|c| {
-            let inputs = inputs_tried(table, c, &config, &copies);
-            (!inputs.is_empty()).then(|| NotFoundJson {
-                column: table.names[c].clone(),
-                inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
-            })
+    // A column whose search was cut short is in `partial`, not here: its
+    // search may have found a formula given the time.
+    let targets: Vec<usize> = (0..table.columns.len())
+        .filter(|&c| !derived.iter().any(|d| d.target == c) && !stopped.contains(&c))
+        .collect();
+    let tried = inputs_tried_all(table, &targets, &config, &copies);
+    targets
+        .iter()
+        .zip(tried)
+        .filter(|(_, inputs)| !inputs.is_empty())
+        .map(|(&c, inputs)| NotFoundJson {
+            column: table.names[c].clone(),
+            inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
         })
         .collect()
 }
@@ -1233,6 +1266,17 @@ fn not_found(table: &Table, derived: &[DerivedColumn]) -> Vec<NotFoundJson> {
 impl ScanReport {
     /// Builds the report for `derived` columns found in `loaded`.
     pub fn new(file: &str, loaded: &Loaded, derived: &[DerivedColumn]) -> Self {
+        Self::new_stopped(file, loaded, derived, &[])
+    }
+
+    /// [`ScanReport::new`] for a scan cut short by a time limit or a
+    /// cancel: the `stopped` columns are left out of `not_found`.
+    pub fn new_stopped(
+        file: &str,
+        loaded: &Loaded,
+        derived: &[DerivedColumn],
+        stopped: &[usize],
+    ) -> Self {
         let names = &loaded.table.names;
         ScanReport {
             schema_version: SCHEMA_VERSION,
@@ -1240,6 +1284,8 @@ impl ScanReport {
             rows: loaded.table.n_rows(),
             columns: names.clone(),
             skipped_columns: loaded.skipped.clone(),
+            lines_above_header: loaded.lines_above_header,
+            sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -1257,7 +1303,7 @@ impl ScanReport {
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
-            not_found: not_found(&loaded.table, derived),
+            not_found: not_found(&loaded.table, derived, stopped),
             text_relations: TextRelationJson::all(loaded),
             rules: RuleJson::all(&loaded.table),
             placeholders: PlaceholderJson::all(&loaded.table),
@@ -1384,6 +1430,16 @@ impl ScanReport {
                 self.category_columns.join(", ")
             );
         }
+        if self.lines_above_header > 0 {
+            let _ = writeln!(
+                s,
+                "Lines above the header left out: {}",
+                self.lines_above_header
+            );
+        }
+        if !self.sheets.is_empty() {
+            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
+        }
         if !self.skipped_columns.is_empty() {
             let _ = writeln!(
                 s,
@@ -1441,6 +1497,9 @@ impl ScanReport {
         }
         let (copies, main): (Vec<&DerivedJson>, Vec<&DerivedJson>) =
             self.derived.iter().partition(|d| d.copy_of.is_some());
+        if main.is_empty() {
+            let _ = writeln!(s, "No derived columns found other than copies.");
+        }
         let width = main
             .iter()
             .map(|d| d.column.chars().count())
@@ -1740,11 +1799,7 @@ impl FitReport {
                     max_abs_error: c.max_abs_error,
                     exact: c.exact,
                     within_1pct: c.within_1pct,
-                    known: KnownJson::identify(
-                        &|x: &[f64]| c.expr.eval_row(x, &[]),
-                        inputs,
-                        target,
-                    ),
+                    known: known_candidate(&c.expr, inputs, target),
                 })
                 .collect(),
         }

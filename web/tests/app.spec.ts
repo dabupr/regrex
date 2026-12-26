@@ -15,7 +15,7 @@ test("finds derived columns in the example invoices", async ({ page }) => {
   await expect(vat).toContainText("vat = 0.21 * net", { timeout: 45_000 });
   await expect(vat).toContainText("59 of 60 rows");
   await vat.getByText("1 row breaks the rule").click();
-  await expect(vat.locator("tbody tr")).toHaveText(["4229.9762.937used 0.1 instead of 0.21"]);
+  await expect(vat.locator("tbody tr")).toHaveText(["4229.9762.94used 0.1 instead of 0.21"]);
 
   await expect(page.locator('article[data-column="subtotal"]')).toContainText("✓ all 60 rows");
   // One card per relation: net = total - vat goes with total = net + vat.
@@ -40,7 +40,7 @@ test("finds derived columns in the example invoices", async ({ page }) => {
   // Row 17 has a wrong total, which also breaks net = total - vat: only the total is blamed.
   const row17 = page.locator('#suspicious-table tr[data-row="17"]');
   await expect(row17.locator("td.bad-cell")).toHaveText("94.3");
-  await expect(row17).toContainText("the total in this row looks wrong");
+  await expect(row17.locator("td.why")).toHaveText(/^total is 94\.3, the formula gives 89\.3It also breaks net = .*, so net needs no fix\.$/);
   const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export as CSV" }).click()]);
   expect(file.suggestedFilename()).toBe("invoices.suspicious.csv");
   const csv = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
@@ -234,7 +234,7 @@ test("a long search can be stopped and run again", async ({ page }) => {
   await page.getByLabel(/Deep/).check();
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await page.getByRole("button", { name: "Stop" }).click();
-  await expect(page.locator("#independent")).toContainText("The search was stopped before checking:");
+  await expect(page.locator("#independent")).toContainText(/The search was stopped before checking \d+ of the columns: /);
   await expect(page.locator("#progress")).toBeHidden();
 
   // The engine works again after stopping.
@@ -506,7 +506,7 @@ test("a large file gets a quick look on a sample first, then every formula is ch
   await page.locator("select[name=sample]").selectOption("2000");
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const sum = page.locator('article[data-column="sum"]');
-  await expect(sum).toContainText("all 6000 rows", { timeout: 45_000 });
+  await expect(sum).toContainText("all 6,000 rows", { timeout: 45_000 });
   await expect(sum).not.toHaveClass(/provisional/);
   await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
 });
@@ -589,7 +589,7 @@ test("checks the formulas of a saved report on another file", async ({ page }) =
   const vat = section.locator(".rechecked > li", { hasText: "vat = 0.21 * net" });
   await expect(vat).toContainText("Holds on fewer rows");
   await expect(vat).toContainText("60 % of rows, was 98 %");
-  await expect(vat).toContainText("Row 4: 3.09 instead of 6.489 (used 0.1 instead of 0.21)");
+  await expect(vat).toContainText("Row 4: 3.09 instead of 6.49 (used 0.1 instead of 0.21)");
   await expect(section.locator(".rechecked > li", { hasText: "subtotal = price * quantity" })).toContainText("Columns missing");
 
   await page.locator("#saved-report").setInputFiles({ name: "notes.json", mimeType: "application/json", buffer: Buffer.from("{}") });

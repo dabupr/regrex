@@ -759,6 +759,27 @@ pub fn inputs_tried(
     select_inputs(table, target, config.max_inputs, &skip)
 }
 
+/// [`inputs_tried`] for each of `targets`, on all cores when the `parallel`
+/// feature is on: on a wide table each takes a fraction of a second, which
+/// a report of a hundred unexplained columns would otherwise add up.
+pub fn inputs_tried_all(
+    table: &Table,
+    targets: &[usize],
+    config: &ScanConfig,
+    copies: &[Option<DerivedColumn>],
+) -> Vec<Vec<usize>> {
+    let tried = |&t: &usize| inputs_tried(table, t, config, copies);
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        targets.par_iter().map(tried).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        targets.iter().map(tried).collect()
+    }
+}
+
 /// Scales tried between a column and its copy, besides 1: signs, powers of
 /// ten (units such as km and m, euros and cents) and minutes and hours.
 const COPY_SCALES: [f64; 18] = [
@@ -1974,7 +1995,7 @@ pub fn fit_shape(
     }
     let tolerance = row_tolerance(table, target, config);
     let sample_size = SMALL_SUBSET.max(2 * n_params + 2);
-    let (formula, matched_rows) = robust_constants(
+    let mut best = robust_constants(
         table,
         target,
         shape,
@@ -1982,7 +2003,27 @@ pub fn fit_shape(
         &tolerance,
         sample_size,
         config.small_samples.max(4),
-    )?;
+    );
+    // Rows of two kinds (two tax rates) spoil almost every sample of a few
+    // rows: refit on tiny samples, as the scan does, and keep the better fit.
+    let enough = |m: usize| m as f64 >= config.min_match * rows.len() as f64;
+    if best.as_ref().is_none_or(|(_, m)| !enough(m.len())) {
+        let tiny = robust_constants(
+            table,
+            target,
+            shape,
+            &rows,
+            &tolerance,
+            n_params + 1,
+            TINY_SAMPLES,
+        );
+        if let Some((f, m)) = tiny {
+            if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                best = Some((f, m));
+            }
+        }
+    }
+    let (formula, matched_rows) = best?;
     Some(derived(table, target, formula, &rows, &matched_rows))
 }
 
@@ -2028,16 +2069,32 @@ fn robust_constants(
     if rows.len() >= 2 * sample_size {
         attempts.extend(samples(rows, sample_size, n_samples));
     }
+    // On very many rows, the fits are compared on a spread of them, and
+    // only the best one is counted on all (a fast look at 500 000 rows).
+    let judged: Vec<usize> = if rows.len() > SAMPLED_SCORE_ROWS {
+        spread(rows, SCORE_SAMPLE_ROWS)
+    } else {
+        Vec::new()
+    };
     let mut best: Option<(Vec<f64>, usize)> = None;
     for subset in &attempts {
         if let Some(p) = fit_on(subset) {
             let need = best.as_ref().map_or(0, |(_, bm)| bm + 1);
-            if let Some(m) = score_from(&p, need) {
+            let m = if judged.is_empty() {
+                score_from(&p, need)
+            } else {
+                let f = shape.substitute_params(&p);
+                count_matching(&f, table, &judged, y_all, &tolerance, need)
+            };
+            if let Some(m) = m {
                 best = Some((p, m));
             }
         }
     }
     let (mut params, mut matched) = best?;
+    if !judged.is_empty() {
+        matched = score_from(&params, 0)?;
+    }
     // Refine on the rows the best fit matches, which are free of wrong rows.
     let inliers = matching_rows(
         &shape.substitute_params(&params),
@@ -2709,6 +2766,9 @@ fn count_matching(
     tolerance: &dyn Fn(usize) -> f64,
     need: usize,
 ) -> Option<usize> {
+    if let Some(counted) = count_matching_compiled(formula, table, rows, y, tolerance, need) {
+        return counted;
+    }
     let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     let mut matched = 0;
@@ -2796,6 +2856,65 @@ fn input_rounding(formula: &Expr, table: &Table) -> f64 {
         })
         .sum()
 }
+
+/// [`count_matching`] with the compiled formula, a block of rows at a
+/// time, when the rows are many and most rows of the table: `None` when
+/// it doesn't apply. The values are the same as row by row.
+fn count_matching_compiled(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    y: &[f64],
+    tolerance: &dyn Fn(usize) -> f64,
+    need: usize,
+) -> Option<Option<usize>> {
+    let n_rows = y.len();
+    if rows.len() < COMPILED_MATCH_ROWS
+        || 2 * rows.len() < n_rows
+        || table.columns.iter().any(|c| c.len() != n_rows)
+        || !rows.windows(2).all(|w| w[0] < w[1])
+    {
+        return None;
+    }
+    let inputs = input_rounding(formula, table);
+    let program = crate::program::Program::compile(formula);
+    let mut values = vec![0.0; COMPILED_BLOCK];
+    let mut matched = 0;
+    let mut i = 0;
+    while i < rows.len() {
+        if matched + (rows.len() - i) < need {
+            return Some(None);
+        }
+        let first = rows[i];
+        let end = (first + COMPILED_BLOCK).min(n_rows);
+        let out = &mut values[..end - first];
+        program.eval_from(&table.columns, &[], first, out);
+        while i < rows.len() && rows[i] < end {
+            let r = rows[i];
+            let pred = out[r - first];
+            let allowed = match tolerance(r) {
+                0.0 => 0.0,
+                t => t + inputs,
+            };
+            if pred.is_finite() && (pred - y[r]).abs() <= allowed {
+                matched += 1;
+            }
+            i += 1;
+        }
+    }
+    Some((matched >= need).then_some(matched))
+}
+
+/// Rows above which [`robust_constants`] compares its fits on a spread of
+/// [`SCORE_SAMPLE_ROWS`] rows.
+const SAMPLED_SCORE_ROWS: usize = 50_000;
+const SCORE_SAMPLE_ROWS: usize = 20_000;
+
+/// Rows from which [`count_matching`] evaluates the compiled formula.
+const COMPILED_MATCH_ROWS: usize = 4096;
+
+/// Rows of the table the compiled formula is evaluated on at a time.
+const COMPILED_BLOCK: usize = 4096;
 
 /// Picks the columns most related to the target: by absolute correlation
 /// with the target, its logarithm or its square root, so products and
@@ -4188,6 +4307,37 @@ mod tests {
             "3 * x^2"
         );
         assert_eq!(fit.exceptions, vec![4, 17]);
+    }
+
+    #[test]
+    fn fits_a_shape_on_rows_of_two_rates() {
+        use crate::parse::parse_template;
+        // 36 rows at 21% VAT, 24 at 10%: almost every sample of 8 rows is
+        // mixed, so only the tiny samples find the most common rate.
+        let net: Vec<f64> = (1..=60).map(|i| 10.0 + 3.0 * i as f64).collect();
+        let vat: Vec<f64> = net
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let rate = if i % 5 < 3 { 0.21 } else { 0.1 };
+                (rate * n * 100.0_f64).round() / 100.0
+            })
+            .collect();
+        let table = Table {
+            names: vec!["net".into(), "vat".into()],
+            columns: vec![net, vat],
+            decimals: vec![Some(2), Some(2)],
+            units: vec![None, None],
+            timestamps: Vec::new(),
+            labels: Vec::new(),
+        };
+        let (shape, _) = parse_template("rate * net", &["net", "vat"]).unwrap();
+        let fit = fit_shape(&table, 1, &shape, &ScanConfig::default()).unwrap();
+        assert_eq!(
+            fit.formula.display_with(&table.names).to_string(),
+            "0.21 * net"
+        );
+        assert_eq!(fit.matched, 36);
     }
 
     #[test]

@@ -157,6 +157,38 @@ pub fn recheck(
     }
     let table = &loaded.table;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    // Columns this file has and the saved one did not, when as many saved
+    // ones are gone: a renamed column (`vat` became `tax`).
+    let before: Vec<&str> = report
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(|cols| {
+            cols.iter()
+                .filter_map(|c| c.as_str().or_else(|| c.get("name").and_then(Value::as_str)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut new_columns: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !before.is_empty() && !before.contains(n))
+        .collect();
+    // Only as many new columns as saved ones gone looks like a rename;
+    // another table altogether (more or fewer columns) does not.
+    let gone = before.iter().filter(|b| !names.contains(b)).count();
+    if new_columns.len() != gone {
+        new_columns.clear();
+    }
+    let missing = |what: String| -> String {
+        if new_columns.is_empty() {
+            what
+        } else {
+            format!(
+                "{what}; columns new in this file: {}",
+                new_columns.join(", ")
+            )
+        }
+    };
     let mut checks = Vec::new();
     for s in saved {
         let mut check = RecheckJson {
@@ -176,7 +208,7 @@ pub fn recheck(
         }
         let Some(target) = table.names.iter().position(|n| *n == s.column) else {
             check.status = "missing_columns";
-            check.reason = Some(format!("no numeric column {:?}", s.column));
+            check.reason = Some(missing(format!("no numeric column {:?}", s.column)));
             checks.push(check);
             continue;
         };
@@ -195,7 +227,7 @@ pub fn recheck(
             Ok((expr, unknown)) if unknown.is_empty() => expr,
             Ok((_, unknown)) => {
                 check.status = "missing_columns";
-                check.reason = Some(format!("no numeric column {}", quoted(&unknown)));
+                check.reason = Some(missing(format!("no numeric column {}", quoted(&unknown))));
                 checks.push(check);
                 continue;
             }
@@ -259,7 +291,9 @@ pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColum
     let table = &loaded.table;
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
     let mut out = Vec::new();
-    for s in saved_formulas(report)? {
+    let saved = saved_formulas(report)?;
+    let any_saved = !saved.is_empty();
+    for s in saved {
         if s.unsupported.is_some() {
             continue;
         }
@@ -287,6 +321,15 @@ pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColum
         if found.checked > 0 && found.matched as f64 >= BROKEN_SHARE * found.checked as f64 {
             out.push(found);
         }
+    }
+    // Filling nothing because the report is of another file, or none of
+    // its formulas holds here, would pass for a file with nothing to fill.
+    if any_saved && out.is_empty() {
+        return Err(
+            "none of the formulas of the report holds on this file, so none can \
+                    fill it; `regrex check --report` (MCP check_report) tells why for each"
+                .into(),
+        );
     }
     Ok(out)
 }

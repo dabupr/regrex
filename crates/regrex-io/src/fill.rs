@@ -83,7 +83,7 @@ fn is_zero(n: &usize) -> bool {
 /// Why `d` must not change cells, if it must not.
 fn skip_reason(loaded: &Loaded, d: &DerivedColumn, min: Confidence) -> Option<String> {
     let name = &loaded.table.names[d.target];
-    if !loaded.header.iter().any(|h| h == name) {
+    if loaded.header_position(name).is_none() {
         Some("it is read from inside a text column".to_string())
     } else if loaded.converted.iter().any(|(c, _)| c == name) {
         Some("its values are text read as numbers (dates, times, units)".to_string())
@@ -182,7 +182,7 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
             ambiguous: 0,
             skipped: None,
         };
-        let position = loaded.header.iter().position(|h| h == name);
+        let position = loaded.header_position(name);
         let mut flags = vec![String::new(); rows.len()];
         if let (None, Some(position)) = (&skip, position) {
             for r in 0..table.n_rows().min(rows.len()) {
@@ -194,7 +194,10 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
                     }
                     continue;
                 };
-                let empty = rows[r].get(position).is_none_or(|c| c.trim().is_empty());
+                // `?`, `NA` or `-` written for a missing value is empty too.
+                let empty = rows[r]
+                    .get(position)
+                    .is_none_or(|c| crate::cells::is_missing(c));
                 if empty && !stored.is_finite() {
                     set(&mut rows[r], position, text(table, d, value));
                     report.filled += 1;
@@ -392,12 +395,12 @@ impl Filled {
                 let old = before.get(c).unwrap_or("");
                 let new = after.get(c).map_or("", String::as_str);
                 if old != new {
-                    let empty = old.trim().is_empty();
+                    let empty = crate::cells::is_missing(old);
                     out.push(CellChange {
                         row: r + 1,
                         column: name.clone(),
                         status: if empty { "filled" } else { "replaced" },
-                        before: (!empty).then(|| old.to_string()),
+                        before: (!old.trim().is_empty()).then(|| old.to_string()),
                         after: new.to_string(),
                     });
                 }

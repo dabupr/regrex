@@ -30,6 +30,7 @@ report = regrex.scan(df, units={"time": "s", "distance": "m"})
 # What does a large file hold? Roles, groups, order, text relations; nothing searched.
 info = regrex.describe_file("track.parquet")
 print(info["structure"]["groups"], info["structure"]["order"])
+regrex.describe(df)  # the same for a DataFrame, a dict of columns or a list of records
 
 # Search a sample first and confirm on all rows (much faster on large files),
 # with the rows of a second file matched on the columns both have.
@@ -52,6 +53,7 @@ regrex.fit_shape(df, "period", "a * axis^b")["constants"]
 fixed = regrex.fill_file("invoices_gaps.csv", report=report, overwrite=True)
 print(fixed["changes"])  # [{'row': 3, 'column': 'total', 'status': 'filled', 'after': '8.39'}, ...]
 df_fixed = pd.DataFrame(fixed["rows"], columns=fixed["header"])
+regrex.fill(df)  # the same for a DataFrame, a dict of columns or a list of records
 
 # Only the formulas of the built-in library (fast, and each has a name).
 regrex.scan(df, library_only=True, domain="finance")

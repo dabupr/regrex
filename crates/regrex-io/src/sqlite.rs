@@ -28,13 +28,7 @@ pub(crate) fn read(bytes: &[u8], table: Option<&str>) -> Result<Parsed, LoadErro
         .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
         .map_err(fail)?;
     let name = match table {
-        Some(t) if tables.iter().any(|n| n == t) => t.to_string(),
-        Some(t) => {
-            return Err(err(format!(
-                "no table named {t:?}; the database has: {}",
-                tables.join(", ")
-            )))
-        }
+        Some(t) => crate::pick_sheet(&tables, t, "table", "the database")?,
         None => tables
             .first()
             .cloned()

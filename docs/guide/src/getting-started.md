@@ -31,7 +31,7 @@ Rows in order of invoice. Codes: product.
                  also: net = total - vat
 ```
 
-`regrex scan` reads CSV, Excel and LibreOffice spreadsheets, JSON, Parquet, Arrow and SQLite. `regrex --help` lists the other commands: `fit` for the formulas of one column, `check` to check a saved report on new data, `describe` to see what a table holds, and `mcp` for AI assistants.
+`regrex scan` reads CSV, Excel and LibreOffice spreadsheets, JSON, Parquet, Arrow and SQLite. `regrex --help` lists the other commands: `fit` for the formulas of one column, `check` to check a formula you suspect or a saved report on new data, `fill` to fill the empty cells of computed columns, `describe` to see what a table holds, and `mcp` for AI assistants.
 
 ## In Python
 
