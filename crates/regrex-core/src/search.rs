@@ -216,6 +216,11 @@ pub fn search(
         if i % 256 == 0 && stop.is_stopped() {
             break;
         }
+        // Once a formula this simple is exact, nothing more complex can
+        // beat it.
+        if front.exact_below(e.complexity()) {
+            continue;
+        }
         candidates.extend(ctx.affine_variants(e, &mut front));
     }
     // Before the expensive fits, measure the noise: a formula within it is
@@ -243,7 +248,7 @@ pub fn search(
     // Once a formula this simple is exact, nothing more complex can beat it.
     let to_fit: Vec<&Expr> = with_params
         .into_iter()
-        .filter(|e| !front.is_dominated(e.complexity(), 0.0))
+        .filter(|e| !front.is_dominated(e.complexity(), 0.0) && !front.exact_below(e.complexity()))
         .collect();
     for g_expr in fit_all(&ctx, &to_fit, stop).into_iter().flatten() {
         candidates.extend(ctx.affine_variants(&g_expr, &mut front));
@@ -1399,6 +1404,14 @@ impl Front {
         self.best
             .range(..=complexity)
             .any(|(_, &best)| best <= err * (1.0 - 1e-9))
+    }
+
+    /// Whether a formula simpler than `complexity` is already within the
+    /// noise: nothing of this complexity can beat it.
+    fn exact_below(&self, complexity: usize) -> bool {
+        self.best
+            .range(..complexity)
+            .any(|(_, &best)| best <= self.tolerance)
     }
 
     fn insert(&mut self, complexity: usize, nmse: f64) {
