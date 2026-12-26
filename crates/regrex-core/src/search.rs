@@ -180,7 +180,9 @@ pub fn search(
 
     // A product of powers (`n * T / V`, `q / r^2`) is found directly by a
     // linear fit in log space, however many inputs it uses.
-    if let Some(g) = power_law(&ctx.fit_inputs, &ctx.fit_target).map(|g| canonicalize(&g)) {
+    if let Some(g) =
+        power_law(&ctx.fit_inputs, &ctx.fit_target, config.local_search).map(|g| canonicalize(&g))
+    {
         if config.input_dims.is_none()
             || crate::units::dimension_of(&g, config.input_dims.as_deref().unwrap_or(&[]))
                 != crate::units::Dimension::Invalid
@@ -216,6 +218,11 @@ pub fn search(
         if i % 256 == 0 && stop.is_stopped() {
             break;
         }
+        // Once a formula this simple is exact, nothing more complex can
+        // beat it.
+        if front.exact_below(e.complexity()) {
+            continue;
+        }
         candidates.extend(ctx.affine_variants(e, &mut front));
     }
     // Before the expensive fits, measure the noise: a formula within it is
@@ -243,7 +250,7 @@ pub fn search(
     // Once a formula this simple is exact, nothing more complex can beat it.
     let to_fit: Vec<&Expr> = with_params
         .into_iter()
-        .filter(|e| !front.is_dominated(e.complexity(), 0.0))
+        .filter(|e| !front.is_dominated(e.complexity(), 0.0) && !front.exact_below(e.complexity()))
         .collect();
     for g_expr in fit_all(&ctx, &to_fit, stop).into_iter().flatten() {
         candidates.extend(ctx.affine_variants(&g_expr, &mut front));
@@ -585,14 +592,44 @@ fn product_of_powers(exponents: &[f64]) -> Option<Expr> {
 /// numbers up to ±5), by least squares on `ln |y| = ln c + Σ a_i ln x_i`. Returns the
 /// product without the constant, for the affine fit to scale; `None` if the
 /// data has zeros or mixed signs, or does not follow a power law closely.
-fn power_law(inputs: &[Vec<f64>], target: &[f64]) -> Option<Expr> {
-    let n = target.len();
+/// The rows of `target` with the sign of most of them, when the others are
+/// few (at most 10 %) and small (at most 5 % of the largest value): noise
+/// around zero, not a column that changes sign.
+fn rows_of_one_sign(target: &[f64]) -> Option<Vec<usize>> {
+    let positive = target.iter().filter(|&&y| y > 0.0).count();
+    let sign = if 2 * positive >= target.len() {
+        1.0
+    } else {
+        -1.0
+    };
+    let largest = target.iter().fold(0.0f64, |m, y| m.max(y.abs()));
+    let (kept, dropped): (Vec<usize>, Vec<usize>) =
+        (0..target.len()).partition(|&r| target[r] * sign > 0.0);
+    let few = dropped.len() * 10 <= target.len();
+    let small = dropped.iter().all(|&r| target[r].abs() <= 0.05 * largest);
+    (few && small && !dropped.is_empty()).then_some(kept)
+}
+
+fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<Expr> {
     let k = inputs.len();
-    if k < 2 || n < 2 * (k + 1) {
+    let same_sign = |v: &[f64]| v.iter().all(|&x| x > 0.0) || v.iter().all(|&x| x < 0.0);
+    if !inputs.iter().all(|c| same_sign(c)) {
         return None;
     }
-    let same_sign = |v: &[f64]| v.iter().all(|&x| x > 0.0) || v.iter().all(|&x| x < 0.0);
-    if !same_sign(target) || !inputs.iter().all(|c| same_sign(c)) {
+    if !same_sign(target) {
+        // Noise added to a product of powers can push its smallest values
+        // across zero. Those rows weigh almost nothing in the fit below:
+        // leave them out.
+        let rows = noisy_zeros.then(|| rows_of_one_sign(target)).flatten()?;
+        let inputs: Vec<Vec<f64>> = inputs
+            .iter()
+            .map(|c| rows.iter().map(|&r| c[r]).collect())
+            .collect();
+        let target: Vec<f64> = rows.iter().map(|&r| target[r]).collect();
+        return power_law(&inputs, &target, false);
+    }
+    let n = target.len();
+    if k < 2 || n < 2 * (k + 1) {
         return None;
     }
     // Design matrix: [1, ln|x_1|, …, ln|x_k|].
@@ -1224,7 +1261,12 @@ impl<'a> Context<'a> {
                 }
             }
         }
-        Some(canonicalize(&e.substitute_params(&params)))
+        // A constant that only scales the formula (`p` in `x / (p * c)`) is
+        // the outer scale fitted again: nothing holds it, and it drifts to
+        // any value (`34698 * x / (34728 * c)`). The outer scale is fitted
+        // by `affine_variants`; leave it out here.
+        let (_, core) = factor_scale(&e.substitute_params(&params));
+        Some(canonicalize(&core))
     }
 
     /// Refits every fitted-looking constant of `e` (not exponents or small
@@ -1399,6 +1441,14 @@ impl Front {
         self.best
             .range(..=complexity)
             .any(|(_, &best)| best <= err * (1.0 - 1e-9))
+    }
+
+    /// Whether a formula simpler than `complexity` is already within the
+    /// noise: nothing of this complexity can beat it.
+    fn exact_below(&self, complexity: usize) -> bool {
+        self.best
+            .range(..complexity)
+            .any(|(_, &best)| best <= self.tolerance)
     }
 
     fn insert(&mut self, complexity: usize, nmse: f64) {
@@ -2010,6 +2060,62 @@ mod tests {
         let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
         assert!(found[0].r2 > 0.999, "{shown:?}");
         assert_eq!(found[0].expr.vars(), vec![0, 1, 2], "{shown:?}");
+    }
+
+    #[test]
+    fn a_product_of_powers_with_noise_across_zero() {
+        // y = q^2 * a^2 / c^3 / 20 plus noise of 1 % of its RMS: the
+        // smallest values turn negative, which a fit in log space can't
+        // take.
+        let n = 400usize;
+        let at = |i: usize, k: usize| 1.0 + 4.0 * (((i * k) % 997) as f64 / 997.0);
+        let q: Vec<f64> = (0..n).map(|i| at(i, 37)).collect();
+        let a: Vec<f64> = (0..n).map(|i| at(i, 53)).collect();
+        let c: Vec<f64> = (0..n).map(|i| at(i, 29)).collect();
+        let clean: Vec<f64> = (0..n)
+            .map(|i| q[i].powi(2) * a[i].powi(2) / c[i].powi(3) / 20.0)
+            .collect();
+        let rms = (clean.iter().map(|y| y * y).sum::<f64>() / n as f64).sqrt();
+        let y: Vec<f64> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.01 * rms * (((i * 7919) % 1000) as f64 / 500.0 - 1.0))
+            .collect();
+        assert!(y.iter().any(|&v| v < 0.0));
+        let inputs = vec![q, a, c];
+        assert!(power_law(&inputs, &y, false).is_none());
+        let found = power_law(&inputs, &y, true).expect("a product of powers");
+        assert_eq!(found.vars(), vec![0, 1, 2], "{found}");
+        assert_eq!(found.to_string(), "x0^2 * x1^2 / x2^3", "{found}");
+    }
+
+    #[test]
+    fn a_constant_that_only_scales_is_left_to_the_outer_scale() {
+        // y = x0 / x1, measured to 0.5 %. In `p0 * x0 / (p1 * x1)` only
+        // the ratio of the two constants is held by the data, and fitted
+        // together they drift to any size (`34698 * x0 / (34728 * x1)`).
+        let n = 200usize;
+        let x0: Vec<f64> = (0..n)
+            .map(|i| 1.0 + ((i * 37) % 97) as f64 / 10.0)
+            .collect();
+        let x1: Vec<f64> = (0..n)
+            .map(|i| 1.0 + ((i * 53) % 89) as f64 / 10.0)
+            .collect();
+        let y: Vec<f64> = (0..n)
+            .map(|i| x0[i] / x1[i] * (1.0 + 0.005 * (((i * 7919) % 1000) as f64 / 500.0 - 1.0)))
+            .collect();
+        let inputs = [x0, x1];
+        let config = SearchConfig::default();
+        let ctx = Context::new(&inputs, &y, &config);
+        let times = |a, b| Expr::binary(BinaryOp::Mul, a, b);
+        let shape = Expr::binary(
+            BinaryOp::Div,
+            times(Expr::Param(0), Expr::Var(0)),
+            times(Expr::Param(1), Expr::Var(1)),
+        );
+        let fitted = ctx.fit_inner(&shape).unwrap();
+        let (scale, _) = factor_scale(&fitted);
+        assert_eq!(scale, 1.0, "{fitted}");
     }
 
     #[test]

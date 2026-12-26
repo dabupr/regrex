@@ -123,6 +123,158 @@ fn hash_tree(e: &Expr, h: &mut [u64; 2]) {
     }
 }
 
+/// Writes a term that a sum repeats with its count (`mavg + mavg - dn` as
+/// `2 * mavg - dn`), and the constants of a product as one. Formulas with
+/// neither come back unchanged.
+pub fn merge_like_terms(e: &Expr) -> Expr {
+    match e {
+        Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => e.clone(),
+        Expr::Unary(UnaryOp::Neg, _) | Expr::Binary(BinaryOp::Add | BinaryOp::Sub, _, _) => {
+            let mut terms: Vec<(f64, Expr)> = Vec::new();
+            signed_terms(e, 1.0, &mut terms);
+            let terms: Vec<(f64, Expr)> = terms
+                .into_iter()
+                .map(|(sign, t)| (sign, merge_like_terms(&t)))
+                .collect();
+            let mut merged: Vec<(String, f64, Expr)> = Vec::new();
+            let mut repeats = false;
+            for (sign, t) in terms {
+                let key = structural_key(&t);
+                if let Some(m) = merged.iter_mut().find(|m| m.0 == key) {
+                    m.1 += sign;
+                    repeats = true;
+                } else {
+                    merged.push((key, sign, t));
+                }
+            }
+            if !repeats {
+                return rebuild_children(e);
+            }
+            let mut out: Option<Expr> = None;
+            for (_, count, t) in merged {
+                if count == 0.0 {
+                    continue;
+                }
+                let size = count.abs();
+                let term = if size == 1.0 {
+                    t
+                } else {
+                    Expr::binary(BinaryOp::Mul, Expr::Const(size), t)
+                };
+                out = Some(match out {
+                    None if count < 0.0 => Expr::unary(UnaryOp::Neg, term),
+                    None => term,
+                    Some(acc) if count < 0.0 => Expr::binary(BinaryOp::Sub, acc, term),
+                    Some(acc) => Expr::binary(BinaryOp::Add, acc, term),
+                });
+            }
+            out.unwrap_or(Expr::Const(0.0))
+        }
+        Expr::Binary(BinaryOp::Mul | BinaryOp::Div, _, _) => {
+            let mut factors: Vec<(bool, Expr)> = Vec::new();
+            factors_of(e, true, &mut factors);
+            let constants = factors
+                .iter()
+                .filter(|(_, f)| matches!(f, Expr::Const(_)))
+                .count();
+            let negative = factors
+                .iter()
+                .filter(|(_, f)| matches!(f, Expr::Const(c) if *c < 0.0))
+                .count();
+            let difference = factors
+                .iter()
+                .position(|(_, f)| matches!(f, Expr::Binary(BinaryOp::Sub, _, _)));
+            // `-60 * distance / (departure - arrival)` as `60 * distance /
+            // (arrival - departure)`: the same value, with no minus sign.
+            let flip = negative % 2 == 1 && difference.is_some();
+            if constants < 2 && !flip {
+                return rebuild_children(e);
+            }
+            if let (true, Some(i)) = (flip, difference) {
+                if let Expr::Binary(BinaryOp::Sub, a, b) = &factors[i].1 {
+                    factors[i].1 = Expr::binary(BinaryOp::Sub, (**b).clone(), (**a).clone());
+                }
+                for (_, f) in &mut factors {
+                    if let Expr::Const(c) = f {
+                        if *c < 0.0 {
+                            *c = -*c;
+                            break;
+                        }
+                    }
+                }
+            }
+            // `-0.00519588 * SP500 * -65040 / price` as `337.94 * SP500 / price`.
+            let mut constant = 1.0;
+            let (mut over, mut under) = (Vec::new(), Vec::new());
+            for (up, f) in factors {
+                match f {
+                    Expr::Const(c) if up => constant *= c,
+                    Expr::Const(c) => constant /= c,
+                    f if up => over.push(merge_like_terms(&f)),
+                    f => under.push(merge_like_terms(&f)),
+                }
+            }
+            if !constant.is_finite() {
+                return rebuild_children(e);
+            }
+            let mut over = over.into_iter();
+            let mut out = match over.next() {
+                Some(f) if constant == 1.0 => f,
+                Some(f) => Expr::binary(BinaryOp::Mul, Expr::Const(constant), f),
+                None => Expr::Const(constant),
+            };
+            for f in over {
+                out = Expr::binary(BinaryOp::Mul, out, f);
+            }
+            for f in under {
+                out = Expr::binary(BinaryOp::Div, out, f);
+            }
+            out
+        }
+        _ => rebuild_children(e),
+    }
+}
+
+/// The factors of a product, each with whether it multiplies (or divides).
+fn factors_of(e: &Expr, up: bool, out: &mut Vec<(bool, Expr)>) {
+    match e {
+        Expr::Binary(BinaryOp::Mul, a, b) => {
+            factors_of(a, up, out);
+            factors_of(b, up, out);
+        }
+        Expr::Binary(BinaryOp::Div, a, b) => {
+            factors_of(a, up, out);
+            factors_of(b, !up, out);
+        }
+        other => out.push((up, other.clone())),
+    }
+}
+
+/// `e` with [`merge_like_terms`] applied below its top node.
+fn rebuild_children(e: &Expr) -> Expr {
+    match e {
+        Expr::Unary(op, a) => Expr::unary(*op, merge_like_terms(a)),
+        Expr::Binary(op, a, b) => Expr::binary(*op, merge_like_terms(a), merge_like_terms(b)),
+        _ => e.clone(),
+    }
+}
+
+/// The terms of a sum, with their signs.
+fn signed_terms(e: &Expr, sign: f64, out: &mut Vec<(f64, Expr)>) {
+    match e {
+        Expr::Binary(BinaryOp::Add, a, b) => {
+            signed_terms(a, sign, out);
+            signed_terms(b, sign, out);
+        }
+        Expr::Binary(BinaryOp::Sub, a, b) => {
+            signed_terms(a, sign, out);
+            signed_terms(b, -sign, out);
+        }
+        Expr::Unary(UnaryOp::Neg, a) => signed_terms(a, -sign, out),
+        other => out.push((sign, other.clone())),
+    }
+}
+
 fn is_constant_like(e: &Expr) -> bool {
     matches!(e, Expr::Const(_) | Expr::Param(_))
 }
@@ -226,6 +378,31 @@ fn flatten(op: BinaryOp, e: Expr, out: &mut Vec<Expr>) {
     }
 }
 
+/// `x + x` as `2 * x`: repeated terms of a sum, sorted by key, become one
+/// term with a count.
+fn merge_repeats(keyed: Vec<(String, Expr)>) -> Vec<(String, Expr)> {
+    if keyed.windows(2).all(|w| w[0].0 != w[1].0) {
+        return keyed;
+    }
+    let mut out: Vec<(String, Expr)> = Vec::with_capacity(keyed.len());
+    let mut iter = keyed.into_iter().peekable();
+    while let Some((key, term)) = iter.next() {
+        let mut count = 1.0;
+        while iter.peek().is_some_and(|(k, _)| *k == key) {
+            iter.next();
+            count += 1.0;
+        }
+        if count == 1.0 {
+            out.push((key, term));
+        } else {
+            let merged = canon_chain(BinaryOp::Mul, Expr::Const(count), term);
+            out.push((structural_key(&merged), merged));
+        }
+    }
+    out.sort_by(|x, y| x.0.cmp(&y.0));
+    out
+}
+
 /// Canonical form of an associative, commutative chain (`+` or `*`).
 fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
     let mut terms = Vec::new();
@@ -252,6 +429,8 @@ fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
     keyed.sort_by(|x, y| x.0.cmp(&y.0));
     if op == BinaryOp::Mul {
         keyed = merge_squares(keyed);
+    } else {
+        keyed = merge_repeats(keyed);
     }
     // A free parameter absorbs any fixed constant in the same chain.
     let constant_term = if has_param {
@@ -279,6 +458,28 @@ fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_terms_of_a_sum_are_counted() {
+        let vars = ["mavg", "dn", "x"];
+        let show = |t: &str| {
+            let e = crate::parse::parse_template(t, &vars).expect(t).0;
+            let names: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
+            merge_like_terms(&e).display_with(&names).to_string()
+        };
+        assert_eq!(show("mavg + mavg - dn"), "2 * mavg - dn");
+        assert_eq!(show("mavg + (mavg - dn)"), "2 * mavg - dn");
+        assert_eq!(show("x - dn - dn"), "x - 2 * dn");
+        assert_eq!(show("mavg - dn"), "mavg - dn");
+        assert_eq!(show("sqrt(x + x) * dn"), "sqrt(2 * x) * dn");
+        assert_eq!(show("-0.5 * x * -4 / dn"), "2 * x / dn");
+        assert_eq!(show("3 * x / 2"), "1.5 * x");
+        assert_eq!(show("2 * x / 2 / dn"), "x / dn");
+        assert_eq!(show("0.5 * x / dn"), "0.5 * x / dn");
+        assert_eq!(show("-60 * dn / (x - mavg)"), "60 * dn / (mavg - x)");
+        assert_eq!(show("-0.1 * x * (mavg - 10)"), "0.1 * x * (10 - mavg)");
+        assert_eq!(show("-2 * x"), "-2 * x");
+    }
 
     #[test]
     fn hand_written_key_digits_match_format() {
@@ -337,6 +538,29 @@ mod tests {
     }
     fn mul(a: Expr, b: Expr) -> Expr {
         Expr::binary(BinaryOp::Mul, a, b)
+    }
+
+    #[test]
+    fn a_term_added_to_itself_is_counted() {
+        // `n * (h + h)` reads `2 * n * h`; a free parameter stays apart.
+        let e = canonicalize(&mul(v(0), add(v(1), v(1))));
+        assert_eq!(
+            e,
+            canonicalize(&mul(Expr::Const(2.0), mul(v(0), v(1)))),
+            "{e}"
+        );
+        let e = canonicalize(&add(add(v(0), v(1)), v(0)));
+        assert_eq!(
+            e,
+            canonicalize(&add(mul(Expr::Const(2.0), v(0)), v(1))),
+            "{e}"
+        );
+        let e = canonicalize(&add(c(), add(v(0), v(0))));
+        assert_eq!(
+            e,
+            canonicalize(&add(mul(Expr::Const(2.0), v(0)), c())),
+            "{e}"
+        );
     }
 
     #[test]
