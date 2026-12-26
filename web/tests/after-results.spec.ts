@@ -110,3 +110,13 @@ test("on a wide file the columns with no formula are listed in short", async ({ 
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator("#independent")).toContainText(/No formula found for: .* and \d+ more\./, { timeout: 90_000 });
 });
+
+test("a column chosen in the graph with the keyboard takes the focus to its formula", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const node = page.locator('#graph-wrap .node.derived[data-column="vat"]');
+  await node.focus({ timeout: 45_000 });
+  await page.keyboard.press("Enter");
+  await expect(page.locator('article[data-column="vat"]')).toBeFocused();
+});

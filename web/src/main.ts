@@ -1606,6 +1606,11 @@ function renderGraph(derived: Derived[]) {
     const go = () => {
       const card = ui.cards.querySelector<HTMLElement>(`article[data-column="${CSS.escape(node.dataset.column ?? "")}"]`);
       card?.scrollIntoView({ behavior: "smooth", block: "center" });
+      // As a link would, it takes the keyboard focus there too.
+      if (card) {
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+      }
       card?.classList.remove("flash");
       void card?.offsetWidth; // restart the animation
       card?.classList.add("flash");
