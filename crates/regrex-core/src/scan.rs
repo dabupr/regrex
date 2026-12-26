@@ -2414,35 +2414,22 @@ fn evenly_spaced(y: &[f64], rows: &[usize]) -> bool {
     if rows.len() < MIN_ROW_NUMBERS {
         return false;
     }
-    // The step and the start that most rows follow: a few wrong cells
-    // (typed over) don't make a row number an ordinary column.
-    let median = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v[v.len() / 2]
-    };
-    let step = median(rows.windows(2).map(|w| y[w[1]] - y[w[0]]).collect());
+    // The step that most rows follow, exactly: a few wrong cells (typed
+    // over) don't make a row number an ordinary column, but rounded values
+    // such as `0.21 * net` to cents don't step by exactly the same amount.
+    let steps: Vec<f64> = rows.windows(2).map(|w| y[w[1]] - y[w[0]]).collect();
+    let mut sorted = steps.clone();
+    sorted.sort_by(f64::total_cmp);
+    let step = sorted[sorted.len() / 2];
     if step == 0.0 || !step.is_finite() {
         return false;
     }
-    let start = median(
-        rows.iter()
-            .enumerate()
-            .map(|(i, &r)| y[r] - step * i as f64)
-            .collect(),
-    );
-    let following = rows
-        .iter()
-        .enumerate()
-        .filter(|&(i, &r)| {
-            let expected = start + step * i as f64;
-            (y[r] - expected).abs() <= 1e-9 * expected.abs().max(step.abs())
-        })
-        .count();
-    following as f64 >= ROW_NUMBER_SHARE * rows.len() as f64
+    let following = steps.iter().filter(|&&s| s == step).count();
+    following as f64 >= ROW_NUMBER_SHARE * steps.len() as f64
 }
 
-/// Share of the rows that must follow the sequence for a column to count as
-/// a row number.
+/// Share of the steps from one row to the next that must be the same for a
+/// column to count as a row number.
 const ROW_NUMBER_SHARE: f64 = 0.95;
 
 /// Whether the rows `formula` matches take too few values for its fitted
@@ -4236,6 +4223,23 @@ mod tests {
                 .all(|d| d.target != 0 || d.formula_text.contains("div")),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn rounded_values_of_an_even_column_are_not_a_row_number() {
+        // net goes up by 7 from row to row and vat = 0.21 * net to cents:
+        // vat steps by about 1.47, never exactly, so it is no row number.
+        let net: Vec<f64> = (1..=20).map(|i| (10 + 7 * i) as f64).collect();
+        let vat: Vec<f64> = net.iter().map(|n| (n * 21.0).round() / 100.0).collect();
+        let table = Table {
+            names: vec!["net".into(), "vat".into()],
+            columns: vec![net, vat],
+            decimals: vec![Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(texts.contains(&"0.21 * net"), "{texts:?}");
     }
 
     #[test]
