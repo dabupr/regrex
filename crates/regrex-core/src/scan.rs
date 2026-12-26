@@ -2825,8 +2825,49 @@ fn select_inputs(table: &Table, target: usize, max_inputs: usize, skip: &[bool])
             }
         }
     }
+    drop_flags_of_values(table, &mut cols);
     cols.sort_unstable();
     cols
+}
+
+/// Leaves out a yes/no flag (`member`, 0 or 1) when another input is an
+/// exact function of it (`discount`, 10 for members, else 0): the formula
+/// is then written with the value, `final = price * (1 - 0.01 * discount)`,
+/// not with the flag, `-0.1 * price * (member - 10)`.
+fn drop_flags_of_values(table: &Table, cols: &mut Vec<usize>) {
+    let n = table.n_rows();
+    let is_flag = |c: usize| {
+        let v = &table.columns[c];
+        v.contains(&1.0)
+            && v.contains(&0.0)
+            && v.iter().all(|&x| x == 0.0 || x == 1.0 || x.is_nan())
+    };
+    // The value `d` takes where the flag is 0 and where it is 1, if it
+    // takes one value for each.
+    let follows = |flag: usize, d: usize| {
+        let mut seen = [None::<f64>; 2];
+        (0..n).all(|r| {
+            let (f, v) = (table.columns[flag][r], table.columns[d][r]);
+            if f.is_nan() || v.is_nan() {
+                return false;
+            }
+            let slot = &mut seen[usize::from(f == 1.0)];
+            match *slot {
+                None => {
+                    *slot = Some(v);
+                    true
+                }
+                Some(w) => w == v,
+            }
+        }) && seen[0] != seen[1]
+    };
+    let flags: Vec<usize> = cols
+        .iter()
+        .copied()
+        .filter(|&f| is_flag(f))
+        .filter(|&f| cols.iter().any(|&d| d != f && !is_flag(d) && follows(f, d)))
+        .collect();
+    cols.retain(|c| !flags.contains(c));
 }
 
 /// Columns looked at for [`ratio_pair`], best ranked first.
@@ -4629,6 +4670,39 @@ mod tests {
             texts
                 .iter()
                 .any(|t| ["a + b", "c - b", "c - a"].contains(t)),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_set_by_a_flag_is_used_instead_of_the_flag() {
+        // discount is 10 for members, else 0, and final = price less the
+        // discount: the formula reads with discount, not with member.
+        let n = 60;
+        let member: Vec<f64> = (0..n).map(|i| ((i * 7 + 3) % 5 < 2) as u8 as f64).collect();
+        let price: Vec<f64> = (0..n)
+            .map(|i| 5.0 + ((i * 37) % 95) as f64 + 0.25)
+            .collect();
+        let discount: Vec<f64> = member.iter().map(|m| 10.0 * m).collect();
+        let fin: Vec<f64> = (0..n)
+            .map(|i| (price[i] * (1.0 - discount[i] / 100.0) * 100.0).round() / 100.0)
+            .collect();
+        let table = Table {
+            names: vec![
+                "member".into(),
+                "price".into(),
+                "discount".into(),
+                "final".into(),
+            ],
+            columns: vec![member, price, discount, fin],
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let fin = found.iter().find(|d| d.target == 3).expect("final");
+        assert!(
+            fin.inputs.contains(&2) && !fin.inputs.contains(&0),
             "{texts:?}"
         );
     }
