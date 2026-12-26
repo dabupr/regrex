@@ -40,6 +40,11 @@ pub struct AgentReport {
     pub file: String,
     /// Data rows.
     pub rows: usize,
+    /// Lines above the header of a CSV file that were left out (a title,
+    /// a date); absent when there were none. Row numbers count from the
+    /// first row after the header.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_above_header: usize,
     /// Every column of the file, in order.
     pub columns: Vec<AgentColumn>,
     /// How the table is laid out: groups, order and what each column is
@@ -324,6 +329,7 @@ impl AgentReport {
             agent_schema_version: AGENT_SCHEMA_VERSION,
             file: file.to_string(),
             rows: table.n_rows(),
+            lines_above_header: loaded.lines_above_header,
             columns: out_columns,
             structure: StructureJson::new(table),
             text_relations: TextRelationJson::all(loaded),
@@ -465,6 +471,10 @@ pub(crate) fn agent_columns(
         });
     }
     out_columns
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Added to [`AgentReport::notes`] when a tolerance was given.

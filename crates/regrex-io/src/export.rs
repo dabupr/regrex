@@ -556,6 +556,7 @@ mod tests {
             rows: Default::default(),
             sheets: Vec::new(),
             converted: Vec::new(),
+            lines_above_header: 0,
         }
     }
 

@@ -28,6 +28,10 @@ pub struct ScanReport {
     pub columns: Vec<String>,
     /// Text columns left out (free text, about one value per row).
     pub skipped_columns: Vec<String>,
+    /// Lines above the header of a CSV file that were left out (a title,
+    /// a date, blank lines); absent when there were none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_above_header: usize,
     /// Text columns read as categories: they tell rows apart but are not
     /// computed with.
     pub category_columns: Vec<String>,
@@ -178,6 +182,10 @@ impl TrendJson {
             regrex_core::expr::format_number(self.typical_error)
         )
     }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// `v` rounded to `digits` significant digits.
@@ -1256,6 +1264,7 @@ impl ScanReport {
             rows: loaded.table.n_rows(),
             columns: names.clone(),
             skipped_columns: loaded.skipped.clone(),
+            lines_above_header: loaded.lines_above_header,
             category_columns: loaded.categories.clone(),
             structure: StructureJson::new(&loaded.table),
             converted_columns: loaded
@@ -1398,6 +1407,13 @@ impl ScanReport {
                 s,
                 "Text read as categories: {}",
                 self.category_columns.join(", ")
+            );
+        }
+        if self.lines_above_header > 0 {
+            let _ = writeln!(
+                s,
+                "Lines above the header left out: {}",
+                self.lines_above_header
             );
         }
         if !self.skipped_columns.is_empty() {
