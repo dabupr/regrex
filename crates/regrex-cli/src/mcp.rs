@@ -501,10 +501,26 @@ fn unknown_argument(tool: &str, args: &Value) -> Option<ToolError> {
     )))
 }
 
+/// A `report` written as a string of JSON, as models often pass an object
+/// they hold, made the object it holds.
+fn unquote_report(args: &mut Value) {
+    let Some(report) = args.get_mut("report") else {
+        return;
+    };
+    if let Some(parsed) = report
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_object)
+    {
+        *report = parsed;
+    }
+}
+
 /// The response to a `tools/call` request.
 fn tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+    unquote_report(&mut args);
     match unknown_argument(name, &args).map_or_else(|| call_tool(name, &args, access, call), Err) {
         Ok(result) => success(
             id,
@@ -1182,6 +1198,8 @@ fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, ToolError> {
 fn strings(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
+        // One name for a list of one, as a model may write it.
+        Some(Value::String(one)) => Ok(vec![one.clone()]),
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| v.as_str().map(str::to_owned))
@@ -1196,6 +1214,12 @@ fn strings(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
 fn number(args: &Value, key: &str) -> Result<Option<f64>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
+        // A number written as text (`"10"`), as a model may write it.
+        Some(Value::String(text)) => text
+            .trim()
+            .parse::<f64>()
+            .map(Some)
+            .map_err(|_| ToolError::Failed(format!("{key:?} must be a number"))),
         Some(v) => v
             .as_f64()
             .map(Some)
@@ -1995,6 +2019,21 @@ mod tests {
         );
         assert_eq!(r["isError"], true);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arguments_written_loosely_are_read() {
+        let mut args = json!({ "report": "{\"derived\": []}" });
+        unquote_report(&mut args);
+        assert_eq!(args["report"], json!({ "derived": [] }));
+        let mut args = json!({ "report": "not json" });
+        unquote_report(&mut args);
+        assert_eq!(args["report"], "not json");
+        // One name for a list, and a number written as text, are read too.
+        let args = json!({ "columns": "vat", "time_limit_s": "10" });
+        assert_eq!(strings(&args, "columns").ok(), Some(vec!["vat".to_string()]));
+        assert_eq!(number(&args, "time_limit_s").ok(), Some(Some(10.0)));
+        assert!(number(&json!({ "t": "soon" }), "t").is_err());
     }
 
     #[test]

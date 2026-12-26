@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `describe` (MCP `describe_table`, Python `describe_file`) works on a table or sheet with no numbers, listing its text columns and the other sheets, where it said `no numeric columns found`; the text says `1 row` and `1 column` ([#339](https://github.com/dabupr/regrex/issues/339)).
 - Formulas exported from a scan of two files (`--with`) start with a comment saying which file the other columns come from and the key to match them on ([#340](https://github.com/dabupr/regrex/issues/340)).
 - `fill --report` (MCP `fill_table`, Python `fill_file`) fails when none of the report's formulas holds on the file, pointing to `check --report`, instead of filling nothing without a word ([#341](https://github.com/dabupr/regrex/issues/341)).
+- The MCP server reads arguments written loosely: a `report` passed as a string of JSON, one name for a list (`"columns": "vat"`) and a number written as text (`"time_limit_s": "10"`) ([#342](https://github.com/dabupr/regrex/issues/342)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28
