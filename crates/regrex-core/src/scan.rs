@@ -2011,15 +2011,17 @@ fn robust_constants(
         let y: Vec<f64> = subset.iter().map(|&r| y_all[r]).collect();
         crate::fit::fit_params(shape, &columns, &y, &opts).map(|(p, _)| p)
     };
-    let score = |params: &[f64]| -> usize {
-        matching_rows(
+    // The rows matched, when there are at least `need` of them: a fit that
+    // misses too many rows to win stops being counted (500 000 rows).
+    let score_from = |params: &[f64], need: usize| -> Option<usize> {
+        count_matching(
             &shape.substitute_params(params),
             table,
             rows,
             y_all,
             &tolerance,
+            need,
         )
-        .len()
     };
 
     let mut attempts = vec![spread(rows, 400)];
@@ -2029,8 +2031,8 @@ fn robust_constants(
     let mut best: Option<(Vec<f64>, usize)> = None;
     for subset in &attempts {
         if let Some(p) = fit_on(subset) {
-            let m = score(&p);
-            if best.as_ref().is_none_or(|(_, bm)| m > *bm) {
+            let need = best.as_ref().map_or(0, |(_, bm)| bm + 1);
+            if let Some(m) = score_from(&p, need) {
                 best = Some((p, m));
             }
         }
@@ -2046,8 +2048,7 @@ fn robust_constants(
     );
     if inliers.len() > n_params && inliers.len() < rows.len() {
         if let Some(p) = fit_on(&spread(&inliers, 400)) {
-            let m = score(&p);
-            if m >= matched {
+            if let Some(m) = score_from(&p, matched) {
                 (params, matched) = (p, m);
             }
         }
@@ -2057,8 +2058,7 @@ fn robust_constants(
         for nice in crate::fit::nice_values(params[i]) {
             let mut p = params.clone();
             p[i] = nice;
-            let m = score(&p);
-            if m >= matched {
+            if let Some(m) = score_from(&p, matched) {
                 (params, matched) = (p, m);
                 break;
             }
@@ -2678,6 +2678,33 @@ pub(crate) fn matching_rows(
             pred.is_finite() && (pred - y[r]).abs() <= tolerance(r)
         })
         .collect()
+}
+
+/// How many of `rows` the formula matches, as [`matching_rows`] counts
+/// them, or `None` as soon as fewer than `need` can match.
+fn count_matching(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    y: &[f64],
+    tolerance: &dyn Fn(usize) -> f64,
+    need: usize,
+) -> Option<usize> {
+    let mut row_values = vec![0.0; table.columns.len()];
+    let mut matched = 0;
+    for (i, &r) in rows.iter().enumerate() {
+        if matched + (rows.len() - i) < need {
+            return None;
+        }
+        for (c, v) in row_values.iter_mut().enumerate() {
+            *v = table.columns[c][r];
+        }
+        let pred = formula.eval_row(&row_values, &[]);
+        if pred.is_finite() && (pred - y[r]).abs() <= tolerance(r) {
+            matched += 1;
+        }
+    }
+    (matched >= need).then_some(matched)
 }
 
 /// Picks the columns most related to the target: by absolute correlation
