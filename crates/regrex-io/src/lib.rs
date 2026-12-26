@@ -122,7 +122,12 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
 /// and units in the header (`time (s)`). For data frames whose columns are
 /// not all numbers.
 pub fn load_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> Result<Loaded, LoadError> {
-    finish(header, rows.into_iter().collect::<TextRows>(), Vec::new(), 0)
+    finish(
+        header,
+        rows.into_iter().collect::<TextRows>(),
+        Vec::new(),
+        0,
+    )
 }
 
 /// Whether a file name looks like JSON (`.json`) or JSON lines (`.ndjson`,
