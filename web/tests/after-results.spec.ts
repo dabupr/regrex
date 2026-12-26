@@ -150,3 +150,17 @@ test("the live list of a search is not read out at every step", async ({ page })
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator("#progress-status")).toHaveText("Searching for formulas…");
 });
+
+test("a file dropped on the page outside the drop zone is opened", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await expect(page.locator("#file-name")).toHaveText("invoices.csv");
+  const data = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["a,b,c\n1,2,3\n4,5,9\n2,2,4\n7,1,8\n"], "dropped.csv", { type: "text/csv" }));
+    return dt;
+  });
+  await page.dispatchEvent("#preview", "dragover", { dataTransfer: data });
+  await page.dispatchEvent("#preview", "drop", { dataTransfer: data });
+  await expect(page.locator("#file-name")).toHaveText("dropped.csv");
+});

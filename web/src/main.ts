@@ -1892,6 +1892,17 @@ ui.drop.addEventListener("drop", (e) => {
   const f = (e as DragEvent).dataTransfer?.files[0];
   if (f) void readFile(f);
 });
+// A file dropped anywhere else, such as on the table of the file already
+// open, is opened too: the browser would otherwise leave the page to show it.
+document.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f) void readFile(f);
+});
 async function fetchExample(file: string): Promise<ArrayBuffer> {
   const res = await fetch(`${import.meta.env.BASE_URL}examples/${file}`);
   if (!res.ok) throw new Error(`${file}: ${res.status} ${res.statusText}`);
