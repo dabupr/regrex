@@ -1309,22 +1309,35 @@ function knownNode(k: Known): HTMLElement {
   return el("details", { class: "known" }, el("summary", {}, el("span", { class: "badge" }, "Known formula"), ` ${k.name}`), body);
 }
 
+/** Rows in the open file. */
+function fileRows(): number {
+  return state?.info.rows ?? 0;
+}
+
 /** The card for one formula: status, inputs, known formula and the rows that break it. */
 function derivedCard(d: Derived): HTMLElement {
   const exceptions = d.exception_rows.length;
   const wrong = wrongRows(d).length;
+  const checked = d.checked_rows.toLocaleString();
+  const matched = d.matched_rows.toLocaleString();
   const status =
     exceptions === 0
-      ? el("span", { class: "ok" }, `✓ all ${d.checked_rows} rows`)
+      ? el("span", { class: "ok" }, `✓ all ${checked} rows`)
       : d.other
         ? el(
             "span",
             { class: wrong ? "warn" : "ok" },
-            `${d.matched_rows} of ${d.checked_rows} rows${
+            `${matched} of ${checked} rows${
               wrong ? `, ${wrong} with no formula` : d.more_formulas?.length ? ", the rest with other formulas" : ", the rest with a second formula"
             }`,
           )
-        : el("span", { class: "warn", title: "Partial: the formula holds on most rows, not all" }, `Partial · ${d.matched_rows} of ${d.checked_rows} rows`);
+        : el("span", { class: "warn", title: "Partial: the formula holds on most rows, not all" }, `Partial · ${matched} of ${checked} rows`);
+  // "all 197,977 rows" in a file of 200,000 needs a word on the others.
+  const unchecked = fileRows() - d.checked_rows;
+  if (unchecked > 0 && !d.provisional && !d.between_rows)
+    status.append(
+      el("span", { class: "muted unchecked" }, ` · ${unchecked.toLocaleString()} ${unchecked === 1 ? "row" : "rows"} not checked: a cell is empty, or the formula cannot be worked out there`),
+    );
   const state = d.provisional ? "provisional" : exceptions === 0 ? "exact" : d.other && !wrong ? "exact" : "partial";
   if (d.provisional) {
     // A quick first look: shown at once, checked on all rows next.

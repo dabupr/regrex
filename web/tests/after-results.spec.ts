@@ -32,3 +32,14 @@ test("on a phone the reason of a suspicious row is in view", async ({ page }) =>
   await expect(why).toBeInViewport({ ratio: 0.9 });
   await expect(page.locator("#suspicious-table thead th").nth(1)).toHaveText("Why");
 });
+
+test("a formula says how many rows of the file it could not check", async ({ page }) => {
+  const lines = ["a,b,c"];
+  for (let i = 1; i <= 40; i++) lines.push(i % 10 === 0 ? `${i},,${i}` : `${i},${i * 3},${i * 4}`);
+  await page.goto("./");
+  await page.locator("#file").setInputFiles({ name: "gaps.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const c = page.locator('article[data-column="c"]');
+  await expect(c).toContainText("all 36 rows", { timeout: 45_000 });
+  await expect(c.locator(".unchecked")).toContainText("4 rows not checked");
+});

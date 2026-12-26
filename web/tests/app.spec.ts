@@ -506,7 +506,7 @@ test("a large file gets a quick look on a sample first, then every formula is ch
   await page.locator("select[name=sample]").selectOption("2000");
   await page.getByRole("button", { name: "Find derived columns" }).click();
   const sum = page.locator('article[data-column="sum"]');
-  await expect(sum).toContainText("all 6000 rows", { timeout: 45_000 });
+  await expect(sum).toContainText("all 6,000 rows", { timeout: 45_000 });
   await expect(sum).not.toHaveClass(/provisional/);
   await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
 });
