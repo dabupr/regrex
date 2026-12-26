@@ -475,11 +475,37 @@ fn guard_tool_call(id: Value, run: impl FnOnce() -> Value) -> Value {
     }
 }
 
+/// An error for an argument that `tool` does not take, such as `colums`:
+/// it would be left out without a word, and the call would do something
+/// else than the model meant.
+fn unknown_argument(tool: &str, args: &Value) -> Option<ToolError> {
+    let tools = tools();
+    let schema = tools
+        .as_array()?
+        .iter()
+        .find(|t| t["name"] == tool)?
+        .get("inputSchema")?
+        .get("properties")?
+        .as_object()?;
+    let known: Vec<String> = schema.keys().cloned().collect();
+    let key = args
+        .as_object()?
+        .keys()
+        .find(|k| !schema.contains_key(*k))?;
+    let hint = regrex_io::own_formula::likely_column(key, &known)
+        .map(|k| format!(" (did you mean {k:?}?)"))
+        .unwrap_or_default();
+    Some(ToolError::Failed(format!(
+        "{tool} takes no argument {key:?}{hint}. It takes: {}",
+        known.join(", ")
+    )))
+}
+
 /// The response to a `tools/call` request.
 fn tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
-    match call_tool(name, &args, access, call) {
+    match unknown_argument(name, &args).map_or_else(|| call_tool(name, &args, access, call), Err) {
         Ok(result) => success(
             id,
             json!({
@@ -1953,6 +1979,19 @@ mod tests {
             json!({ "path": path.to_str().unwrap(), "target": "c0", "time_limit_s": 0 }),
         );
         assert_eq!(r["isError"], true);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn an_argument_the_tool_does_not_take_is_an_error() {
+        let path = noise_file("unknown-arg", 20, 2);
+        let r = call(
+            "scan_dataset",
+            json!({ "path": path.to_str().unwrap(), "colums": ["c0"] }),
+        );
+        assert_eq!(r["isError"], true, "{r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("did you mean \"columns\""), "{text}");
         std::fs::remove_file(path).unwrap();
     }
 
