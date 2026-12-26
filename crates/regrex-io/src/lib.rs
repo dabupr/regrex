@@ -602,11 +602,33 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
+/// `header` and `rows` without the columns that have no name and no
+/// value, such as the one a comma at the end of every line makes.
+fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, TextRows) {
+    let blank = |c: usize| {
+        let h = header[c].trim();
+        (h.is_empty() || h == format!("column{}", c + 1))
+            && rows
+                .iter()
+                .all(|r| r.get(c).unwrap_or("").trim().is_empty())
+    };
+    let keep: Vec<usize> = (0..header.len()).filter(|&c| !blank(c)).collect();
+    if keep.len() == header.len() || keep.is_empty() {
+        return (header, rows);
+    }
+    let mut kept = TextRows::new();
+    for r in rows.iter() {
+        kept.push(keep.iter().map(|&c| r.get(c).unwrap_or("")));
+    }
+    (keep.iter().map(|&c| header[c].clone()).collect(), kept)
+}
+
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
     let mut converted = Vec::new();
+    let (header, rows) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
     for (c, header_name) in header.iter().enumerate() {
@@ -878,5 +900,16 @@ mod tests {
         let loaded = build_table(header, rows, Vec::new());
         assert!(loaded.table.columns[0][1].is_nan());
         assert_eq!(loaded.table.columns[1], vec![2.0, 4.0, 6.0]);
+    }
+
+    #[test]
+    fn a_comma_at_the_end_of_each_line_makes_no_column() {
+        let (header, rows) = parse_csv("x,y,\n1,3,\n2,6,\n").unwrap();
+        let loaded = build_table(header, rows, Vec::new());
+        assert_eq!(loaded.header, ["x", "y"]);
+        assert!(loaded.skipped.is_empty());
+        // A column with a name is kept even when it is empty.
+        let (header, rows) = parse_csv("x,note\n1,\n2,\n").unwrap();
+        assert_eq!(build_table(header, rows, Vec::new()).header, ["x", "note"]);
     }
 }

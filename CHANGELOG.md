@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python: `regrex.fill(df)` fills the gaps of a DataFrame, a dict of columns or a list of records as `fill_file` does for a file, and `fill_file` raises `FileNotFoundError` for a missing file like the other file functions ([#317](https://github.com/dabupr/regrex/issues/317)).
 - Reports on a workbook or a SQLite database of several sheets or tables list them (`sheets` in the JSON, scan, agent and describe reports, and `Sheets: Cover, Sales, Tiny` in the text), so an agent knows what else the file holds ([#319](https://github.com/dabupr/regrex/issues/319)).
 - `--with` matches rows on a column named with other capitals in the second file (`ID` and `id`), when only one column there has that name ([#322](https://github.com/dabupr/regrex/issues/322)).
+- A comma at the end of every line no longer makes a column with no name, shown as `Skipped (free text): ` ([#324](https://github.com/dabupr/regrex/issues/324)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28
