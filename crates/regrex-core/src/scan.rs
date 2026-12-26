@@ -1220,6 +1220,15 @@ fn explain_column_inner(
             // Without a rule that tells the rows apart, only a formula as
             // simple as the main one is believable.
             let plausible = split.is_some() || other.complexity() <= found.complexity;
+            // A second formula that stays within a few units of the column
+            // on the main formula's rows too is the same relation fitted
+            // again (`0.501 * (V3 + V5)` and `0.497 * (V3 + V5)` on the
+            // heights of a terrain grid): the column only follows it
+            // approximately, not by two rules.
+            let tolerance = row_tolerance(table, target, config);
+            let wide = |r: usize| SAME_RELATION_UNITS * tolerance(r);
+            let again = matching_rows(&other, table, &matched, y_all, &wide).len() as f64
+                >= SAME_RELATION_SHARE * matched.len() as f64;
             // With room for more formulas, this one only needs its share
             // of the rows left: half of them with two formulas in all, a
             // third with three.
@@ -1227,6 +1236,7 @@ fn explain_column_inner(
             if enough(&other, &other_rows)
                 && other_rows.len() * (slots + 1) >= found.exceptions.len()
                 && plausible
+                && !again
             {
                 found.other = Some(OtherFormula {
                     formula_text: other.display_with(&table.names).to_string(),
@@ -2179,6 +2189,12 @@ fn derived(
     }
 }
 
+/// A second formula within this many units of the column's rounding on
+/// [`SAME_RELATION_SHARE`] of the main formula's rows is the same relation
+/// as the main one, not a rule of its own.
+const SAME_RELATION_UNITS: f64 = 4.0;
+const SAME_RELATION_SHARE: f64 = 0.8;
+
 /// Columns with more different values than this are not treated as
 /// categories by split rules.
 const MAX_CATEGORIES: usize = 12;
@@ -3061,13 +3077,22 @@ fn integer_formulas(
     }
     let sample = spread(rows, INTEGER_FIT_ROWS);
     let y: Vec<f64> = sample.iter().map(|&r| table.columns[target][r]).collect();
+    // A column binned in steps of its own (a wind direction to the nearest
+    // 15 degrees, `15 * ((dir + 7) div 15)`): its values are all multiples
+    // of that step apart, which is tried as a divisor with every offset, so
+    // that rounding to the nearest step is found as well as down.
+    let step = whole_step(table, target, rows);
+    let mut divisors = DIVISORS.to_vec();
+    if let Some(s) = step.filter(|s| !DIVISORS.contains(s)) {
+        divisors.push(s);
+    }
     let mut out = Vec::new();
     for &input in inputs.iter().filter(|&&c| whole(c)) {
         let x: Vec<f64> = sample.iter().map(|&r| table.columns[input][r]).collect();
         // (matched rows of the sample, complexity, formula)
         let mut best: Option<(usize, usize, Expr)> = None;
-        for d in DIVISORS {
-            let offsets = if d <= MAX_OFFSET_DIVISOR {
+        for &d in &divisors {
+            let offsets = if d <= MAX_OFFSET_DIVISOR || step == Some(d) && d <= MAX_STEP_OFFSETS {
                 d as usize
             } else {
                 1
@@ -3101,6 +3126,30 @@ fn integer_formulas(
         }
     }
     out
+}
+
+/// Steps up to this get every offset in [`integer_formulas`] (a compass
+/// in degrees).
+const MAX_STEP_OFFSETS: f64 = 360.0;
+
+/// The step between the values of a column of whole numbers, when it has a
+/// few values all a multiple of one step above 1 apart (`0, 15, 30…`).
+fn whole_step(table: &Table, target: usize, rows: &[usize]) -> Option<f64> {
+    let y = &table.columns[target];
+    let mut values: Vec<i64> = rows.iter().map(|&r| y[r] as i64).collect();
+    values.sort_unstable();
+    values.dedup();
+    if values.len() < 3 {
+        return None;
+    }
+    let gcd = |mut a: i64, mut b: i64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a.abs()
+    };
+    let step = values.windows(2).fold(0, |g, w| gcd(g, w[1] - w[0]));
+    (step >= 2).then_some(step as f64)
 }
 
 /// Whole numbers `a` and `b` worth trying for `y ≈ a + b * f`, if `f` takes
@@ -3455,6 +3504,54 @@ mod tests {
         assert_eq!(formula(2), "service div 100");
         assert_eq!(formula(3), "7250 + (train + 3) div 4");
         assert_eq!(formula(4), "1 + train mod 4");
+    }
+
+    #[test]
+    fn a_column_binned_in_steps_of_its_own_is_found() {
+        // A wind direction to the nearest 15 degrees.
+        let dir: Vec<f64> = (0..300).map(|i| ((i * 37 + i * i) % 361) as f64).collect();
+        let bin: Vec<f64> = dir
+            .iter()
+            .map(|d| 15.0 * ((d + 7.0) / 15.0).floor())
+            .collect();
+        let table = Table {
+            names: vec!["dir".into(), "bin".into()],
+            columns: vec![dir, bin],
+            decimals: vec![Some(0); 2],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "15 * ((dir + 7) div 15)");
+        assert_eq!(d.matched, 300);
+    }
+
+    #[test]
+    fn heights_of_a_smooth_grid_are_no_formula_of_their_neighbours() {
+        // Rounded heights of a smooth surface: each column is close to the
+        // mean of its neighbours, but by no rule.
+        let height = |r: usize, c: usize| {
+            let (x, y) = (r as f64 / 9.0, c as f64 / 7.0);
+            (100.0 + 40.0 * (x.sin() * y.cos()) + 15.0 * (0.7 * x + 1.3 * y).sin()).round()
+        };
+        let columns: Vec<Vec<f64>> = (0..6)
+            .map(|c| (0..90).map(|r| height(r, c)).collect())
+            .collect();
+        let table = Table {
+            names: (0..6).map(|c| format!("V{c}")).collect(),
+            columns,
+            decimals: vec![Some(0); 6],
+            ..Table::default()
+        };
+        for target in 1..5 {
+            if let Some(d) = explain_column(&table, target, &ScanConfig::default()) {
+                assert!(
+                    d.other.is_none(),
+                    "{}: {} and a second fit of it",
+                    target,
+                    d.formula_text
+                );
+            }
+        }
     }
 
     #[test]

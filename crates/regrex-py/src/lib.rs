@@ -5,7 +5,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use regrex_core::parse::parse_expr;
 use regrex_core::units::parse_unit;
-use regrex_core::{scan_detailed, search, Depth, DerivedColumn, ScanConfig, SearchConfig, Table};
+use regrex_core::{
+    explain_column_detailed, find_copies, scan_detailed, search, Depth, DerivedColumn, ScanConfig,
+    SearchConfig, Table,
+};
 use regrex_formulas::Library;
 use regrex_io::report::{FitReport, ScanReport};
 
@@ -106,6 +109,12 @@ struct Options {
     library_only: Option<bool>,
     domain: Option<String>,
     export: Option<String>,
+    /// Only these columns (their names in any case).
+    columns: Option<Vec<String>>,
+    /// Seconds after which no new search starts.
+    time_limit: Option<f64>,
+    /// `report` (default) or `agent`.
+    format: Option<String>,
 }
 
 /// A table from columns given by Python, with the decimals of each column
@@ -165,11 +174,13 @@ fn scan_json(
 ) -> PyResult<String> {
     let options = options.unwrap_or_default();
     let target = export_target(&options)?;
+    let agent = agent_format(&options)?;
     let loaded = loaded_from(table_from(names, columns, units, decimals)?);
     let config = scan_config(&options)?;
-    let (report, derived) = run_scan(py, &loaded, &source, &config, &options)?;
-    let json = report.with_tolerance(options.tolerance).to_json();
-    with_export(json, &loaded, &derived, target, "data")
+    let scanned = run_scan(py, &loaded, &config, &options)?;
+    render(
+        &loaded, &source, &scanned, &options, agent, None, None, target, "data",
+    )
 }
 
 /// check(names, columns, target, formula, decimals, tolerance) -> JSON
@@ -275,32 +286,243 @@ fn scan_file_json(
     // Bad options fail before the file is read, not after.
     let config = scan_config(&options)?;
     let target = export_target(&options)?;
+    let agent = agent_format(&options)?;
+    if quick && options.columns.as_ref().is_some_and(|c| !c.is_empty()) {
+        return Err(value_error("quick cannot be combined with columns"));
+    }
     let table_name = sheet.clone().unwrap_or_else(|| {
         path.file_stem()
             .map_or("data".to_string(), |s| s.to_string_lossy().into_owned())
     });
-    let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
-        .map_err(value_error)?;
+    let opened = open_file(&path, sheet.as_deref(), with_path.as_deref(), &ignore)?;
     let loaded = &opened.loaded;
     let source = path.display().to_string();
-    let tolerance = options.tolerance;
+    let joined = opened.joined.as_ref();
     if !quick || options.library_only == Some(true) {
-        let (report, derived) = run_scan(py, loaded, &source, &config, &options)?;
-        let json = report
-            .with_join(opened.joined.as_ref())
-            .with_tolerance(tolerance)
-            .to_json();
-        return with_export(json, loaded, &derived, target, &table_name);
+        let scanned = run_scan(py, loaded, &config, &options)?;
+        return render(
+            loaded,
+            &source,
+            &scanned,
+            &options,
+            agent,
+            joined,
+            None,
+            target,
+            &table_name,
+        );
     }
     let table = &loaded.table;
     let sample = sample.unwrap_or_else(|| regrex_io::open::default_sample(table.n_rows()));
     let q = py.detach(|| regrex_core::scan_quick(table, &config, sample, |_, _| {}));
-    let json = ScanReport::new(&source, loaded, &q.derived)
-        .with_quick(table, &q)
-        .with_join(opened.joined.as_ref())
-        .with_tolerance(tolerance)
-        .to_json();
-    with_export(json, loaded, &q.derived, target, &table_name)
+    let scanned = Scanned {
+        derived: q.derived.clone(),
+        near_misses: Vec::new(),
+        stopped: q.stopped.clone(),
+        columns: Vec::new(),
+    };
+    render(
+        loaded,
+        &source,
+        &scanned,
+        &options,
+        agent,
+        joined,
+        Some(&q),
+        target,
+        &table_name,
+    )
+}
+
+/// Reads a file, with a missing file raised as `FileNotFoundError` and a
+/// `sheet` for a file without sheets refused.
+fn open_file(
+    path: &std::path::Path,
+    sheet: Option<&str>,
+    with: Option<&std::path::Path>,
+    ignore: &[String],
+) -> PyResult<regrex_io::open::Opened> {
+    for p in std::iter::once(path).chain(with) {
+        if !p.exists() {
+            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
+                "no such file: {}",
+                p.display()
+            )));
+        }
+    }
+    if let Some(sheet) = sheet {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "csv" | "tsv" | "txt" | "json" | "ndjson" | "jsonl" | "parquet" | "arrow" | "feather"
+        ) {
+            return Err(value_error(format!(
+                "{} has no sheets (sheet {sheet:?} was given); sheets apply to spreadsheets (.xlsx, .xls, .ods) and tables to SQLite databases",
+                path.display()
+            )));
+        }
+    }
+    regrex_io::open(path, sheet, with, ignore).map_err(value_error)
+}
+
+/// Whether the options ask for the agent report.
+fn agent_format(options: &Options) -> PyResult<bool> {
+    match options.format.as_deref() {
+        None | Some("report") => Ok(false),
+        Some("agent") => Ok(true),
+        Some(other) => Err(value_error(format!(
+            "format must be \"report\" or \"agent\", got {other:?}"
+        ))),
+    }
+}
+
+/// The JSON report of a scan: the scan report or the agent report, with
+/// `partial` when a time limit stopped it and `export` when asked for.
+#[allow(clippy::too_many_arguments)]
+fn render(
+    loaded: &regrex_io::Loaded,
+    source: &str,
+    scanned: &Scanned,
+    options: &Options,
+    agent: bool,
+    joined: Option<&regrex_io::JoinedJson>,
+    quick: Option<&regrex_core::QuickScan>,
+    target: Option<regrex_io::export::Target>,
+    table_name: &str,
+) -> PyResult<String> {
+    let table = &loaded.table;
+    let json = if agent {
+        let mut report = regrex_io::agent::AgentReport::new(
+            source,
+            loaded,
+            &scanned.derived,
+            &scanned.near_misses,
+            &scanned.columns,
+        )
+        .with_join(joined)
+        .with_tolerance(options.tolerance);
+        if let Some(q) = quick {
+            report = report.with_quick(table, q);
+        }
+        report.to_json()
+    } else {
+        let mut report = ScanReport::new(source, loaded, &scanned.derived)
+            .with_near_misses(table, &scanned.near_misses)
+            .with_join(joined)
+            .with_tolerance(options.tolerance);
+        if let Some(q) = quick {
+            report = report.with_quick(table, q);
+        }
+        if !scanned.columns.is_empty() {
+            report = report.only_columns(&scanned.columns);
+        }
+        report.to_json()
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(value_error)?;
+    if !scanned.stopped.is_empty() {
+        let names: Vec<&str> = scanned
+            .stopped
+            .iter()
+            .map(|&c| table.names[c].as_str())
+            .collect();
+        value["partial"] = serde_json::json!({ "reason": "time_limit", "not_searched": names });
+    }
+    if let Some(target) = target {
+        value["export"] = regrex_io::export::to_json(loaded, &scanned.derived, target, table_name);
+    }
+    serde_json::to_string_pretty(&value).map_err(value_error)
+}
+
+/// fill_file(path, report, sheet, ignore, overwrite, min_confidence) -> JSON
+///
+/// Fills the empty cells of the computed columns of a file from their
+/// formula (found by a scan, or those of a saved report).
+#[pyfunction]
+#[pyo3(signature = (path, report=None, sheet=None, ignore=Vec::new(), overwrite=false, min_confidence="likely".to_string()))]
+fn fill_file_json(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    report: Option<String>,
+    sheet: Option<String>,
+    ignore: Vec<String>,
+    overwrite: bool,
+    min_confidence: String,
+) -> PyResult<String> {
+    use regrex_core::confidence::Confidence;
+    let min_confidence = match min_confidence.as_str() {
+        "sure" => Confidence::Sure,
+        "likely" => Confidence::Likely,
+        "doubtful" => Confidence::Doubtful,
+        other => {
+            return Err(value_error(format!(
+                "min_confidence must be sure, likely or doubtful, got {other:?}"
+            )))
+        }
+    };
+    let saved: Option<serde_json::Value> = report
+        .map(|r| serde_json::from_str(&r).map_err(value_error))
+        .transpose()?;
+    let opened = regrex_io::open(&path, sheet.as_deref(), None, &ignore).map_err(value_error)?;
+    let loaded = &opened.loaded;
+    let derived = match &saved {
+        Some(saved) => regrex_io::recheck::saved_derived(loaded, saved).map_err(value_error)?,
+        None => {
+            py.detach(|| scan_detailed(&loaded.table, &ScanConfig::default(), &|_| {}))
+                .derived
+        }
+    };
+    let options = regrex_io::fill::FillOptions {
+        flag: false,
+        overwrite,
+        min_confidence,
+    };
+    let filled = py.detach(|| regrex_io::fill::fill(loaded, &derived, options));
+    let mut value = filled.to_json_value(loaded, usize::MAX);
+    value["header"] = serde_json::json!(filled.header);
+    value["rows"] = serde_json::json!(filled.rows);
+    serde_json::to_string(&value).map_err(value_error)
+}
+
+/// fit_file(path, target, inputs, sheet, ignore, with_path, max_size, results, time_limit) -> JSON
+///
+/// Candidate formulas for one column of a file, as `regrex fit --json`.
+#[pyfunction]
+#[pyo3(signature = (path, target, inputs=Vec::new(), sheet=None, ignore=Vec::new(), with_path=None, max_size=7, results=10, time_limit=None))]
+#[allow(clippy::too_many_arguments)]
+fn fit_file_json(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    target: String,
+    inputs: Vec<String>,
+    sheet: Option<String>,
+    ignore: Vec<String>,
+    with_path: Option<std::path::PathBuf>,
+    max_size: usize,
+    results: usize,
+    time_limit: Option<f64>,
+) -> PyResult<String> {
+    check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
+    check_range("results", results, 1..=50)?;
+    let stop = match time_limit {
+        None => regrex_core::Stop::new(),
+        Some(t) if t > 0.0 && t.is_finite() => {
+            regrex_core::Stop::new().with_time_limit(std::time::Duration::from_secs_f64(t))
+        }
+        Some(t) => return Err(value_error(format!("time_limit must be above 0, got {t}"))),
+    };
+    let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
+        .map_err(value_error)?;
+    let loaded = &opened.loaded;
+    let report = py
+        .detach(|| {
+            regrex_io::fit::fit_column(loaded, &target, &inputs, max_size, results, &stop, true)
+        })
+        .map_err(value_error)?;
+    Ok(report.to_json())
 }
 
 /// check_report(path, report, report_name, sheet, with_path) -> JSON
@@ -315,8 +537,7 @@ fn check_report_json(
     with_path: Option<std::path::PathBuf>,
 ) -> PyResult<String> {
     let saved: serde_json::Value = serde_json::from_str(&report).map_err(value_error)?;
-    let opened =
-        regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &[]).map_err(value_error)?;
+    let opened = open_file(&path, sheet.as_deref(), with_path.as_deref(), &[])?;
     let source = path.display().to_string();
     py.detach(|| regrex_io::recheck::recheck(&source, &opened.loaded, &saved, &report_name))
         .map(|r| r.to_json())
@@ -332,8 +553,7 @@ fn describe_file_json(
     sheet: Option<String>,
     with_path: Option<std::path::PathBuf>,
 ) -> PyResult<String> {
-    let opened =
-        regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &[]).map_err(value_error)?;
+    let opened = open_file(&path, sheet.as_deref(), with_path.as_deref(), &[])?;
     let source = path.display().to_string();
     Ok(py.detach(|| {
         regrex_io::describe::Description::new(&source, &opened.loaded, opened.joined.as_ref())
@@ -390,14 +610,39 @@ fn scan_config(options: &Options) -> PyResult<ScanConfig> {
     Ok(config)
 }
 
+/// What a scan found.
+struct Scanned {
+    derived: Vec<DerivedColumn>,
+    near_misses: Vec<regrex_core::NearMiss>,
+    /// Columns not searched before the time limit.
+    stopped: Vec<usize>,
+    /// The columns asked for, by the table's own names (empty: all).
+    columns: Vec<String>,
+}
+
 fn run_scan(
     py: Python<'_>,
     loaded: &regrex_io::Loaded,
-    source: &str,
     config: &ScanConfig,
     options: &Options,
-) -> PyResult<(ScanReport, Vec<DerivedColumn>)> {
+) -> PyResult<Scanned> {
     let table = &loaded.table;
+    let columns: Vec<usize> = options
+        .columns
+        .iter()
+        .flatten()
+        .map(|c| regrex_io::open::column_index(table, c).map_err(value_error))
+        .collect::<PyResult<_>>()?;
+    let mut config = config.clone();
+    if let Some(t) = options.time_limit {
+        if !(t > 0.0 && t.is_finite()) {
+            return Err(value_error(format!("time_limit must be above 0, got {t}")));
+        }
+        config.search.stop =
+            regrex_core::Stop::new().with_time_limit(std::time::Duration::from_secs_f64(t));
+    }
+    let config = &config;
+    let names: Vec<String> = columns.iter().map(|&c| table.names[c].clone()).collect();
     if options.library_only == Some(true) {
         let domain = options.domain.as_deref().filter(|d| !d.is_empty());
         if let Some(d) = domain {
@@ -406,6 +651,12 @@ fn run_scan(
             }
         }
         // One column per thread at a time: each tries every library formula.
+        if options.time_limit.is_some() {
+            return Err(value_error(
+                "time_limit does not apply with library_only=True",
+            ));
+        }
+        let wanted = columns.clone();
         let derived: Vec<DerivedColumn> = py.detach(|| {
             let n = table.columns.len();
             let threads = std::thread::available_parallelism()
@@ -422,6 +673,9 @@ fn run_scan(
                                 if c >= n {
                                     return out;
                                 }
+                                if !wanted.is_empty() && !wanted.contains(&c) {
+                                    continue;
+                                }
                                 out.extend(regrex_io::library_search::best_library_formula(
                                     table, c, domain, config,
                                 ));
@@ -437,15 +691,40 @@ fn run_scan(
             found.sort_by_key(|d| d.target);
             found
         });
-        return Ok((ScanReport::new(source, loaded, &derived), derived));
+        return Ok(Scanned {
+            derived,
+            near_misses: Vec::new(),
+            stopped: Vec::new(),
+            columns: names,
+        });
     }
     if options.domain.is_some() {
         return Err(value_error("domain only applies with library_only=True"));
     }
-    let found = py.detach(|| scan_detailed(table, config, &|_| {}));
-    let report =
-        ScanReport::new(source, loaded, &found.derived).with_near_misses(table, &found.near_misses);
-    Ok((report, found.derived))
+    let found = py.detach(|| {
+        if columns.is_empty() {
+            return scan_detailed(table, config, &|_| {});
+        }
+        // As in a full scan: copies are not used as inputs.
+        let copies = find_copies(table, config);
+        let mut out = regrex_core::ScanResult::default();
+        for &c in &columns {
+            if config.search.stop.is_stopped() {
+                out.stopped.push(c);
+                continue;
+            }
+            let e = explain_column_detailed(table, c, config, &copies, &|_| {});
+            out.derived.extend(e.found);
+            out.near_misses.extend(e.near_misses);
+        }
+        out
+    });
+    Ok(Scanned {
+        derived: found.derived,
+        near_misses: found.near_misses,
+        stopped: found.stopped,
+        columns: names,
+    })
 }
 
 /// The export language of the options, checked before any work.
@@ -458,28 +737,14 @@ fn export_target(options: &Options) -> PyResult<Option<regrex_io::export::Target
         .map_err(value_error)
 }
 
-/// Adds the formulas as code (`export`) to a JSON report, when asked for.
-fn with_export(
-    json: String,
-    loaded: &regrex_io::Loaded,
-    derived: &[DerivedColumn],
-    target: Option<regrex_io::export::Target>,
-    table_name: &str,
-) -> PyResult<String> {
-    let Some(target) = target else {
-        return Ok(json);
-    };
-    let mut value: serde_json::Value = serde_json::from_str(&json).map_err(value_error)?;
-    value["export"] = regrex_io::export::to_json(loaded, derived, target, table_name);
-    serde_json::to_string_pretty(&value).map_err(value_error)
-}
-
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;

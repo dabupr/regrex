@@ -39,6 +39,7 @@ __all__ = [
     "search",
     "scan",
     "scan_file",
+    "fit_file",
     "check_report",
     "check",
     "fit_shape",
@@ -48,6 +49,7 @@ __all__ = [
     "Check",
     "LibraryFormula",
     "describe_file",
+    "fill_file",
     "ScanReport",
     "Description",
     "Structure",
@@ -154,6 +156,11 @@ class ScanReport(_ScanReport, total=False):
     joined: Joined
     #: The relative tolerance rows were matched with, when one was given.
     tolerance: float
+    #: When ``time_limit`` stopped the scan: ``reason`` and the columns
+    #: ``not_searched``.
+    partial: Dict[str, Any]
+    #: The formulas as code, when ``export`` was given.
+    export: Dict[str, Any]
 
 
 class _Description(TypedDict):
@@ -234,8 +241,16 @@ def _options(
     library_only: bool = False,
     domain: Optional[str] = None,
     export: Optional[str] = None,
+    columns: Optional[Sequence[str]] = None,
+    time_limit: Optional[float] = None,
+    format: str = "report",
 ) -> Dict[str, Any]:
+    if isinstance(columns, str):
+        columns = [columns]
     return {
+        "columns": None if columns is None else list(columns),
+        "time_limit": None if time_limit is None else float(time_limit),
+        "format": format,
         "export": export,
         "depth": depth,
         "min_match": min_match,
@@ -267,6 +282,15 @@ _SCAN_OPTIONS_DOC = """
     formula, a function ``add_regrex_columns(df)`` for pandas, or Excel
     formulas for row 2) and ``columns`` (each column's code, or a note on
     why it cannot be exported).
+
+    ``columns`` scans only those columns (names in any case), as
+    ``regrex scan --columns``. ``time_limit`` (seconds) starts no new search
+    once it has passed: the report then has ``partial`` with
+    ``reason: "time_limit"`` and the columns ``not_searched``.
+    ``format="agent"`` returns the compact report for AI agents (as
+    ``regrex scan --agent``): every column with what it holds, each formula
+    with its errors, the near misses and the inputs tried for the columns
+    left unexplained.
 """
 
 
@@ -328,6 +352,9 @@ def scan(
     library_only: bool = False,
     domain: Optional[str] = None,
     export: Optional[str] = None,
+    columns: Optional[Sequence[str]] = None,
+    time_limit: Optional[float] = None,
+    format: str = "report",
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
@@ -380,6 +407,9 @@ def scan(
             library_only=library_only,
             domain=domain,
             export=export,
+            columns=columns,
+            time_limit=time_limit,
+            format=format,
         ),
     )
     return json.loads(report)
@@ -407,6 +437,9 @@ def scan_file(
     library_only: bool = False,
     domain: Optional[str] = None,
     export: Optional[str] = None,
+    columns: Optional[Sequence[str]] = None,
+    time_limit: Optional[float] = None,
+    format: str = "report",
 ) -> ScanReport:
     """Like :func:`scan`, for a file: CSV, a spreadsheet (.xlsx, .xls, .ods),
     JSON (.json, .ndjson, .jsonl), Parquet (.parquet), Arrow (.arrow,
@@ -429,8 +462,10 @@ def scan_file(
     report's ``quick`` lists what was searched on the sample only.
 
     ``depth``, ``tolerance``, ``max_formulas``, ``max_inputs``, ``max_params``,
-    ``operators``, ``library_only``, ``domain`` and ``export`` are as in
-    :func:`scan`.
+    ``operators``, ``library_only``, ``domain``, ``export``, ``columns``,
+    ``time_limit`` and ``format`` are as in :func:`scan` (``columns`` cannot
+    be combined with ``quick``). A missing file raises
+    :class:`FileNotFoundError`.
     """
     report = _native.scan_file_json(
         str(path),
@@ -451,9 +486,52 @@ def scan_file(
             library_only=library_only,
             domain=domain,
             export=export,
+            columns=columns,
+            time_limit=time_limit,
+            format=format,
         ),
     )
     return json.loads(report)
+
+
+def fit_file(
+    path: str,
+    target: str,
+    *,
+    inputs: Optional[Sequence[str]] = None,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = (),
+    with_: Optional[str] = None,
+    max_size: int = 7,
+    results: int = 10,
+    time_limit: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Candidate formulas for the column ``target`` of the file at ``path``,
+    from the other columns (or ``inputs``), simplest to most accurate, as
+    ``regrex fit --json`` and the MCP ``fit_formula`` tool.
+
+    The file is read as by :func:`scan_file` (units in headers, times,
+    percentages, spreadsheets, Parquet...). Rows with a missing cell are
+    left out; the target is never one of its inputs, and category columns
+    are neither the target nor inputs. ``time_limit`` (seconds) returns the
+    best formulas found by then.
+
+    Returns ``target``, ``inputs``, ``rows``, ``ranked_by`` and
+    ``candidates``, each with ``formula``, ``complexity``, ``mse``, ``r2``,
+    ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``.
+    """
+    out = _native.fit_file_json(
+        str(path),
+        target,
+        list(inputs or ()),
+        sheet,
+        list(ignore),
+        None if with_ is None else str(with_),
+        max_size,
+        results,
+        time_limit,
+    )
+    return json.loads(out)
 
 
 def check_report(
@@ -484,6 +562,48 @@ def check_report(
         text = json.dumps(report)
     out = _native.check_report_json(
         str(path), text, name, sheet, None if with_ is None else str(with_)
+    )
+    return json.loads(out)
+
+
+def fill_file(
+    path: str,
+    *,
+    report: Any = None,
+    sheet: Optional[str] = None,
+    ignore: Sequence[str] = (),
+    overwrite: bool = False,
+    min_confidence: str = "likely",
+) -> Dict[str, Any]:
+    """Fills the empty cells of the columns of the file at ``path`` that are
+    computed from others, from their formula, written the way the column
+    writes its values (its decimals, or a rounding rule such as truncated
+    to cents), and finds the cells that break it, as ``regrex fill``.
+
+    The formulas come from a scan of the file, or from ``report``: what
+    :func:`scan` or :func:`scan_file` returned (or the JSON of
+    ``regrex scan --json`` / ``--agent``), or the path of such a file.
+    ``overwrite=True`` also replaces the cells that break a formula when the
+    row tells which cell is wrong. Only formulas at least
+    ``min_confidence`` (``"sure"``, ``"likely"`` or ``"doubtful"``) change
+    cells.
+
+    Returns ``columns`` (for each formula: ``filled``, ``breaks`` with
+    ``breaks_rows``, ``replaced``, ``ambiguous``, or ``skipped`` with the
+    reason), ``changes`` (``row`` from 1, ``column``, ``status`` ``filled``
+    or ``replaced``, ``before``, ``after``), ``changes_total``, and the
+    repaired table as ``header`` and ``rows`` of text:
+    ``pandas.DataFrame(result["rows"], columns=result["header"])``. Nothing
+    is written to disk.
+    """
+    text = None
+    if isinstance(report, (str, os.PathLike)):
+        with open(report, encoding="utf-8") as f:
+            text = f.read()
+    elif report is not None:
+        text = json.dumps(report)
+    out = _native.fill_file_json(
+        str(path), text, sheet, list(ignore), overwrite, min_confidence
     )
     return json.loads(out)
 

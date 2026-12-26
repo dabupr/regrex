@@ -33,6 +33,7 @@ pub use join::{join, Joined};
 pub mod describe;
 pub mod export;
 pub mod fill;
+pub mod fit;
 pub mod open;
 pub mod own_formula;
 pub mod recheck;

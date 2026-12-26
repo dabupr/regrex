@@ -73,6 +73,64 @@ pub struct ScanReport {
     /// [`regrex_core::trends`]). Never a formula.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trends: Vec<TrendJson>,
+    /// When the scan was limited to some columns, those it does not search
+    /// for a formula, and why (a category, a yes/no column, a constant).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_searched: Vec<NotSearchedJson>,
+}
+
+/// A column asked for that the scan does not search for a formula.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotSearchedJson {
+    /// The column.
+    pub column: String,
+    /// Why: `category`, `flag` or `constant`.
+    pub reason: &'static str,
+    /// The same in words, with where to look instead.
+    pub note: String,
+}
+
+impl NotSearchedJson {
+    /// Why the scan does not search column `c` of `table` for a formula, or
+    /// `None` when it does.
+    pub fn new(table: &Table, c: usize) -> Option<Self> {
+        let name = &table.names[c];
+        let mut values: Vec<f64> = table.columns[c]
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        let (reason, note) = if table.is_category(c) {
+            (
+                "category",
+                format!(
+                    "{name} is text read as {} labels, so no formula computes it",
+                    values.len()
+                ),
+            )
+        } else if values.len() <= 1 {
+            (
+                "constant",
+                format!("{name} has the same value on every row"),
+            )
+        } else if values.len() == 2 {
+            (
+                "flag",
+                format!(
+                    "{name} is a yes/no column (2 values), so it is not searched for a formula"
+                ),
+            )
+        } else {
+            return None;
+        };
+        Some(NotSearchedJson {
+            column: name.clone(),
+            reason,
+            note,
+        })
+    }
 }
 
 /// An approximate trend of a column with no formula.
@@ -1208,6 +1266,7 @@ impl ScanReport {
             joined: None,
             near_misses: Vec::new(),
             trends: TrendJson::all(&loaded.table, derived),
+            not_searched: Vec::new(),
         }
     }
 
@@ -1247,11 +1306,39 @@ impl ScanReport {
 
     /// Keeps in [`ScanReport::not_found`] only the given columns, when the
     /// scan was limited to them.
+    ///
+    /// Names are compared as written: give the table's own names (see
+    /// [`ScanReport::with_requested`]).
     pub fn only_columns(mut self, columns: &[String]) -> Self {
         self.not_found.retain(|m| columns.contains(&m.column));
         self.near_misses.retain(|m| columns.contains(&m.column));
         self.trends.retain(|t| columns.contains(&t.column));
+        self.rules.retain(|r| columns.contains(&r.column));
         self
+    }
+
+    /// When the scan was limited to `columns` (the table's own names), keeps
+    /// only what is about them, as [`ScanReport::only_columns`], and says
+    /// which of them are not searched for a formula and why.
+    pub fn with_requested(self, table: &Table, columns: &[String]) -> Self {
+        let mut report = self.only_columns(columns);
+        report.not_searched = columns
+            .iter()
+            .filter_map(|name| table.names.iter().position(|n| n == name))
+            .filter_map(|c| NotSearchedJson::new(table, c))
+            .collect();
+        for n in &mut report.not_searched {
+            if n.reason == "constant" {
+                continue;
+            }
+            if report.rules.iter().any(|r| r.column == n.column) {
+                n.note.push_str("; the rule that sets it is under rules");
+            } else {
+                n.note
+                    .push_str(", and no rule on the other columns was found to set it");
+            }
+        }
+        report
     }
 
     /// Pretty-printed JSON.
@@ -1347,6 +1434,7 @@ impl ScanReport {
         let _ = writeln!(s);
         if self.derived.is_empty() {
             let _ = writeln!(s, "No derived columns found.");
+            s += &self.rules_text();
             s += &self.near_misses_text();
             s += &self.trends_text();
             return s;
@@ -1494,12 +1582,7 @@ impl ScanReport {
                 let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
             }
         }
-        if !self.rules.is_empty() {
-            let _ = writeln!(s, "\nFlags and categories set by a rule:");
-            for r in &self.rules {
-                let _ = writeln!(s, "  {}", r.text());
-            }
-        }
+        s += &self.rules_text();
         if !self.placeholders.is_empty() {
             let _ = writeln!(s, "\nPlaceholders for missing values:");
             for p in &self.placeholders {
@@ -1508,6 +1591,24 @@ impl ScanReport {
         }
         s += &self.near_misses_text();
         s += &self.trends_text();
+        s
+    }
+
+    /// The rules that set flags and categories, and the columns asked for
+    /// that are not searched, or nothing.
+    fn rules_text(&self) -> String {
+        let mut s = String::new();
+        if !self.rules.is_empty() {
+            let _ = writeln!(s, "\nFlags and categories set by a rule:");
+            for r in &self.rules {
+                let _ = writeln!(s, "  {}", r.text());
+            }
+        }
+        for n in &self.not_searched {
+            if !self.rules.iter().any(|r| r.column == n.column) {
+                let _ = writeln!(s, "\nNot searched: {}.", n.note);
+            }
+        }
         s
     }
 

@@ -141,6 +141,16 @@ fn helpful_errors() {
 }
 
 #[test]
+fn a_sheet_for_a_file_without_sheets_fails() {
+    let (ok, _, stderr) = regrex(&["scan", "tests/invoices.csv", "--sheet", "Sheet1"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("is a CSV file, which has no sheets"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn out_of_range_options_fail_before_reading_the_file() {
     // The file does not exist: the option error must come first, so these
     // never reach the reader.
@@ -229,6 +239,46 @@ fn fit_drops_repeated_inputs() {
 }
 
 #[test]
+fn fit_refuses_a_category_and_leaves_categories_out_of_the_inputs() {
+    let (ok, _, stderr) = regrex(&["fit", "tests/invoices.csv", "-t", "product"]);
+    assert!(!ok);
+    assert!(stderr.contains("product is text read as"), "{stderr}");
+    assert!(stderr.contains("regrex describe"), "{stderr}");
+
+    let (ok, stdout, stderr) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "-t",
+        "vat",
+        "--ignore",
+        "invoice",
+        "--json",
+        "--results",
+        "1",
+    ]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let inputs: Vec<&str> = r["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!inputs.contains(&"product"), "{inputs:?}");
+
+    let (ok, _, stderr) = regrex(&[
+        "fit",
+        "tests/invoices.csv",
+        "-t",
+        "vat",
+        "--inputs",
+        "product,net",
+    ]);
+    assert!(!ok);
+    assert!(stderr.contains("cannot be an input"), "{stderr}");
+}
+
+#[test]
 fn scan_mermaid_diagram() {
     let (ok, stdout, _) = regrex(&[
         "scan",
@@ -241,6 +291,29 @@ fn scan_mermaid_diagram() {
     assert!(stdout.starts_with("```mermaid\nflowchart LR\n"), "{stdout}");
     assert!(
         stdout.contains("-->|\"subtotal = price * quantity\"|"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn scan_some_columns_by_any_case_and_says_why_one_is_not_searched() {
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/invoices.csv",
+        "--columns",
+        "VAT,Product",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let r: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(derived(&r, "vat")["formula"], "0.21 * net");
+    assert_eq!(r["not_searched"][0]["column"], "product");
+    assert_eq!(r["not_searched"][0]["reason"], "category");
+
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/invoices.csv", "--columns", "product"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("Not searched: product is text read as"),
         "{stdout}"
     );
 }

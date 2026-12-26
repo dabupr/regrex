@@ -225,11 +225,62 @@ def test_check_report_on_a_new_file(tmp_path):
         regrex.check_report(str(new), {"nothing": []})
 
 
+
+
+def test_scan_file_some_columns_time_limit_and_agent_format():
+    path = str(DATA / "invoices.csv")
+    report = regrex.scan_file(path, ignore=["invoice"], columns=["VAT"])
+    assert [d["column"] for d in report["derived"]] == ["vat"]
+    assert report["derived"][0]["formula"] == "0.21 * net"
+
+    agent = regrex.scan_file(path, ignore=["invoice"], columns=["vat"], format="agent")
+    assert agent["agent_schema_version"] == 1
+    assert [f["column"] for f in agent["found"]] == ["vat"]
+
+    # A limit that has passed before the first search: nothing is searched,
+    # and the report says so.
+    stopped = regrex.scan_file(path, ignore=["invoice"], time_limit=1e-9)
+    assert stopped["partial"]["reason"] == "time_limit"
+    assert stopped["partial"]["not_searched"]
+
+    frame = _invoices()
+    assert [d["column"] for d in regrex.scan(frame, columns=["vat"])["derived"]] == ["vat"]
+
+    with pytest.raises(ValueError, match="quick cannot be combined with columns"):
+        regrex.scan_file(path, columns=["vat"], quick=True)
+    with pytest.raises(ValueError, match="format"):
+        regrex.scan_file(path, format="table")
+    with pytest.raises(ValueError, match="no numeric column"):
+        regrex.scan_file(path, columns=["nope"])
+
+
+
+
+def test_a_missing_file_is_file_not_found():
+    with pytest.raises(FileNotFoundError):
+        regrex.scan_file("does-not-exist.csv")
+    with pytest.raises(FileNotFoundError):
+        regrex.describe_file("does-not-exist.csv")
+    with pytest.raises(ValueError, match="has no sheets"):
+        regrex.scan_file(str(DATA / "invoices.csv"), sheet="Sheet1")
+
+
 def _invoices():
     import csv
 
     rows = list(csv.DictReader(open(DATA / "invoices.csv", newline="")))
     return {k: [float(r[k]) for r in rows] for k in ("price", "quantity", "net", "vat", "total")}
+
+
+def test_fit_file_finds_the_vat_rate():
+    path = str(DATA / "invoices.csv")
+    result = regrex.fit_file(path, "VAT", inputs=["net", "price"], results=3)
+    assert result["target"] == "vat"
+    assert any(c["formula"] == "0.21 * net" for c in result["candidates"])
+    with pytest.raises(ValueError, match="text read as"):
+        regrex.fit_file(path, "product")
+    with pytest.raises(ValueError, match="results must be"):
+        regrex.fit_file(path, "vat", results=0)
 
 
 def test_check_finds_the_broken_row():
@@ -265,6 +316,26 @@ def test_fit_shape_finds_a_power_law():
     assert result["constants"]["a"] == pytest.approx(2.5)
     assert result["constants"]["b"] == pytest.approx(1.5)
     assert result["matched_rows"] == 40
+
+
+
+
+def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
+    gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
+    report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])
+    result = regrex.fill_file(str(gaps), report=report, overwrite=True)
+    filled = [c for c in result["changes"] if c["status"] == "filled"]
+    assert {c["column"] for c in filled} == {"total"}
+    assert result["changes_total"] == len(result["changes"])
+    total = next(c for c in result["columns"] if c["column"] == "total")
+    assert total["filled"] == 2
+    # The repaired table, with the filled cells in it.
+    header, rows = result["header"], result["rows"]
+    col = header.index("total")
+    for c in filled:
+        assert rows[c["row"] - 1][col] == c["after"]
+    with pytest.raises(ValueError, match="min_confidence"):
+        regrex.fill_file(str(gaps), min_confidence="maybe")
 
 
 def test_check_rejects_unknown_columns():

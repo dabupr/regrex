@@ -94,9 +94,20 @@ impl Access {
         {
             return Err(outside());
         }
-        let resolved = path
-            .canonicalize()
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let resolved = path.canonicalize().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                let base = std::env::current_dir()
+                    .map(|d| format!("relative paths are read from {}; ", d.display()))
+                    .unwrap_or_default();
+                format!(
+                    "no such file: {} ({base}folders this server may read: {})",
+                    path.display(),
+                    self.folders()
+                )
+            } else {
+                format!("cannot open {}: {e}", path.display())
+            }
+        })?;
         if !self
             .allowed
             .iter()
@@ -104,6 +115,9 @@ impl Access {
         {
             // A symbolic link that leads out of the allowed folders.
             return Err(outside());
+        }
+        if resolved.is_dir() {
+            return Err(folder_listing(path, &resolved));
         }
         let size = std::fs::metadata(&resolved)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?
@@ -120,6 +134,56 @@ impl Access {
     }
 }
 
+impl Access {
+    /// The allowed folders, as given.
+    fn folders(&self) -> String {
+        self.allowed
+            .iter()
+            .map(|(given, _)| given.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The error for a folder given as a file: the files in it that Regrex can
+/// read, so the caller can pick one.
+fn folder_listing(path: &Path, dir: &Path) -> String {
+    const READABLE: [&str; 17] = [
+        "csv", "tsv", "txt", "xlsx", "xlsm", "xls", "xlsb", "ods", "json", "ndjson", "jsonl",
+        "parquet", "arrow", "feather", "sqlite", "sqlite3", "db",
+    ];
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, ext)| READABLE.contains(&ext.to_ascii_lowercase().as_str()))
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return format!(
+            "{} is a folder, with no file Regrex can read in it",
+            path.display()
+        );
+    }
+    let more = files.len().saturating_sub(30);
+    files.truncate(30);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} is a folder; files Regrex can read in it: {}{more}",
+        path.display(),
+        files.join(", ")
+    )
+}
+
 /// Removes `.` and `..` from an absolute path without touching the disk.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -132,6 +196,7 @@ fn normalize(path: &Path) -> PathBuf {
             other => out.push(other),
         }
     }
+
     out
 }
 
@@ -507,6 +572,26 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
         {
+            "name": "fill_table",
+            "title": "Fill the gaps of computed columns",
+            "description": "Fills the empty cells of the columns computed from others with their formula, written the way the column writes its values (decimals, or a rounding rule such as truncated to cents), and finds the cells that break it, as regrex fill. Writes no file: returns columns (for each formula: filled, breaks with breaks_rows, replaced, ambiguous, or skipped with the reason) and changes (row from 1, column, status filled or replaced, before, after), so the caller can apply them. Only formulas at least min_confidence change cells. Formulas come from a scan, or from a saved report (report or report_path) to skip it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": file["path"].clone(),
+                    "sheet": file["sheet"].clone(),
+                    "ignore": file["ignore"].clone(),
+                    "report": { "type": "object", "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
+                    "overwrite": { "type": "boolean", "description": "Also replace the cells that break a formula, when the row tells which cell is wrong (default false: they are only listed)." },
+                    "min_confidence": { "type": "string", "enum": ["sure", "likely", "doubtful"], "description": "The least confidence a formula needs to change cells (default likely)." },
+                    "max_changes": { "type": "integer", "minimum": 1, "description": "At most this many changed cells in changes (default 500); changes_total counts them all." },
+                },
+                "required": ["path"],
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        },
+        {
             "name": "check_units",
             "title": "Check units of a formula",
             "description": "Computes the unit dimension of a formula from the units of its variables, and whether it matches an expected unit.",
@@ -576,6 +661,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 .map(|t| regrex_io::export::Target::parse(&t))
                 .transpose()?;
             let (path, opened) = load(args, access)?;
+            let columns = crate::own_names(&opened.loaded.table, &columns)?;
             let table_name = match optional_string(args, "sheet")? {
                 Some(sheet) => sheet,
                 None => PathBuf::from(&path)
@@ -700,7 +786,7 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                     .with_join(joined)
                     .with_tolerance(tolerance);
                 if !columns.is_empty() {
-                    report = report.only_columns(&columns);
+                    report = report.with_requested(table, &columns);
                 }
                 to_value(&report)
             }?;
@@ -783,6 +869,57 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
             };
             to_value(&report)
+        }
+        "fill_table" => {
+            let overwrite = optional_bool(args, "overwrite")?.unwrap_or(false);
+            let min_confidence = match optional_string(args, "min_confidence")? {
+                None => regrex_core::confidence::Confidence::Likely,
+                Some(level) => crate::parse_confidence(&level)?,
+            };
+            let max_changes = size(args, "max_changes", 500, 1_000_000)?;
+            let report_path = optional_string(args, "report_path")?;
+            let report = args.get("report").filter(|r| !r.is_null());
+            if report.is_some_and(|r| !r.is_object()) {
+                return Err(
+                    "\"report\" must be an object: the JSON a scan_dataset call returned"
+                        .to_string()
+                        .into(),
+                );
+            }
+            if args.get("with").is_some_and(|w| !w.is_null()) {
+                return Err("fill works on one file: with is not supported"
+                    .to_string()
+                    .into());
+            }
+            let (_, opened) = load(args, access)?;
+            let loaded = &opened.loaded;
+            let derived = match (report, report_path) {
+                (Some(saved), _) => regrex_io::recheck::saved_derived(loaded, saved)?,
+                (None, Some(saved)) => {
+                    let saved = access.check(Path::new(&saved))?;
+                    let text = std::fs::read_to_string(&saved)
+                        .map_err(|e| format!("cannot read {}: {e}", saved.display()))?;
+                    let value: Value = serde_json::from_str(&text)
+                        .map_err(|e| format!("{} is not JSON: {e}", saved.display()))?;
+                    regrex_io::recheck::saved_derived(loaded, &value)?
+                }
+                (None, None) => {
+                    let mut config = regrex_core::ScanConfig::default();
+                    config.search.stop = call.stop.clone();
+                    let found = scan_columns(loaded, &[], &config, &|_| {})?;
+                    if call.stop.is_stopped() {
+                        return Err("cancelled".to_string().into());
+                    }
+                    found.derived
+                }
+            };
+            let options = regrex_io::fill::FillOptions {
+                flag: false,
+                overwrite,
+                min_confidence,
+            };
+            let filled = regrex_io::fill::fill(loaded, &derived, options);
+            Ok(filled.to_json_value(loaded, max_changes))
         }
         "check_units" => check_units(args),
         _ => Err(ToolError::Unknown),
@@ -876,6 +1013,7 @@ fn load(args: &Value, access: &Access) -> Result<(String, regrex_io::Opened), To
         Some(other) => Some(access.check(&PathBuf::from(other))?),
         None => None,
     };
+    regrex_io::open::check_sheet(&path, sheet.as_deref())?;
     let opened = regrex_io::open(
         &resolved,
         sheet.as_deref(),
@@ -1068,6 +1206,7 @@ mod tests {
                 "fit_values",
                 "check_formula",
                 "check_report",
+                "fill_table",
                 "check_units"
             ]
         );
@@ -1327,6 +1466,40 @@ mod tests {
     }
 
     #[test]
+    fn path_errors_say_what_to_do() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.csv"), "x,y\n1,2\n2,4\n").unwrap();
+        std::fs::write(dir.join("notes.md"), "not data").unwrap();
+        let text = |r: Value| r["content"][0]["text"].as_str().unwrap().to_string();
+
+        let r = call("describe_table", json!({ "path": dir.to_str().unwrap() }));
+        assert_eq!(r["isError"], true);
+        let t = text(r);
+        assert!(
+            t.contains("is a folder; files Regrex can read in it: a.csv"),
+            "{t}"
+        );
+        assert!(!t.contains("notes.md"), "{t}");
+
+        let missing = dir.join("nope.csv");
+        let t = text(call(
+            "describe_table",
+            json!({ "path": missing.to_str().unwrap() }),
+        ));
+        assert!(t.starts_with("no such file:"), "{t}");
+        assert!(t.contains("relative paths are read from"), "{t}");
+
+        let a = dir.join("a.csv");
+        let t = text(call(
+            "describe_table",
+            json!({ "path": a.to_str().unwrap(), "sheet": "Sheet1" }),
+        ));
+        assert!(t.contains("is a CSV file, which has no sheets"), "{t}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn check_formula_warns_about_misspelled_columns() {
         let dir = std::env::temp_dir().join(format!("regrex-mcp-typo-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1358,6 +1531,33 @@ mod tests {
         assert_eq!(out["column"], "tip", "{r}");
         assert_eq!(out["matched_rows"], 20, "{r}");
         assert_eq!(out["constants"]["rate"], 0.15, "{r}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fill_table_fills_gaps_without_writing() {
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-fill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invoices.csv");
+        let mut csv = String::from("net,vat\n");
+        for i in 1..=30 {
+            let net = f64::from(i) * 10.0;
+            if i == 7 {
+                csv.push_str(&format!("{net},\n"));
+            } else {
+                csv.push_str(&format!("{net},{:.2}\n", 0.21 * net));
+            }
+        }
+        std::fs::write(&path, &csv).unwrap();
+        let r = call("fill_table", json!({ "path": path.to_str().unwrap() }));
+        let out = &r["structuredContent"];
+        assert_eq!(out["changes_total"], 1, "{r}");
+        assert_eq!(
+            out["changes"][0],
+            json!({ "row": 7, "column": "vat", "status": "filled", "after": "14.70" })
+        );
+        // The file is left as it was.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
