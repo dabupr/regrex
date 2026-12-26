@@ -2680,6 +2680,7 @@ pub(crate) fn matching_rows(
     y: &[f64],
     tolerance: &dyn Fn(usize) -> f64,
 ) -> Vec<usize> {
+    let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     rows.iter()
         .copied()
@@ -2688,7 +2689,12 @@ pub(crate) fn matching_rows(
                 *v = table.columns[c][r];
             }
             let pred = formula.eval_row(&row_values, &[]);
-            pred.is_finite() && (pred - y[r]).abs() <= tolerance(r)
+            // An exact check (no tolerance) takes no rounding of the inputs.
+            let allowed = match tolerance(r) {
+                0.0 => 0.0,
+                t => t + inputs,
+            };
+            pred.is_finite() && (pred - y[r]).abs() <= allowed
         })
         .collect()
 }
@@ -2703,6 +2709,7 @@ fn count_matching(
     tolerance: &dyn Fn(usize) -> f64,
     need: usize,
 ) -> Option<usize> {
+    let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     let mut matched = 0;
     for (i, &r) in rows.iter().enumerate() {
@@ -2713,11 +2720,81 @@ fn count_matching(
             *v = table.columns[c][r];
         }
         let pred = formula.eval_row(&row_values, &[]);
-        if pred.is_finite() && (pred - y[r]).abs() <= tolerance(r) {
+        let allowed = match tolerance(r) {
+            0.0 => 0.0,
+            t => t + inputs,
+        };
+        if pred.is_finite() && (pred - y[r]).abs() <= allowed {
             matched += 1;
         }
     }
     (matched >= need).then_some(matched)
+}
+
+/// How far the rounding of its inputs can move a sum or difference: `a + b`,
+/// with `a` and `b` given to 3 decimals, can be off by 0.001 from the sum
+/// of the values before rounding (`c`, rounded to 3 decimals itself). Zero
+/// for any other formula, whose rounding is taken in by the column's own,
+/// and for whole-number inputs.
+fn input_rounding(formula: &Expr, table: &Table) -> f64 {
+    // The coefficient of each input in `e`, times `k`, or `None` when `e`
+    // is not linear in the inputs.
+    fn coefficients(e: &Expr, k: f64, out: &mut Vec<(usize, f64)>) -> Option<()> {
+        match e {
+            Expr::Const(_) => Some(()),
+            Expr::Var(v) => {
+                match out.iter_mut().find(|(c, _)| c == v) {
+                    Some((_, w)) => *w += k,
+                    None => out.push((*v, k)),
+                }
+                Some(())
+            }
+            Expr::Unary(UnaryOp::Neg, a) => coefficients(a, -k, out),
+            Expr::Binary(BinaryOp::Add, a, b) => {
+                coefficients(a, k, out)?;
+                coefficients(b, k, out)
+            }
+            Expr::Binary(BinaryOp::Sub, a, b) => {
+                coefficients(a, k, out)?;
+                coefficients(b, -k, out)
+            }
+            Expr::Binary(BinaryOp::Mul, a, b) => match (&**a, &**b) {
+                (Expr::Const(c), other) | (other, Expr::Const(c)) => {
+                    coefficients(other, k * c, out)
+                }
+                _ => None,
+            },
+            Expr::Binary(BinaryOp::Div, a, b) => match &**b {
+                Expr::Const(c) if *c != 0.0 => coefficients(a, k / c, out),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let mut found = Vec::new();
+    // Only plain sums and differences of two columns: a fitted coefficient
+    // can take in the rounding itself, and would let a loose fit through,
+    // and the rounding of three or more columns to one decimal (iris) is
+    // enough for chance sums to hold on half the rows.
+    if coefficients(formula, 1.0, &mut found).is_none()
+        || found.len() != 2
+        || found.iter().any(|&(_, w)| w.abs() != 1.0)
+    {
+        return 0.0;
+    }
+    found
+        .iter()
+        .map(|&(c, w)| {
+            table
+                .decimals
+                .get(c)
+                .copied()
+                .flatten()
+                // Whole numbers are mostly counts, given exactly.
+                .filter(|&d| d > 0)
+                .map_or(0.0, |d| w.abs() * 0.5 * 10f64.powi(-(d as i32)))
+        })
+        .sum()
 }
 
 /// Picks the columns most related to the target: by absolute correlation
@@ -4518,6 +4595,42 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
         assert!(texts.contains(&"0.21 * net"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_sum_of_rounded_columns_takes_in_their_rounding() {
+        // c = a + b computed before rounding, all three to 3 decimals: the
+        // rounding of a and b adds up to 0.001 more than c's own.
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 10.0
+        };
+        let round = |v: f64| (v * 1000.0).round() / 1000.0;
+        let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..40 {
+            let (x, y) = (next(), next());
+            a.push(round(x));
+            b.push(round(y));
+            c.push(round(x + y));
+        }
+        let table = Table {
+            names: vec!["a".into(), "b".into(), "c".into()],
+            columns: vec![a, b, c],
+            decimals: vec![Some(3); 3],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(found.iter().any(|d| d.matched == 40), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|t| ["a + b", "c - b", "c - a"].contains(t)),
+            "{texts:?}"
+        );
     }
 
     #[test]
