@@ -157,8 +157,9 @@ fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
 
 /// The column a mistyped name most likely stands for, if one is close:
 /// the same letters without case, spaces, `_` and `-`, or one edit away in
-/// a short name and two in a longer one. Names of one or two letters (`a`,
-/// `k`, `c0`) are taken as constants on purpose.
+/// a short name and two in a longer one, or else an abbreviation of it.
+/// Names of one or two letters (`a`, `k`, `c0`) are taken as constants on
+/// purpose.
 pub fn likely_column<'a>(name: &str, names: &'a [String]) -> Option<&'a str> {
     let squash = |s: &str| -> Vec<char> {
         s.chars()
@@ -183,7 +184,29 @@ pub fn likely_column<'a>(name: &str, names: &'a [String]) -> Option<&'a str> {
             best = Some((d, column));
         }
     }
-    best.map(|(_, c)| c)
+    // Else one name is the other's abbreviation (`qty` for `quantity`,
+    // `amt` for `amount`), when only one column fits.
+    best.map(|(_, c)| c).or_else(|| {
+        let mut fits = names
+            .iter()
+            .filter(|column| abbreviates(&wanted, &squash(column)));
+        match (fits.next(), fits.next()) {
+            (Some(only), None) => Some(only.as_str()),
+            _ => None,
+        }
+    })
+}
+
+/// Whether one of `a` and `b` abbreviates the other: it starts with the
+/// same letter, keeps the order of the longer one's letters and is at
+/// least two letters shorter.
+fn abbreviates(a: &[char], b: &[char]) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short.len() < 3 || long.len() < short.len() + 2 || short[0] != long[0] {
+        return false;
+    }
+    let mut rest = long.iter();
+    short.iter().all(|c| rest.any(|l| l == c))
 }
 
 fn edit_distance(a: &[char], b: &[char]) -> usize {
@@ -289,6 +312,19 @@ mod tests {
         assert!(e.contains("written for size"), "{e}");
         let e = parse_own_formula(&names(), None, "tipp = 0.15 * total_bill").unwrap_err();
         assert!(e.contains("Did you mean tip?"), "{e}");
+    }
+
+    #[test]
+    fn an_abbreviation_is_taken_for_its_column() {
+        let names: Vec<String> = ["price", "quantity", "amount", "total"]
+            .map(String::from)
+            .into();
+        assert_eq!(likely_column("qty", &names), Some("quantity"));
+        assert_eq!(likely_column("amt", &names), Some("amount"));
+        assert_eq!(likely_column("rate", &names), None);
+        // Two columns it could abbreviate: no guess.
+        let names: Vec<String> = ["number_a", "number_b"].map(String::from).into();
+        assert_eq!(likely_column("num", &names), None);
     }
 
     #[test]
