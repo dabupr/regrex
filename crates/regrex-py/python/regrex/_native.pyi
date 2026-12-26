@@ -29,6 +29,9 @@ def scan_rows_json(
     source: str = "<data>",
     options: Optional[Dict[str, Any]] = None,
 ) -> str: ...
+def describe_rows_json(
+    header: Sequence[str], rows: Sequence[Sequence[str]], source: str
+) -> str: ...
 def scan_file_json(
     path: str,
     sheet: Optional[str] = None,

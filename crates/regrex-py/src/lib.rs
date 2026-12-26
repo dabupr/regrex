@@ -602,6 +602,20 @@ fn describe_file_json(
     }))
 }
 
+/// describe_rows(header, rows, source) -> JSON
+///
+/// Like describe_file, for a table given as text cells.
+#[pyfunction]
+fn describe_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    source: String,
+) -> PyResult<String> {
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    Ok(py.detach(|| regrex_io::describe::Description::new(&source, &loaded, None).to_json()))
+}
+
 fn scan_config(options: &Options) -> PyResult<ScanConfig> {
     let depth = match &options.depth {
         None => Depth::Normal,
@@ -784,6 +798,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(search_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(describe_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;

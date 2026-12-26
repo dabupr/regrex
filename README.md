@@ -133,7 +133,7 @@ report = regrex.scan_file("examples/data/invoices.csv", ignore=["invoice"])
 for d in report["derived"]:
     print(d["column"], "=", d["formula"], d["exception_rows"])
 
-regrex.describe_file("track.parquet")                               # no search
+regrex.describe_file("track.parquet")                               # no search; regrex.describe(df) for a DataFrame
 regrex.scan_file("track.parquet", with_="design.csv", quick=True)
 regrex.check_report("next_month.csv", report)                       # saved formulas on new data
 

@@ -48,6 +48,7 @@ __all__ = [
     "Regressor",
     "Check",
     "LibraryFormula",
+    "describe",
     "describe_file",
     "fill_file",
     "ScanReport",
@@ -276,6 +277,39 @@ def _text_rows(data: Any, ignore: Sequence[str], units: Optional[Mapping[str, st
     header = [f"{n} ({units[n]})" if n in units else n for n in names]
     rows = [list(r) for r in zip(*values)]
     return header, rows
+
+
+def _all_text(data: Any):
+    """The header and text rows of any table :func:`scan` takes."""
+    if hasattr(data, "columns") and not isinstance(data, Mapping):
+        names = [str(n) for n in data.columns]
+        columns = [data[n] for n in data.columns]
+    elif isinstance(data, Mapping):
+        names = [str(k) for k in data]
+        columns = list(data.values())
+    elif isinstance(data, Sequence) and data and all(isinstance(r, Mapping) for r in data):
+        names = list(dict.fromkeys(str(k) for r in data for k in r))
+        columns = [[r.get(n) for r in data] for n in names]
+    else:
+        raise TypeError(
+            "expected a DataFrame, a mapping of column name to values, "
+            "or a list of records (dicts)"
+        )
+    values = []
+    for column in columns:
+        to_list = getattr(column, "to_list", None) or getattr(column, "tolist", None)
+        cells = to_list() if to_list is not None else list(column)
+        texts = [_cell_text(v) for v in cells]
+        if texts and any(texts) and all(t == "" or t.endswith(" 00:00:00") for t in texts):
+            texts = [t[:-9] for t in texts]
+        values.append(texts)
+    lengths = {len(v) for v in values}
+    if len(lengths) > 1:
+        raise ValueError(
+            "every column must have as many values: "
+            + ", ".join(f"{n!r} has {len(v)}" for n, v in zip(names, values))
+        )
+    return names, [list(r) for r in zip(*values)]
 
 
 def _options(
@@ -698,6 +732,15 @@ def describe_file(
         str(path), sheet, None if with_ is None else str(with_)
     )
     return json.loads(report)
+
+
+def describe(data: Any) -> Description:
+    """Like :func:`describe_file`, for a DataFrame, a mapping of column name
+    to values or a list of records: every column with its role, values and
+    range, the layout of the table and the relations between text columns,
+    without searching for formulas."""
+    header, rows = _all_text(data)
+    return json.loads(_native.describe_rows_json(header, rows, "<data>"))
 
 
 class _Check(TypedDict):

@@ -98,6 +98,17 @@ def test_scan_dataframe_reads_dates_and_text_like_a_file():
     assert vat_formula["other"]["split"]["rule"] in ("country = FR", "country = ES")
 
 
+def test_describe_a_dataframe_like_its_file():
+    pd = pytest.importorskip("pandas")
+    path = str(DATA / "invoices.csv")
+    from_file = regrex.describe_file(path)
+    from_frame = regrex.describe(pd.read_csv(path))
+    assert from_frame["rows"] == from_file["rows"]
+    assert from_frame["structure"]["order"] == from_file["structure"]["order"]
+    assert [c["name"] for c in from_frame["columns"]] == [c["name"] for c in from_file["columns"]]
+    assert regrex.describe([{"a": 1}, {"a": 2, "b": 3}])["rows"] == 2
+
+
 def test_errors_are_value_errors():
     with pytest.raises(ValueError, match="unknown unit"):
         regrex.search({"x": [1.0, 2.0]}, [1.0, 2.0], units={"x": "parsecs"}, target_unit="m")

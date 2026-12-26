@@ -30,6 +30,7 @@ report = regrex.scan(df, units={"time": "s", "distance": "m"})
 # What does a large file hold? Roles, groups, order, text relations; nothing searched.
 info = regrex.describe_file("track.parquet")
 print(info["structure"]["groups"], info["structure"]["order"])
+regrex.describe(df)  # the same for a DataFrame, a dict of columns or a list of records
 
 # Search a sample first and confirm on all rows (much faster on large files),
 # with the rows of a second file matched on the columns both have.
