@@ -13,3 +13,9 @@ test("the dependency graph fits a phone screen", async ({ page }) => {
   expect(scroll).toBeLessThanOrEqual(client);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test("on a touch screen the drop zone asks to choose a file, not to drop one", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#drop")).toContainText("Choose a data file");
+  await expect(page.getByText("Drop a data file here")).toBeHidden();
+});

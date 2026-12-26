@@ -392,3 +392,6 @@ th.colhead label, th.colhead { color: var(--text); }
 h2[tabindex="-1"]:focus { outline: none; }
 article.card:focus:not(:focus-visible) { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* A phone has nothing to drop a file from: it is chosen. */
+.pointer-coarse { display: none; }
+@media (pointer: coarse) { .pointer-fine { display: none; } .pointer-coarse { display: inline; } }
