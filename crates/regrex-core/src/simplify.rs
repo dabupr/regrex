@@ -177,8 +177,31 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
                 .iter()
                 .filter(|(_, f)| matches!(f, Expr::Const(_)))
                 .count();
-            if constants < 2 {
+            let negative = factors
+                .iter()
+                .filter(|(_, f)| matches!(f, Expr::Const(c) if *c < 0.0))
+                .count();
+            let difference = factors
+                .iter()
+                .position(|(_, f)| matches!(f, Expr::Binary(BinaryOp::Sub, _, _)));
+            // `-60 * distance / (departure - arrival)` as `60 * distance /
+            // (arrival - departure)`: the same value, with no minus sign.
+            let flip = negative % 2 == 1 && difference.is_some();
+            if constants < 2 && !flip {
                 return rebuild_children(e);
+            }
+            if let (true, Some(i)) = (flip, difference) {
+                if let Expr::Binary(BinaryOp::Sub, a, b) = &factors[i].1 {
+                    factors[i].1 = Expr::binary(BinaryOp::Sub, (**b).clone(), (**a).clone());
+                }
+                for (_, f) in &mut factors {
+                    if let Expr::Const(c) = f {
+                        if *c < 0.0 {
+                            *c = -*c;
+                            break;
+                        }
+                    }
+                }
             }
             // `-0.00519588 * SP500 * -65040 / price` as `337.94 * SP500 / price`.
             let mut constant = 1.0;
@@ -426,6 +449,9 @@ mod tests {
         assert_eq!(show("3 * x / 2"), "1.5 * x");
         assert_eq!(show("2 * x / 2 / dn"), "x / dn");
         assert_eq!(show("0.5 * x / dn"), "0.5 * x / dn");
+        assert_eq!(show("-60 * dn / (x - mavg)"), "60 * dn / (mavg - x)");
+        assert_eq!(show("-0.1 * x * (mavg - 10)"), "0.1 * x * (10 - mavg)");
+        assert_eq!(show("-2 * x"), "-2 * x");
     }
 
     #[test]
