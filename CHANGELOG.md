@@ -114,6 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reports on a workbook or a SQLite database of several sheets or tables list them (`sheets` in the JSON, scan, agent and describe reports, and `Sheets: Cover, Sales, Tiny` in the text), so an agent knows what else the file holds ([#319](https://github.com/dabupr/regrex/issues/319)).
 - `--with` matches rows on a column named with other capitals in the second file (`ID` and `id`), when only one column there has that name ([#322](https://github.com/dabupr/regrex/issues/322)).
 - A comma at the end of every line no longer makes a column with no name, shown as `Skipped (free text): ` ([#324](https://github.com/dabupr/regrex/issues/324)).
+- Python `scan`, `describe` and `fill` take a 2-D NumPy array, with columns named `column1`, `column2`, ... ([#326](https://github.com/dabupr/regrex/issues/326)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28

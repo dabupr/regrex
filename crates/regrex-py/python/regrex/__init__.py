@@ -214,7 +214,8 @@ def _values(column: Any) -> "list[float]":
 
 
 def _columns(data: Any) -> "dict[str, list[float]]":
-    """Accepts a pandas/polars DataFrame or a mapping of name -> values."""
+    """Accepts a pandas/polars DataFrame, a mapping of name -> values, a list
+    of records or a 2-D NumPy array."""
     if hasattr(data, "columns") and not isinstance(data, Mapping):
         # pandas and polars DataFrames
         out = {}
@@ -227,6 +228,10 @@ def _columns(data: Any) -> "dict[str, list[float]]":
         return out
     if isinstance(data, Mapping):
         return {str(k): _values(vs) for k, vs in data.items()}
+    if getattr(data, "ndim", None) == 2 and hasattr(data, "shape"):
+        # A 2-D NumPy array, as scikit-learn takes it: one column per input,
+        # named column1, column2, ... as a CSV file with no header names.
+        return {f"column{c + 1}": _values(data[:, c]) for c in range(data.shape[1])}
     if isinstance(data, Sequence) and data and all(isinstance(r, Mapping) for r in data):
         # Records, as JSON gives them: [{"net": 10, "vat": 2.1}, ...]. A key
         # missing from a row is an empty cell.
@@ -234,7 +239,7 @@ def _columns(data: Any) -> "dict[str, list[float]]":
         return {n: _values([r.get(n) for r in data]) for n in names}
     raise TypeError(
         "expected a DataFrame, a mapping of column name to values, "
-        "or a list of records (dicts)"
+        "a list of records (dicts) or a 2-D NumPy array"
     )
 
 
@@ -294,13 +299,16 @@ def _all_text(data: Any):
     elif isinstance(data, Mapping):
         names = [str(k) for k in data]
         columns = list(data.values())
+    elif getattr(data, "ndim", None) == 2 and hasattr(data, "shape"):
+        names = [f"column{c + 1}" for c in range(data.shape[1])]
+        columns = [data[:, c] for c in range(data.shape[1])]
     elif isinstance(data, Sequence) and data and all(isinstance(r, Mapping) for r in data):
         names = list(dict.fromkeys(str(k) for r in data for k in r))
         columns = [[r.get(n) for r in data] for n in names]
     else:
         raise TypeError(
             "expected a DataFrame, a mapping of column name to values, "
-            "or a list of records (dicts)"
+            "a list of records (dicts) or a 2-D NumPy array"
         )
     values = []
     for column in columns:
@@ -449,7 +457,8 @@ def scan(
 ) -> ScanReport:
     """Finds the columns of ``data`` that are computed from other columns.
 
-    ``data`` is a DataFrame or a mapping of column name to values. Returns a
+    ``data`` is a DataFrame, a mapping of column name to values, a list of
+    records or a 2-D NumPy array (columns ``column1``, ``column2``, ...). Returns a
     report whose ``derived`` list holds, for each derived column, its
     ``formula``, ``matched_rows``, ``checked_rows`` and the ``exception_rows``
     that break it (counted from 1).
