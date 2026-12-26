@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The MCP server refuses an argument a tool does not take, naming the one meant (`colums`: did you mean `columns`?) and those it takes, where it was left out before and the call did something else than asked ([#327](https://github.com/dabupr/regrex/issues/327)).
 - A title and blank rows above the header of a spreadsheet are left out, as in a CSV file, instead of the title being read as a column name ([#328](https://github.com/dabupr/regrex/issues/328)).
 - Gzipped files (`data.csv.gz`, `rows.ndjson.gz`) are read as the file inside, where they gave `no numeric columns found`; a zip archive says to unzip it ([#329](https://github.com/dabupr/regrex/issues/329)).
+- A formula a report writes with a column read from text (`date = 60 * id#num + 28401120`) can be checked as written, where `#` was refused ([#330](https://github.com/dabupr/regrex/issues/330)).
 - Clearer file errors for AI agents: the MCP server says, for a missing file, which folder relative paths are read from and which folders it may read; for a folder given as a file, it lists the files in it that Regrex can read. `--sheet` (CLI) and `sheet` (MCP) on a file without sheets (CSV, JSON, Parquet, Arrow) now fail instead of being ignored ([#251](https://github.com/dabupr/regrex/issues/251)).
 
 ## [0.2.0] - 2026-11-28
