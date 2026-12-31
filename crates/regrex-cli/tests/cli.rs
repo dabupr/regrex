@@ -1275,3 +1275,18 @@ fn fill_says_which_lines_of_the_file_it_does_not_write() {
     assert!(stdout.starts_with("item,price,qty,total\n"), "{stdout}");
     assert_eq!(stdout.lines().count(), 26, "{stdout}");
 }
+
+#[test]
+fn two_files_get_a_hint_to_read_one_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("regrex-two-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.csv"), dir.join("b.csv"));
+    for p in [&a, &b] {
+        std::fs::write(p, "x,y\n1,2\n2,4\n3,6\n").unwrap();
+    }
+    let (ok, _, stderr) = regrex(&["describe", a.to_str().unwrap(), b.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(stderr.contains("reads one file at a time"), "{stderr}");
+    assert!(stderr.contains("regrex describe"), "{stderr}");
+    assert!(stderr.contains("--with"), "{stderr}");
+}

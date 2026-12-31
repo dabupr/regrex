@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `regrex scan a.csv b.csv` says that regrex reads one file at a time and points to a loop and to `--with`, instead of only `unexpected argument` ([#410](https://github.com/dabupr/regrex/issues/410)).
 - A formula can name a column with spaces in it, as Regrex writes it (`tip = 0.15 * total bill`) or in quotes (`"total bill"`, `` `Sales Q1` ``), in `check --formula`, MCP `check_formula`, Python `check` and saved reports ([#406](https://github.com/dabupr/regrex/issues/406)).
 - JSON written by pandas with `orient="split"` (`{"columns": [...], "data": [[...]]}`) or `orient="index"` (an object of rows) is read as its table ([#402](https://github.com/dabupr/regrex/issues/402)).
 - Comment lines above the header (`# units: m, s, m/s`) are left out like title lines instead of being read as the header; a header written as the last comment (`#CHROM\tPOS`) loses its `#` ([#399](https://github.com/dabupr/regrex/issues/399)).
