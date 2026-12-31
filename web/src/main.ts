@@ -2017,15 +2017,28 @@ function unsupportedExtension(name: string): string | null {
   return ui.file.accept.split(",").includes(ext) ? null : ext;
 }
 
-async function readFile(file: File) {
-  const ext = unsupportedExtension(file.name);
-  if (ext) {
-    const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
-    showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
-    return;
+async function readFile(file: File, second?: File) {
+  for (const f of second ? [file, second] : [file]) {
+    const ext = unsupportedExtension(f.name);
+    if (ext) {
+      const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
+      showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
+      return;
+    }
   }
   applyExampleAdvanced(undefined);
-  await openFile(file.name, await file.arrayBuffer());
+  const other = second && { name: second.name, bytes: await second.arrayBuffer() };
+  await openFile(file.name, await file.arrayBuffer(), undefined, other);
+}
+
+/** Files dropped on the page: one is opened, two are opened together, their rows matched. */
+function dropped(files: FileList | undefined) {
+  if (!files?.length) return;
+  if (files.length > 2) {
+    showError(`${files.length} files were dropped: drop one file, or two to match their rows.`);
+    return;
+  }
+  void readFile(files[0], files[1]);
 }
 
 ui.file.addEventListener("change", () => {
@@ -2046,8 +2059,7 @@ for (const type of ["dragleave", "drop"]) {
 }
 ui.drop.addEventListener("drop", (e) => {
   e.preventDefault();
-  const f = (e as DragEvent).dataTransfer?.files[0];
-  if (f) void readFile(f);
+  dropped((e as DragEvent).dataTransfer?.files);
 });
 // A file dropped anywhere else, such as on the table of the file already
 // open, is opened too: the browser would otherwise leave the page to show it.
@@ -2057,8 +2069,7 @@ document.addEventListener("dragover", (e) => {
 document.addEventListener("drop", (e) => {
   if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
   e.preventDefault();
-  const f = e.dataTransfer.files[0];
-  if (f) void readFile(f);
+  dropped(e.dataTransfer.files);
 });
 async function fetchExample(file: string): Promise<ArrayBuffer> {
   const res = await fetch(`${import.meta.env.BASE_URL}examples/${file}`);

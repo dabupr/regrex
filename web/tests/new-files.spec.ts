@@ -138,3 +138,17 @@ test("with many formulas the dependency graph starts closed", async ({ page }) =
   await expect(page.locator("#graph")).toBeVisible();
   await expect(page.locator("#graph")).not.toHaveAttribute("open", "");
 });
+
+test("two files dropped together are opened with their rows matched", async ({ page }) => {
+  await page.goto("./");
+  const data = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    const orders = ["order,sku,qty", ...Array.from({ length: 20 }, (_, i) => `${i},S${(i % 4) + 1},${(i % 5) + 1}`)].join("\n");
+    dt.items.add(new File([orders + "\n"], "orders.csv", { type: "text/csv" }));
+    dt.items.add(new File(["sku,price\nS1,2.5\nS2,5\nS3,7.5\nS4,10\n"], "products.csv", { type: "text/csv" }));
+    return dt;
+  });
+  await page.dispatchEvent("#drop", "drop", { dataTransfer: data });
+  await expect(page.locator("#file-name")).toHaveText("orders.csv");
+  await expect(page.locator("#joined")).toContainText("Matched 20 of 20 rows with products.csv on sku");
+});
