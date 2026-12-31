@@ -1288,15 +1288,16 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
     }
   }
   // A wrong cell breaks its own formula and the formulas that use it. Its
-  // own line comes first; the others only say that they need no fix.
+  // own line comes first; the others say that fixing it mends them.
   for (const [row, list] of reasons) {
     if (!list.some((r) => r.blamed)) continue;
     const formulas = new Map(derived.map((d) => [d.column, d.formula]));
+    const wrong = list.find((r) => r.blamed)!.column;
     reasons.set(row, [
       ...list.filter((r) => r.blamed),
       ...list
         .filter((r) => !r.blamed)
-        .map((r) => ({ ...r, text: `It also breaks ${r.column} = ${formulas.get(r.column)}, so ${r.column} needs no fix.` })),
+        .map((r) => ({ ...r, text: `Fixing ${wrong} also mends ${r.column} = ${formulas.get(r.column)}, which uses it.` })),
     ]);
   }
   const rows = [...reasons.keys()].sort((a, b) => a - b);
