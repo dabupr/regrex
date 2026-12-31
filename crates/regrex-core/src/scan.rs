@@ -3243,21 +3243,55 @@ fn predictions_in_blocks(
     collect_vars(formula, &mut vars);
     vars.sort_unstable();
     vars.dedup();
-    let mut columns = vec![Vec::new(); table.columns.len()];
-    let mut predicted = vec![0.0; COMPILED_BLOCK];
-    for block in rows.chunks(COMPILED_BLOCK) {
+    // The values of the formula on `block`, into `out`, with `columns` as
+    // room for the copies of the columns it reads.
+    let evaluate = |block: &[usize], columns: &mut Vec<Vec<f64>>, out: &mut [f64]| {
+        columns.resize(table.columns.len(), Vec::new());
         for &c in &vars {
             let column = &table.columns[c];
             columns[c].clear();
             columns[c].extend(block.iter().map(|&r| column[r]));
         }
+        program.eval_from(columns, &[], 0, out);
+    };
+    // On many rows, the blocks of a stretch of rows are worked out on all
+    // cores, then handed to `each` in order, so it can still stop early.
+    #[cfg(feature = "parallel")]
+    if rows.len() >= 2 * PARALLEL_STRETCH {
+        use rayon::prelude::*;
+        let mut predicted = vec![0.0; PARALLEL_STRETCH];
+        for stretch in rows.chunks(PARALLEL_STRETCH) {
+            let out = &mut predicted[..stretch.len()];
+            out.par_chunks_mut(COMPILED_BLOCK)
+                .zip(stretch.par_chunks(COMPILED_BLOCK))
+                .for_each_init(Vec::new, |columns, (out, block)| {
+                    evaluate(block, columns, out)
+                });
+            for (block, out) in stretch
+                .chunks(COMPILED_BLOCK)
+                .zip(out.chunks(COMPILED_BLOCK))
+            {
+                if !each(block, out) {
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    let mut columns = Vec::new();
+    let mut predicted = vec![0.0; COMPILED_BLOCK];
+    for block in rows.chunks(COMPILED_BLOCK) {
         let out = &mut predicted[..block.len()];
-        program.eval_from(&columns, &[], 0, out);
+        evaluate(block, &mut columns, out);
         if !each(block, out) {
             return;
         }
     }
 }
+
+/// Rows of a stretch that [`predictions_in_blocks`] works out on all cores.
+#[cfg(feature = "parallel")]
+const PARALLEL_STRETCH: usize = 32 * COMPILED_BLOCK;
 
 /// Rows above which [`robust_constants`] compares its fits on a spread of
 /// [`SCORE_SAMPLE_ROWS`] rows.
