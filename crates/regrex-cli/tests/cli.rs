@@ -1245,3 +1245,33 @@ fn a_formula_on_dates_is_also_written_with_dates() {
         "{stdout}"
     );
 }
+
+#[test]
+fn fill_says_which_lines_of_the_file_it_does_not_write() {
+    let mut csv = String::from("Shop export\n\nitem,price,qty,total\n");
+    let (mut qty, mut total) = (0, 0.0);
+    for k in 0..25 {
+        let (p, q) = (1.0 + f64::from(k % 5) * 0.5, 2 + k % 4);
+        let t = p * f64::from(q);
+        let cell = if k == 3 { String::new() } else { t.to_string() };
+        csv.push_str(&format!("i{k},{p},{q},{cell}\n"));
+        qty += q;
+        if k != 3 {
+            total += t;
+        }
+    }
+    csv.push_str(&format!(
+        "Total,,{qty},{total}\n\nSource: the shop's till\n"
+    ));
+    let (ok, stdout, stderr) = regrex_with_input(&["fill", "-"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains(
+            "Not written, as they are no rows of the table: 2 lines above the header, \
+             the totals row, 1 note below the data"
+        ),
+        "{stderr}"
+    );
+    assert!(stdout.starts_with("item,price,qty,total\n"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 26, "{stdout}");
+}
