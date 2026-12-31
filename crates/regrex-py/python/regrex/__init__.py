@@ -212,6 +212,9 @@ def _values(column: Any) -> "list[float]":
     """The values of one column as floats, with NaN for missing or text
     cells. NumPy arrays, pandas Series and polars Series of numbers are
     converted in one step instead of cell by cell."""
+    if getattr(getattr(column, "dtype", None), "tz", None) is not None:
+        # pandas dates with a time zone, as UTC like a file's `+01:00`.
+        column = column.dt.tz_convert("UTC").dt.tz_localize(None)
     to_numpy = getattr(column, "to_numpy", None)
     if to_numpy is not None:
         try:
@@ -221,6 +224,16 @@ def _values(column: Any) -> "list[float]":
     dtype = getattr(column, "dtype", None)
     if dtype is not None and getattr(dtype, "kind", "O") in "biuf":
         return column.astype("float64").tolist()
+    if dtype is not None and getattr(dtype, "kind", "O") == "M":
+        # Dates as scan reads them: days since 1970-01-01, or minutes since
+        # then when any of them has a time.
+        missing = column != column
+        minutes = column.astype("datetime64[m]").astype("int64").astype("float64")
+        minutes[missing] = float("nan")
+        filled = minutes[~missing]
+        if filled.size and (filled % 1440 == 0).all():
+            minutes = minutes / 1440
+        return minutes.tolist()
     return [_float(v) for v in column]
 
 
@@ -275,7 +288,7 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
             # of objects only when most of its filled cells are numbers, so
             # text columns are left out.
             kind = getattr(getattr(column, "dtype", None), "kind", "O")
-            if kind not in "biuf":
+            if kind not in "biufM":
                 filled = sum(1 for v in column if not _is_missing(v))
                 numeric = sum(1 for v in values if not math.isnan(v))
                 if not filled or numeric < 0.9 * filled:

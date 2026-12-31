@@ -86,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python: `check`, `fit_shape`, `evaluate` and `Regressor` read pandas date columns as `scan` does, in days or minutes since 1970 and in UTC when they have a time zone, instead of leaving them out ([#380](https://github.com/dabupr/regrex/issues/380)).
 - Python: a DataFrame column of numbers with a few empty cells is no longer left out as text by `check`, `fit_shape`, `evaluate` and `Regressor` ([#377](https://github.com/dabupr/regrex/issues/377)).
 - MCP: calling a tool that doesn't exist names the tools there are ([#365](https://github.com/dabupr/regrex/issues/365)).
 - A formula's text has as many digits as it needs to give back its own values: `h = 0.0166667 * start - 485094` on dates held on no row when checked as written (or from a saved report), and is now `0.0166666667 * start - 485094`. Six digits stay where they are enough ([#358](https://github.com/dabupr/regrex/issues/358)).

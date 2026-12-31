@@ -575,3 +575,19 @@ def test_a_column_with_empty_cells_is_kept():
     df["total"] = df.price * 2
     assert sorted(regrex._columns(df)) == ["price", "total"]
     assert regrex.check(df, "total = 2 * price")["matched_rows"] == 25
+
+
+def test_date_columns_are_checked_as_scan_reads_them():
+    # Dates as days since 1970, with a time as minutes, in UTC (#380).
+    pd = pytest.importorskip("pandas")
+    df = pd.DataFrame({"start": pd.date_range("2025-01-01", periods=30, freq="D")})
+    df["end"] = df.start + pd.Timedelta(days=30)
+    df["t"] = pd.date_range("2025-01-01 08:00", periods=30, freq="h", tz="Europe/Madrid")
+    df["t2"] = df.t + pd.Timedelta(minutes=45)
+    assert regrex.check(df, "end = start + 30")["matched_rows"] == 30
+    assert regrex.check(df, "t2 = t + 45")["matched_rows"] == 30
+    assert regrex.fit_shape(df, "end", "start + k")["formula"] == "start + 30"
+    ranges = regrex.scan(df)["derived"]
+    by_column = {r["column"]: r["min"] for d in ranges for r in d["checked_range"]}
+    assert by_column["start"] == regrex._values(df.start)[0]
+    assert by_column["t"] == regrex._values(df.t)[0]
