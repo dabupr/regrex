@@ -935,11 +935,16 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
 /// cell says `Total` or `Sum`), and fewer don't than do. A column of zeros
 /// proves nothing and doesn't count. `None` when it is an ordinary row.
 pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRows> {
-    let n = rows.len();
-    if n < 4 {
+    // The last row with a cell, and the data above it without the blank
+    // rows a sheet often has before its total.
+    let blank = |r: usize| rows.row(r).iter().all(|c| c.trim().is_empty());
+    let total = (0..rows.len()).rev().find(|&r| !blank(r))?;
+    let data_end = (0..total).rev().find(|&r| !blank(r)).map_or(0, |r| r + 1);
+    if data_end < 3 {
         return None;
     }
-    let last = rows.row(n - 1);
+    let n = rows.len();
+    let last = rows.row(total);
     let width = (0..n).map(|r| rows.row(r).len()).max().unwrap_or(0);
     let number = |s: &str| {
         if cells::is_missing(s) {
@@ -953,12 +958,12 @@ pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRow
         let Some((value, decimals)) = last.get(c).and_then(number) else {
             continue;
         };
-        let above: Vec<Option<(f64, u32)>> = (0..n - 1)
+        let above: Vec<Option<(f64, u32)>> = (0..data_end)
             .map(|r| rows.row(r).get(c).and_then(number))
             .collect();
         // A column of numbers: most cells above it are numbers.
         let numbers = above.iter().flatten().count();
-        if 2 * numbers < n - 1 || numbers < 2 {
+        if 2 * numbers < data_end || numbers < 2 {
             continue;
         }
         if above.iter().flatten().all(|&(v, _)| v == 0.0) {
@@ -1000,7 +1005,7 @@ pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRow
         return None;
     }
     let mut kept = TextRows::new();
-    for r in 0..n - 1 {
+    for r in 0..data_end {
         kept.push(rows.row(r).iter());
     }
     Some(kept)
@@ -1240,6 +1245,11 @@ mod tests {
             assert!(!loaded.total_row_left_out, "{text}");
             assert_eq!(loaded.table.n_rows(), 4, "{text}");
         }
+        // A blank row before the total goes with it.
+        let text = "a,b,c\n1,2,x\n2,3,y\n3,4,z\n,,\n6,9,Total\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+        assert_eq!(loaded.table.n_rows(), 3);
         // Labelled `Total`, one sum is enough.
         let text = "item,qty,price\na,1,2.5\nb,2,3\nc,4,1\nTotal,7,\n";
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
