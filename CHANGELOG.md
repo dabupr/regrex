@@ -86,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `check --formula` warns when a name fitted as a constant is a word of one column's name (`price` for `unit_price`), as it already did for misspellings and abbreviations ([#381](https://github.com/dabupr/regrex/issues/381)).
 - Python: `check`, `fit_shape`, `evaluate` and `Regressor` read pandas date columns as `scan` does, in days or minutes since 1970 and in UTC when they have a time zone, instead of leaving them out ([#380](https://github.com/dabupr/regrex/issues/380)).
 - Python: a DataFrame column of numbers with a few empty cells is no longer left out as text by `check`, `fit_shape`, `evaluate` and `Regressor` ([#377](https://github.com/dabupr/regrex/issues/377)).
 - MCP: calling a tool that doesn't exist names the tools there are ([#365](https://github.com/dabupr/regrex/issues/365)).
