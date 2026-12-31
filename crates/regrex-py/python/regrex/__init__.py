@@ -178,6 +178,7 @@ class ScanReport(_ScanReport, total=False):
     #: Lines (or sheet rows) above the header that were left out.
     lines_above_header: int
     total_row_left_out: bool
+    header_rows_left_out: int
     formulas_without_values: "list[SheetFormula]"
 
 
@@ -209,6 +210,7 @@ class Description(_Description, total=False):
     #: a date, blank lines.
     lines_above_header: int
     total_row_left_out: bool
+    header_rows_left_out: int
     formulas_without_values: "list[SheetFormula]"
 
 

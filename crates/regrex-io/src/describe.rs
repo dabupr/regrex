@@ -32,6 +32,10 @@ pub struct Description {
     /// totals of the rows above (`Total,,26,5605.90`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub total_row_left_out: bool,
+    /// Rows that repeat the header (files joined one after another) and
+    /// were left out; absent when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub header_rows_left_out: usize,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -69,6 +73,7 @@ impl Description {
             rows: loaded.rows.len(),
             lines_above_header: loaded.lines_above_header,
             total_row_left_out: loaded.total_row_left_out,
+            header_rows_left_out: loaded.header_rows_left_out,
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
@@ -112,6 +117,13 @@ impl Description {
         }
         if self.total_row_left_out {
             let _ = writeln!(s, "Last row left out: the totals of the rows above");
+        }
+        if self.header_rows_left_out > 0 {
+            let _ = writeln!(
+                s,
+                "Rows that repeat the header left out: {}",
+                self.header_rows_left_out
+            );
         }
         if !self.formulas_without_values.is_empty() {
             let _ = writeln!(

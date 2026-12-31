@@ -82,6 +82,9 @@ pub struct Loaded {
     /// Whether the last row was left out because it holds the totals of
     /// the rows above (see [`without_total_row`]).
     pub total_row_left_out: bool,
+    /// Rows that repeat the header, as files joined one after the other
+    /// have, left out.
+    pub header_rows_left_out: usize,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -848,6 +851,22 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     let (header, rows) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
+    // Files joined one after another repeat their header.
+    let same_as_header = |r: &text_rows::Row<'_>| {
+        header.len() >= 2
+            && r.len() == header.len()
+            && r.iter().zip(&header).all(|(c, h)| c.trim() == h.trim())
+    };
+    let header_rows_left_out = rows.iter().filter(|r| same_as_header(r)).count();
+    let rows = if header_rows_left_out == 0 {
+        rows
+    } else {
+        let mut kept = TextRows::new();
+        for r in rows.iter().filter(|r| !same_as_header(r)) {
+            kept.push(r.iter());
+        }
+        kept
+    };
     let (rows, total_row_left_out) = match without_total_row(&rows, comma_decimal) {
         Some(rows) => (rows, true),
         None => (rows, false),
@@ -922,6 +941,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         converted,
         lines_above_header: 0,
         total_row_left_out,
+        header_rows_left_out,
         formulas_without_values: Vec::new(),
     }
 }
@@ -1224,6 +1244,14 @@ mod tests {
             assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
             assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
         }
+    }
+
+    #[test]
+    fn rows_that_repeat_the_header_are_left_out() {
+        let text = "a,b\n1,2\n2,4\na,b\n3,6\n";
+        let loaded = load_bytes("joined.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header_rows_left_out, 1);
+        assert_eq!(loaded.table.columns[1], vec![2.0, 4.0, 6.0]);
     }
 
     #[test]

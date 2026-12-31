@@ -49,6 +49,10 @@ pub struct AgentReport {
     /// totals of the rows above (`Total,,26,5605.90`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub total_row_left_out: bool,
+    /// Rows that repeat the header (files joined one after another) and
+    /// were left out; absent when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub header_rows_left_out: usize,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -348,6 +352,7 @@ impl AgentReport {
             rows: table.n_rows(),
             lines_above_header: loaded.lines_above_header,
             total_row_left_out: loaded.total_row_left_out,
+            header_rows_left_out: loaded.header_rows_left_out,
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: out_columns,

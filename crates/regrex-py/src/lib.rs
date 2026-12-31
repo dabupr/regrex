@@ -167,6 +167,7 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         converted: Vec::new(),
         lines_above_header: 0,
         total_row_left_out: false,
+        header_rows_left_out: 0,
         formulas_without_values: Vec::new(),
     }
 }
