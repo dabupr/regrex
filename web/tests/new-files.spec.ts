@@ -152,3 +152,11 @@ test("two files dropped together are opened with their rows matched", async ({ p
   await expect(page.locator("#file-name")).toHaveText("orders.csv");
   await expect(page.locator("#joined")).toContainText("Matched 20 of 20 rows with products.csv on sku");
 });
+
+test("a file the page cannot read says how to turn it into one it can", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "budget.numbers", "x");
+  await expect(page.getByRole("alert")).toContainText("In Numbers, choose File › Export To › CSV or Excel.");
+  await open(page, "old.xls", Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...Array(600).fill(7)]));
+  await expect(page.getByRole("alert")).toContainText("save it again as .xlsx or CSV");
+});

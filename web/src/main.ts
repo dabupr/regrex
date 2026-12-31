@@ -2014,6 +2014,23 @@ function download() {
   URL.revokeObjectURL(a.href);
 }
 
+/** The keys that paste, which on a Mac are ⌘V. */
+const PASTE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V";
+
+/** How to turn a file the page cannot read into one it can. */
+const EXPORT_HINTS: Record<string, string> = {
+  ".numbers": "In Numbers, choose File › Export To › CSV or Excel.",
+  ".gsheet": "In Google Sheets, choose File › Download › CSV or Microsoft Excel.",
+  ".xml": "Open it in your spreadsheet program and save it as CSV or Excel.",
+  ".dbf": "Open it in your spreadsheet program and save it as CSV or Excel.",
+  ".sav": "In SPSS, or with pandas (pd.read_spss), save it as CSV.",
+  ".dta": "In Stata, or with pandas (pd.read_stata), save it as CSV.",
+  ".rds": "In R, write.csv() saves it as CSV.",
+  ".pdf": `Copy the table out of the PDF into a spreadsheet, or paste it here with ${PASTE_KEY}.`,
+  ".docx": `Copy the table out of the document and paste it here with ${PASTE_KEY}.`,
+  ".html": `Copy the table out of the page and paste it here with ${PASTE_KEY}.`,
+};
+
 /** Whether a file name has an extension the page cannot read (the list is the file input's `accept`). */
 function unsupportedExtension(name: string): string | null {
   const dot = name.lastIndexOf(".");
@@ -2027,7 +2044,8 @@ async function readFile(file: File, second?: File) {
     const ext = unsupportedExtension(f.name);
     if (ext) {
       const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
-      showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
+      const how = EXPORT_HINTS[ext] ? ` ${EXPORT_HINTS[ext]}` : "";
+      showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.${how}`);
       return;
     }
   }
@@ -2117,8 +2135,8 @@ document.getElementById("examples")?.replaceChildren(
   ),
 );
 // On a Mac, pasting is ⌘V.
-if (/Mac|iPhone|iPad/.test(navigator.platform)) {
-  for (const key of document.querySelectorAll(".paste-key")) key.textContent = "⌘V";
+if (PASTE_KEY === "⌘V") {
+  for (const key of document.querySelectorAll(".paste-key")) key.textContent = PASTE_KEY;
 }
 // Cells copied from a spreadsheet arrive as tab-separated text.
 document.addEventListener("paste", (e) => {
