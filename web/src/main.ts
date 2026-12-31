@@ -218,6 +218,15 @@ async function loadSheet(
 
 async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?: { name: string; bytes: ArrayBuffer }) {
   showError(null);
+  // A search still running on the file shown stops, and its results go.
+  if (scanStop) {
+    scanStop("replaced");
+    ui.scan.disabled = false;
+    ui.download.disabled = false;
+    ui.download.title = "";
+    ui.progress.hidden = true;
+    ui.progressLive.replaceChildren();
+  }
   // A large file takes seconds to read: say so, or the page seems to ignore it.
   const busy = setTimeout(() => {
     ui.reading.textContent = `Reading ${name} (${megabytes(bytes.byteLength)})…`;
@@ -738,12 +747,17 @@ async function scanAll() {
   const sheet = state.info.sheets.length > 1 ? ui.sheet.value : undefined;
   // Stopping (by hand or at the time limit) replaces the engine's worker.
   let stopped: "user" | "time" | undefined;
+  // Another file opened during the search: its results must not show.
+  let replaced = false;
   const stop = (why: "user" | "time") => {
     if (stopped) return;
     stopped = why;
     engine.restart();
   };
-  scanStop = () => stop("user");
+  scanStop = (why = "user") => {
+    replaced ||= why === "replaced";
+    stop("user");
+  };
   const limit = settings.advanced.time_limit;
   const timer = limit > 0 ? setTimeout(() => stop("time"), limit * 1000) : undefined;
   // Columns are handed out from a queue to one task per worker, so a slow
@@ -835,7 +849,11 @@ async function scanAll() {
         : (looked + checked) / Math.max(1, total);
     ui.meter.style.width = `${100 * share}%`;
   };
-  const live = liveResults(columns);
+  const shown = liveResults(columns);
+  const live = {
+    add: (d: Derived, all: Derived[]) => replaced || shown.add(d, all),
+    remove: (column: string) => replaced || shown.remove(column),
+  };
   // The worker that took a quick look at each column, to check it there.
   const slots = new Map<string, number | undefined>();
   // In column order, whatever order they were found in.
@@ -945,6 +963,8 @@ async function scanAll() {
     clearTimeout(timer);
     scanStop = undefined;
   }
+  // The new file is loaded and shown by openFile: nothing more to do here.
+  if (replaced) return;
   try {
     // The new worker has no file yet. The formulas found so far are kept,
     // only diagnosed one by one instead of together.
@@ -1136,7 +1156,7 @@ function timeLeft(elapsedMs: number, done: number, total: number): string {
 }
 
 /** Stops the running scan, if any. */
-let scanStop: (() => void) | undefined;
+let scanStop: ((why?: "user" | "replaced") => void) | undefined;
 
 /** Whether the rows that break a formula are few enough to be mistakes. */
 function fewExceptions(d: Derived): boolean {

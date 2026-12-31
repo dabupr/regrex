@@ -105,3 +105,17 @@ test("starting the search from the keyboard puts the focus on Stop", async ({ pa
   await expect(page.locator("#stop")).toBeFocused();
   await expect(page.locator("#results-title")).toBeFocused({ timeout: 45_000 });
 });
+
+test("a file opened during a search replaces it, without the old results", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#progress")).toBeVisible();
+  await open(page, "other.csv", `a,b,c\n${Array.from({ length: 20 }, (_, i) => `${i},${i % 7},${i + (i % 7)}`).join("\n")}\n`);
+  await expect(page.locator("#file-name")).toHaveText("other.csv");
+  await page.waitForTimeout(3000);
+  await expect(page.locator("#results")).toBeHidden();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="c"]')).toContainText("c = a + b", { timeout: 45_000 });
+  await expect(page.locator('article[data-column="vat"]')).toHaveCount(0);
+});
