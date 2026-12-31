@@ -155,7 +155,7 @@ pub fn parse_own_formula(
 }
 
 /// Replaces `Var(i)` by `Var(map[i])`.
-fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
+pub(crate) fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
     match e {
         Expr::Var(i) => Expr::Var(map[*i]),
         Expr::Const(_) | Expr::Param(_) => e.clone(),
