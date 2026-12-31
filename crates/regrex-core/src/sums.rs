@@ -626,6 +626,42 @@ fn map_vars(e: &Expr, to: &dyn Fn(usize) -> Expr) -> Expr {
     }
 }
 
+/// Refits of a sum or quotient on the rows it is nearest, after a few
+/// wrong cells pulled the first fit off.
+const TRIM_ROUNDS: usize = 3;
+
+/// Share of the rows such a refit is made on.
+const TRIM_KEEP: f64 = 0.75;
+
+/// The [`TRIM_KEEP`] share of `n` rows with the smallest `off`, or `None`
+/// when that leaves too few rows.
+fn nearest_rows(n: usize, off: &dyn Fn(usize) -> f64) -> Option<Vec<usize>> {
+    let keep = (TRIM_KEEP * n as f64) as usize;
+    if keep < ROWS_PER_TERM {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&p, &q| off(p).total_cmp(&off(q)));
+    order.truncate(keep);
+    Some(order)
+}
+
+/// The least-squares fit of `y` on the columns `a`, on the rows where the
+/// fit `coef` is nearest, each row's distance taken in its tolerance.
+fn trimmed_fit(a: &[Vec<f64>], y: &[f64], coef: &[f64], tolerance: &[f64]) -> Option<Vec<f64>> {
+    let off = |j: usize| {
+        let p: f64 = a.iter().zip(coef).map(|(col, c)| c * col[j]).sum();
+        (p - y[j]).abs() / tolerance[j].max(f64::MIN_POSITIVE)
+    };
+    let keep = nearest_rows(y.len(), &off)?;
+    let sub: Vec<Vec<f64>> = a
+        .iter()
+        .map(|col| keep.iter().map(|&j| col[j]).collect())
+        .collect();
+    let ys: Vec<f64> = keep.iter().map(|&j| y[j]).collect();
+    least_squares(&sub, &ys)
+}
+
 /// How far a value of the sum inside `outer` may be off, per unit of the
 /// column's own tolerance at value `v`.
 fn slack(outer: Option<UnaryOp>, v: f64) -> f64 {
@@ -758,13 +794,34 @@ fn sparse_sum_inside(
     // row.
     let check = |set: &[usize]| -> Option<(Expr, Vec<usize>)> {
         let a: Vec<Vec<f64>> = set.iter().map(|&i| library[i].1.clone()).collect();
-        let coef = least_squares(&a, &y)?;
-        let close = (0..fit.len())
-            .filter(|&j| {
-                let p: f64 = a.iter().zip(&coef).map(|(col, c)| c * col[j]).sum();
-                (p - y[j]).abs() <= fit_tolerance[j]
-            })
-            .count();
+        let mut coef = least_squares(&a, &y)?;
+        let near = |coef: &[f64]| -> Vec<usize> {
+            (0..fit.len())
+                .filter(|&j| {
+                    let p: f64 = a.iter().zip(coef).map(|(col, c)| c * col[j]).sum();
+                    (p - y[j]).abs() <= fit_tolerance[j]
+                })
+                .collect()
+        };
+        let mut close_rows = near(&coef);
+        // A few wrong cells pull the fit off every row (#284): refit on the
+        // rows it is nearest, and keep the refit while it holds on more.
+        for _ in 0..TRIM_ROUNDS {
+            // Only a fit already near on most rows can be a few cells off.
+            if close_rows.len() == fit.len() || close_rows.len() * 2 < fit.len() {
+                break;
+            }
+            let Some(refit) = trimmed_fit(&a, &y, &coef, &fit_tolerance) else {
+                break;
+            };
+            let again = near(&refit);
+            if again.len() <= close_rows.len() {
+                break;
+            }
+            coef = refit;
+            close_rows = again;
+        }
+        let close = close_rows.len();
         if (close as f64) < config.min_match * fit.len() as f64 {
             return None;
         }
@@ -951,18 +1008,55 @@ fn sparse_quotient_inside(
     let zz: f64 = z.iter().map(|x| x * x).sum();
     let mut check = |set: &[usize]| -> Option<(Expr, Vec<usize>, bool)> {
         let a: Vec<Vec<f64>> = set.iter().map(|&i| vectors[i].clone()).collect();
-        let coef = least_squares(&a, &z)?;
+        let mut coef = least_squares(&a, &z)?;
         // Only a near-exact fit is worth the check on the rows.
-        let sse: f64 = (0..z.len())
-            .map(|r| (z[r] - a.iter().zip(&coef).map(|(v, c)| v[r] * c).sum::<f64>()).powi(2))
-            .sum();
+        let residual =
+            |coef: &[f64], r: usize| z[r] - a.iter().zip(coef).map(|(v, c)| v[r] * c).sum::<f64>();
+        let sse: f64 = (0..z.len()).map(|r| residual(&coef, r).powi(2)).sum();
         let near = if noisy {
             sse <= z.len() as f64
         } else {
             sse <= NEAR_EXACT * zz
         };
         if !near {
-            return None;
+            // A few wrong cells spoil the fit (#284): refit on the rows it
+            // is nearest, and take it when it is near exact there. Only a
+            // fit that is already near on half the rows can be that.
+            let mut squares: Vec<f64> = (0..z.len()).map(|r| residual(&coef, r).powi(2)).collect();
+            let middle = squares.len() / 2;
+            let (_, median, _) = squares.select_nth_unstable_by(middle, f64::total_cmp);
+            let limit = if noisy {
+                1.0
+            } else {
+                NEAR_EXACT * zz / z.len() as f64
+            };
+            if *median > limit {
+                return None;
+            }
+            let mut ok = false;
+            for _ in 0..TRIM_ROUNDS {
+                let Some(keep) = nearest_rows(z.len(), &|r| residual(&coef, r).abs()) else {
+                    break;
+                };
+                let sub: Vec<Vec<f64>> = a
+                    .iter()
+                    .map(|v| keep.iter().map(|&r| v[r]).collect())
+                    .collect();
+                let zs: Vec<f64> = keep.iter().map(|&r| z[r]).collect();
+                let Some(refit) = least_squares(&sub, &zs) else {
+                    break;
+                };
+                coef = refit;
+                let sse: f64 = keep.iter().map(|&r| residual(&coef, r).powi(2)).sum();
+                let zz: f64 = zs.iter().map(|x| x * x).sum();
+                if noisy && sse <= keep.len() as f64 || !noisy && sse <= NEAR_EXACT * zz {
+                    ok = true;
+                    break;
+                }
+            }
+            if !ok {
+                return None;
+            }
         }
         if !coef.iter().all(|c| (1e-12..=1e12).contains(&c.abs())) {
             return None;

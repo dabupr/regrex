@@ -5095,6 +5095,46 @@ mod tests {
     }
 
     #[test]
+    fn a_few_mistyped_cells_do_not_hide_a_long_formula() {
+        // y = m / sqrt(1 - v^2 / c^2), with 1 % of the cells typed wrong by
+        // up to 30 % (#284). The least-squares fit inside the root used to
+        // be pulled off every row by them.
+        let n = 600;
+        let mut seed = 5u64;
+        let mut uniform = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..n {
+            let (m, c) = (1.0 + 4.0 * uniform(), 3.0 + 7.0 * uniform());
+            let v = (1.0 + uniform()).min(0.6 * c);
+            let y = m / (1.0 - v * v / (c * c)).sqrt();
+            for (column, x) in columns.iter_mut().zip([m, v, c, y]) {
+                let typo = if uniform() < 0.01 {
+                    1.0 + 0.6 * (uniform() - 0.5)
+                } else {
+                    1.0
+                };
+                column.push(x * typo);
+            }
+        }
+        let table = Table {
+            names: vec!["m".into(), "v".into(), "c".into(), "y".into()],
+            columns,
+            decimals: vec![None; 4],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let y = found.iter().find(|d| d.target == 3).expect("y");
+        assert!(y.formula_text.contains("sqrt"), "{texts:?}");
+        assert!(y.matched as f64 >= 0.95 * n as f64, "{texts:?}");
+    }
+
+    #[test]
     fn a_rate_is_reported_besides_the_total() {
         // net, vat = 0.21 * net to cents, gross = net + vat: vat = gross -
         // net only restates the total; the rate is what tells.
