@@ -34,6 +34,11 @@ function fold(s: string): string {
   return s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
+/** A formula without spaces, `*`, `^` and brackets: "E = m * c^2" is "e=mc2". */
+function compact(s: string): string {
+  return fold(s).replace(/[\s*^·×()]/g, "");
+}
+
 function quantity(q: LibraryQuantity): HTMLElement {
   const unit = q.unit && q.unit !== "1" ? el("span", { class: "muted" }, ` (${q.unit})`) : "";
   return el("li", {}, el("code", {}, q.symbol), ` ${q.name}`, unit);
@@ -68,7 +73,8 @@ async function main() {
     );
     // "bmi" finds "Body mass index": the initials of the name, before any parenthesis.
     const initials = words(f.name.split("(")[0]).map((w) => w[0]).join("");
-    return { f, order, name, all, initials, node: card(f, domains.get(f.domain) ?? f.domain) };
+    const formula = compact(`${f.output.symbol}=${f.expression}`);
+    return { f, order, name, all, initials, formula, node: card(f, domains.get(f.domain) ?? f.domain) };
   });
   ui.list.replaceChildren(...cards.map((c) => c.node));
 
@@ -79,12 +85,14 @@ async function main() {
     return false;
   };
   const filter = () => {
-    const query = words(ui.q.value);
+    // A formula typed as such, "E=mc2" or "a^2 + b^2", is looked for in the formulas.
+    const typed = /[=*/^+]/.test(ui.q.value) ? compact(ui.q.value) : "";
+    const query = typed ? [] : words(ui.q.value);
     const domain = ui.domain.value;
     const shown: { c: (typeof cards)[number]; rank: number }[] = [];
     for (const c of cards) {
       const matches = (w: string) => starts(c.all, w) || (w.length >= 2 && c.initials === w);
-      const visible = (!domain || c.f.domain === domain) && query.every(matches);
+      const visible = (!domain || c.f.domain === domain) && query.every(matches) && c.formula.includes(typed);
       c.node.hidden = !visible;
       if (!visible) continue;
       // Formulas whose name has every word come first.
