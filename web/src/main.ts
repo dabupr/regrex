@@ -1325,7 +1325,11 @@ function partialNote(d: Derived, exceptions: number): HTMLElement {
   const pct = share < 0.1 ? "less than 0.1%" : `${share < 10 ? share.toFixed(1) : Math.round(share)}%`;
   const rows = exceptions === 1 ? "1 row does" : `${exceptions.toLocaleString()} rows (${pct}) do`;
   const why = fewExceptions(d)
-    ? "So few that they are probably typing or copy mistakes: each one is listed below, and under Suspicious rows with the cell to check."
+    ? "So few that they are probably typing or copy mistakes: each one is listed below" +
+      // A formula of your own is not in the search's Suspicious rows.
+      (state?.derived.some((f) => f.column === d.column && f.formula === d.formula)
+        ? ", and under Suspicious rows with the cell to check."
+        : ".")
     : d.regime
       ? "They are usually where the type changes, or stretches where the value was set by hand."
       : "They may be a separate group (another rate, product or period) rather than mistakes.";

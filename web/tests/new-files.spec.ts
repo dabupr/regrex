@@ -85,3 +85,14 @@ test("the suspicious rows CSV writes the reasons as sentences", async ({ page })
   expect(csv).toContain("the formula gives 89.3. It also breaks net");
   expect(csv).not.toContain("; It also");
 });
+
+test("your own formula does not point to the search's suspicious rows", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("vat");
+  await page.locator("#own-formula").fill("net * 0.21");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result .partial-note")).toContainText("each one is listed below.");
+  await expect(page.locator("#own-result")).not.toContainText("under Suspicious rows");
+});
