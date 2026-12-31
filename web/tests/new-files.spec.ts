@@ -256,3 +256,16 @@ test("a file with hundreds of columns says how to make the search quicker", asyn
   await page.locator("#only").selectOption("c5");
   await expect(page.locator("#wide-note")).toBeHidden();
 });
+
+test("a formula that only some languages can copy names those that can't", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const [net, rate] = [100 + ((i * 37) % 900), [4, 10, 21][i % 3]];
+    return `${net},${rate} %,${Math.round(net * (100 + rate)) / 100}`;
+  }).join("\n");
+  await open(page, "pct.csv", `net,rate,total\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const card = page.locator('article[data-column="total"]');
+  await expect(card.locator(".copy-as")).toContainText('(SQL and Excel: rate is written as text, such as "', { timeout: 45_000 });
+  await expect(card.locator(".copy-as").getByRole("button", { name: "Python (pandas)" })).toBeEnabled();
+});

@@ -1740,7 +1740,13 @@ function copyMenu(d: Derived): HTMLElement | null {
     }
     return button;
   });
-  const reason = EXPORT_TARGETS.map(([t]) => ex[t]).find((x) => x && !x.code)?.note;
+  // Why some languages can't be copied, naming them when others can.
+  const off = EXPORT_TARGETS.filter(([t]) => ex[t] && !ex[t]!.code);
+  const note = off.map(([t]) => ex[t]!.note).find(Boolean);
+  const reason =
+    note && off.length < EXPORT_TARGETS.length
+      ? `${off.map(([, label]) => label).join(" and ")}: ${note.replace(/^not exportable: /, "")}`
+      : note;
   return el(
     "div",
     { class: "copy-as" },
