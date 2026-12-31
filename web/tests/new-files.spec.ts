@@ -44,3 +44,21 @@ test("Back then Forward brings the results back", async ({ page }) => {
   await expect(page.locator("#results")).toBeVisible();
   await expect(page.locator('article[data-column="vat"]')).toBeVisible();
 });
+
+test("your own formula reads a column written in another case, and says when a name is a text column", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const [kg, per] = [((i * 37) % 23) + 1, ((i * 11) % 7) + 2];
+    return `P${i},${kg},${per},${kg * per}`;
+  }).join("\n");
+  await open(page, "units.csv", `product,weight,price_per_kg,price\n${rows}\n`);
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("price");
+  await page.locator("#own-formula").fill("Weight * Price_per_kg");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result")).toContainText("Weight was read as the column weight.");
+  await expect(page.locator("#own-result")).toContainText("all 30 rows");
+  await page.locator("#own-formula").fill("product * 2");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result")).toContainText("product is a text column");
+});

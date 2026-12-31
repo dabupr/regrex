@@ -493,7 +493,7 @@ function renderColumnChoices() {
   ui.only.value = usable.includes(only) ? only : "";
   const own = ui.ownColumn.value;
   const all = state.info.columns.map((c) => c.name);
-  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, c)));
+  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, HIDDEN.test(c) ? `${c} (${columnLabel(c)})` : c)));
   if (all.includes(own)) ui.ownColumn.value = own;
 }
 
@@ -556,7 +556,11 @@ async function checkOwnFormula() {
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
   try {
     const d = await engine.formula(column, text);
-    ui.ownResult.replaceChildren(...readAs, ...constantsNote(d.constants, names), derivedCard(d));
+    // "Net" written for the column net: said, so the visitor knows.
+    const cased = (d.warnings ?? [])
+      .filter((w) => w.includes("was read as the column"))
+      .map((w) => el("p", { class: "own-note muted" }, `${w[0].toUpperCase()}${w.slice(1)}.`));
+    ui.ownResult.replaceChildren(...readAs, ...cased, ...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
     showOwnError(
@@ -593,6 +597,21 @@ function fromSpreadsheet(text: string, columns: string[]): string {
  */
 function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
   if (constants.length === 0) return [];
+  // A text column of the file (a name, a code) has no numbers to compute with.
+  const header = new Set(state?.info.header ?? []);
+  const texts = constants.filter((name) => header.has(name) && !columns.includes(name));
+  if (texts.length) {
+    const hidden = texts.flatMap((t) => columns.filter((c) => HIDDEN.test(c) && c.startsWith(`${t}#`)));
+    return [
+      el(
+        "p",
+        { class: "own-note warn" },
+        `${texts.join(", ")} ${texts.length === 1 ? "is a text column" : "are text columns"}, ` +
+          `so Regrex fitted ${texts.length === 1 ? "it" : "them"} as a constant` +
+          (hidden.length ? `. To use the number in it, write ${hidden.join(", ")}.` : "."),
+      ),
+    ];
+  }
   const parts = constants.map((name) => {
     const meant = likelyColumn(name, columns);
     return meant ? `${name} (did you mean ${meant}?)` : name;
