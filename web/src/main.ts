@@ -1235,7 +1235,21 @@ let scanStop: ((why?: "user" | "replaced") => void) | undefined;
 /** Whether the rows that break a formula are few enough to be mistakes. */
 function fewExceptions(d: Derived): boolean {
   const wrong = wrongRows(d).length;
-  return wrong > 0 && wrong <= MISTAKE_SHARE * d.checked_rows;
+  return wrong > 0 && wrong <= MISTAKE_SHARE * d.checked_rows && !offByLastDigit(d);
+}
+
+/**
+ * Whether most rows that break the formula miss by one in the last digit
+ * written: an input rounded in the file (a depth to one decimal), not
+ * thousands of typing mistakes.
+ */
+function offByLastDigit(d: Derived): boolean {
+  const decimals = state?.info.columns.find((c) => c.name === d.column)?.decimals;
+  if (decimals == null) return false;
+  const step = 10 ** -decimals;
+  const shown = d.exceptions.filter((x) => x.expected !== null && Number.isFinite(x.expected));
+  const near = shown.filter((x) => Math.abs(x.actual - (x.expected as number)) <= 1.5 * step + 1e-9).length;
+  return shown.length >= 10 && near >= 0.8 * shown.length;
 }
 
 /** The column's formulas after the main one. */
@@ -1425,7 +1439,10 @@ function partialNote(d: Derived, exceptions: number): HTMLElement {
   const share = (100 * exceptions) / Math.max(1, d.checked_rows);
   const pct = share < 0.1 ? "less than 0.1%" : `${share < 10 ? share.toFixed(1) : Math.round(share)}%`;
   const rows = exceptions === 1 ? "1 row does" : `${exceptions.toLocaleString()} rows (${pct}) do`;
-  const why = fewExceptions(d)
+  const why = offByLastDigit(d)
+    ? "Most miss by one in the last digit, so the formula probably holds before rounding: an input is rounded " +
+      "in the file. They are not listed as suspicious rows."
+    : fewExceptions(d)
     ? "So few that they are probably typing or copy mistakes: each one is listed below" +
       // A formula of your own is not in the search's Suspicious rows.
       (state?.derived.some((f) => f.column === d.column && f.formula === d.formula)
