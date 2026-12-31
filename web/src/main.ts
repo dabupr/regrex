@@ -467,7 +467,7 @@ function renderColumnPanel() {
   ui.suggested.replaceChildren(
     ...(suggested.size ? [`Suggested to leave out (${suggested.size}, marked ⚑):`] : []),
     ...[...byReason].map(([why, cols]) => {
-      const shown = cols.slice(0, 4).flatMap((n, i) => [i ? ", " : "", el("code", {}, n)]);
+      const shown = cols.slice(0, 4).flatMap((n, i) => [i ? ", " : "", el("code", {}, shownName(n))]);
       const more = cols.length > 4 ? ` and ${cols.length - 4} more` : "";
       return el("span", { class: "reason" }, `${cols.length} with ${why}: `, ...shown, more, ".");
     }),
@@ -486,7 +486,7 @@ function renderColumnPanel() {
         { class: "column-group" },
         legend,
         ...g.columns.map((c) =>
-          el("label", { "data-name": c.toLowerCase() }, columnBox(c), " ", c, suggested.has(c) ? el("span", { class: "muted" }, " ⚑") : ""),
+          el("label", { "data-name": c.toLowerCase() }, columnBox(c), " ", shownName(c), suggested.has(c) ? el("span", { class: "muted" }, " ⚑") : ""),
         ),
       );
     }),
@@ -522,7 +522,7 @@ function renderColumnChoices() {
   ui.only.value = usable.includes(only) ? only : "";
   const own = ui.ownColumn.value;
   const all = state.info.columns.map((c) => c.name);
-  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, HIDDEN.test(c) ? `${c} (${columnLabel(c)})` : c)));
+  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, shownName(c))));
   if (all.includes(own)) ui.ownColumn.value = own;
 }
 
@@ -1847,6 +1847,11 @@ function columnLabel(name: string): string {
   if (what === "ratio") return `the fraction in ${column}`;
   if (what === "count") return `the count of items in ${column}`;
   return `${column} (${what})`;
+}
+
+/** A column's name with, for a number read out of a text column, what it is: `product#num (the number in product)`. */
+function shownName(name: string): string {
+  return HIDDEN.test(name) ? `${name} (${columnLabel(name)})` : name;
 }
 
 function someNames(names: string[]): string {
