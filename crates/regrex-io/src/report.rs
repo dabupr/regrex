@@ -1278,6 +1278,16 @@ impl ScanReport {
         stopped: &[usize],
     ) -> Self {
         let names = &loaded.table.names;
+        let text_relations = TextRelationJson::all(loaded);
+        // An approximation (`within 1`) of a column that a relation of the
+        // text gives on every row (`year = year of date`) is a curve
+        // through it, not a formula (#383).
+        let exactly = |d: &DerivedColumn| {
+            d.within.is_some()
+                && text_relations
+                    .iter()
+                    .any(|t| t.column == names[d.target] && t.matched_rows == t.checked_rows)
+        };
         ScanReport {
             schema_version: SCHEMA_VERSION,
             file: file.to_string(),
@@ -1298,13 +1308,14 @@ impl ScanReport {
                 .collect(),
             derived: relations(&loaded.table, derived)
                 .into_iter()
+                .filter(|(i, _)| !exactly(&derived[*i]))
                 .map(|(i, equivalent)| DerivedJson {
                     equivalent,
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
             not_found: not_found(&loaded.table, derived, stopped),
-            text_relations: TextRelationJson::all(loaded),
+            text_relations,
             rules: RuleJson::all(&loaded.table),
             placeholders: PlaceholderJson::all(&loaded.table),
             quick: None,
@@ -1413,6 +1424,23 @@ impl ScanReport {
         s
     }
 
+    /// The text relations, for [`ScanReport::to_text`].
+    fn text_relations_text(&self) -> String {
+        let mut s = String::new();
+        if !self.text_relations.is_empty() {
+            let _ = writeln!(s, "\nText relations:");
+            for r in &self.text_relations {
+                let rows = if r.matched_rows == r.checked_rows {
+                    String::new()
+                } else {
+                    format!(" ({}/{} rows)", r.matched_rows, r.checked_rows)
+                };
+                let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
+            }
+        }
+        s
+    }
+
     /// Plain-text table for terminals.
     pub fn to_text(&self) -> String {
         let mut s = String::new();
@@ -1490,6 +1518,7 @@ impl ScanReport {
         let _ = writeln!(s);
         if self.derived.is_empty() {
             let _ = writeln!(s, "No derived columns found.");
+            s += &self.text_relations_text();
             s += &self.rules_text();
             s += &self.near_misses_text();
             s += &self.trends_text();
@@ -1630,17 +1659,7 @@ impl ScanReport {
             let _ = writeln!(s, "\nCopies of other columns:");
             s += &copies_text(&copies);
         }
-        if !self.text_relations.is_empty() {
-            let _ = writeln!(s, "\nText relations:");
-            for r in &self.text_relations {
-                let rows = if r.matched_rows == r.checked_rows {
-                    String::new()
-                } else {
-                    format!(" ({}/{} rows)", r.matched_rows, r.checked_rows)
-                };
-                let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
-            }
-        }
+        s += &self.text_relations_text();
         s += &self.rules_text();
         if !self.placeholders.is_empty() {
             let _ = writeln!(s, "\nPlaceholders for missing values:");
