@@ -1867,13 +1867,6 @@ fn best_formula(
                     }
             }
         };
-        if std::env::var("DBGC").is_ok() {
-            eprintln!(
-                "DBGC {} {} {better}",
-                formula.display_with(&table.names),
-                matched.len()
-            );
-        }
         if better {
             *best = Some((formula, matched));
         }
