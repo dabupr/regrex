@@ -572,7 +572,7 @@ fn excel_string(text: &str) -> String {
 /// The sheet row of the first row of data: 2, below the header, plus the
 /// title lines above the header and the empty rows the sheet starts with.
 fn excel_row(loaded: &Loaded) -> usize {
-    loaded.sheet_origin.0 + loaded.lines_above_header + 2
+    loaded.sheet_origin.0 + loaded.lines_above_header + 2 + usize::from(loaded.second_header_line)
 }
 
 /// The row the Excel formulas of `exported` are written for: the number of
@@ -638,6 +638,7 @@ mod tests {
             lines_below_data: 0,
             sheet_origin: (0, 0),
             file_columns: Vec::new(),
+            second_header_line: false,
             formulas_without_values: Vec::new(),
         }
     }

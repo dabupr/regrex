@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A header on two lines, groups above names (`Sales,,Costs,` over `Q1,Q2,Q1,Q2`, or years), is joined in the column names (`Sales Q1`, `Costs 2025`) instead of giving `column3` and a row of text (`second_header_line` in the JSON) ([#404](https://github.com/dabupr/regrex/issues/404)).
 - Notes below the data (`Source: National Statistics Office`, `* 2014 provisional`) are left out and counted (`Notes below the data left out: 2`, `lines_below_data` in the JSON), so they no longer turn the first column into text ([#389](https://github.com/dabupr/regrex/issues/389)).
 - Rows that repeat the header, as files joined one after another have, are left out and counted (`Rows that repeat the header left out: 1`, `header_rows_left_out` in the JSON) instead of being read as rows of empty cells ([#387](https://github.com/dabupr/regrex/issues/387)).
 - A workbook whose formulas have no saved values, as a file written by a script has, now has them read and reported in column names (`net = qty * price`) instead of its columns being skipped as empty text (`formulas_without_values` in the JSON) ([#373](https://github.com/dabupr/regrex/issues/373)).

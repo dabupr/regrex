@@ -44,6 +44,10 @@ pub struct ScanReport {
     /// when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_below_data: usize,
+    /// Whether the header takes two lines, joined in the column names
+    /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub second_header_line: bool,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1380,6 +1384,7 @@ impl ScanReport {
             total_row_left_out: loaded.total_row_left_out,
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
+            second_header_line: loaded.second_header_line,
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
@@ -1536,6 +1541,9 @@ impl ScanReport {
         }
         if self.total_row_left_out {
             let _ = writeln!(s, "Last row left out: the totals of the rows above");
+        }
+        if self.second_header_line {
+            let _ = writeln!(s, "Header on two lines: the names join them");
         }
         if self.lines_below_data > 0 {
             let _ = writeln!(

@@ -95,6 +95,10 @@ pub struct Loaded {
     /// The position in the file of each column of `header`, when empty
     /// columns of the file were left out; empty when none was.
     pub file_columns: Vec<usize>,
+    /// Whether the header takes two lines, the first naming groups of
+    /// columns (`Sales,,Costs,`) and the second the columns (`Q1,Q2,Q1,Q2`),
+    /// joined in the names (`Sales Q1`).
+    pub second_header_line: bool,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -858,6 +862,71 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
+/// The header and rows of a table whose header takes two lines, as reports
+/// group their columns: `region,Sales,,Costs,` above `,Q1,Q2,Q1,Q2` gives
+/// `region`, `Sales Q1`, `Sales Q2`, `Costs Q1`, `Costs Q2`, and the rows
+/// below. `None` when the first row is data.
+///
+/// The first row is a second header line when it has no number, names at
+/// least two columns, and the columns it names hold numbers below it. A
+/// group name stands for the empty cells after it.
+fn with_second_header_line(header: &[String], rows: &TextRows) -> Option<(Vec<String>, TextRows)> {
+    if rows.len() < 3 || header.len() < 2 {
+        return None;
+    }
+    let first = rows.row(0);
+    let cell = |c: usize| first.get(c).unwrap_or("").trim();
+    let named: Vec<usize> = (0..header.len()).filter(|&c| !cell(c).is_empty()).collect();
+    let is_number =
+        |s: &str| parse_number_with(s, false).is_some() || parse_number_with(s, true).is_some();
+    // Years are labels there too: `Sales` over `2024,2025`.
+    let is_year =
+        |s: &str| s.len() == 4 && s.parse::<u32>().is_ok_and(|y| (1800..=2200).contains(&y));
+    if named.len() < 2
+        || named
+            .iter()
+            .any(|&c| is_number(cell(c)) && !is_year(cell(c)))
+    {
+        return None;
+    }
+    // The header must leave some of these columns unnamed or name a group
+    // over several of them, else the first row is just a row of text.
+    if !named.iter().any(|&c| header[c].trim().is_empty()) {
+        return None;
+    }
+    let below = (1..rows.len()).take(20);
+    let numbers_below = named.iter().all(|&c| {
+        let cells: Vec<&str> = below
+            .clone()
+            .map(|r| rows.row(r).get(c).unwrap_or("").trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        !cells.is_empty() && 2 * cells.iter().filter(|s| is_number(s)).count() > cells.len()
+    });
+    if !numbers_below {
+        return None;
+    }
+    let mut group = String::new();
+    let names = (0..header.len())
+        .map(|c| {
+            let top = header[c].trim();
+            if !top.is_empty() {
+                group = top.to_string();
+            }
+            match cell(c) {
+                "" => top.to_string(),
+                name if group.is_empty() => name.to_string(),
+                name => format!("{group} {name}"),
+            }
+        })
+        .collect();
+    let mut kept = TextRows::new();
+    for r in 1..rows.len() {
+        kept.push(rows.row(r).iter());
+    }
+    Some((names, kept))
+}
+
 /// Header names that tell the columns apart: an empty one is `column3`
 /// (counted from 1), and a repeated one gets `_2`, `_3`: two columns
 /// called `price` would make `total = price * price` out of a price and a
@@ -888,6 +957,10 @@ fn unique_header(header: Vec<String>) -> Vec<String> {
 }
 
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
+    let (header, rows, second_header_line) = match with_second_header_line(&header, &rows) {
+        Some((header, rows)) => (header, rows, true),
+        None => (header, rows, false),
+    };
     let header = unique_header(header);
     let mut table = Table::default();
     let mut skipped = Vec::new();
@@ -1005,6 +1078,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         lines_below_data,
         sheet_origin: (0, 0),
         file_columns,
+        second_header_line,
         formulas_without_values: Vec::new(),
     }
 }
@@ -1356,6 +1430,31 @@ mod tests {
             assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
             assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
         }
+    }
+
+    #[test]
+    fn a_header_on_two_lines_is_joined() {
+        let text = "region,Sales,,Costs,\n,Q1,Q2,Q1,Q2\nnorth,10,20,6,12\nsouth,30,40,18,24\neast,5,6,3,4\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(
+            loaded.header,
+            ["region", "Sales Q1", "Sales Q2", "Costs Q1", "Costs Q2"]
+        );
+        assert!(loaded.second_header_line);
+        assert_eq!(loaded.rows.len(), 3);
+        // Years label the columns as well.
+        let text =
+            "shop,Sales,,Costs,\n,2024,2025,2024,2025\na,10,20,6,12\nb,30,40,18,24\nc,5,6,3,4\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(
+            loaded.header[1..],
+            ["Sales 2024", "Sales 2025", "Costs 2024", "Costs 2025"]
+        );
+        // A first row of text in a table with text columns is a row.
+        let text = "name,city,age\nAnn,Paris,30\nBob,Rome,40\nCid,Oslo,50\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(!loaded.second_header_line);
+        assert_eq!(loaded.rows.len(), 3);
     }
 
     #[test]
