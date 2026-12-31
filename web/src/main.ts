@@ -218,15 +218,7 @@ async function loadSheet(
 
 async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?: { name: string; bytes: ArrayBuffer }) {
   showError(null);
-  // A search still running on the file shown stops, and its results go.
-  if (scanStop) {
-    scanStop("replaced");
-    ui.scan.disabled = false;
-    ui.download.disabled = false;
-    ui.download.title = "";
-    ui.progress.hidden = true;
-    ui.progressLive.replaceChildren();
-  }
+  abandonScan();
   // A large file takes seconds to read: say so, or the page seems to ignore it.
   const busy = setTimeout(() => {
     ui.reading.textContent = `Reading ${name} (${megabytes(bytes.byteLength)})…`;
@@ -272,6 +264,17 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
     ui.reading.hidden = true;
     ui.drop.classList.remove("busy");
   }
+}
+
+/** Stops a search still running on the file shown, without its results. */
+function abandonScan() {
+  if (!scanStop) return;
+  scanStop("replaced");
+  ui.scan.disabled = false;
+  ui.download.disabled = false;
+  ui.download.title = "";
+  ui.progress.hidden = true;
+  ui.progressLive.replaceChildren();
 }
 
 /** A file size as people read it: "18 MB", "640 kB". */
@@ -2151,7 +2154,7 @@ let hiddenByBack: HTMLElement[] = [];
 
 /** Back to the start page, to open another file; a running search stops. */
 function showStart() {
-  scanStop?.();
+  abandonScan();
   hiddenByBack = [ui.data, ui.results, ui.suspicious, ui.rechecked].filter((part) => !part.hidden);
   for (const part of [ui.data, ui.progress, ui.results, ui.suspicious, ui.rechecked]) part.hidden = true;
   ui.start.hidden = false;
