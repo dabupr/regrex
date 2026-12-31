@@ -364,7 +364,14 @@ impl Writer<'_> {
             Target::Python => format!("df[{}]", py_string(header)),
             Target::Excel => format!(
                 "{}{}",
-                column_letters(position + self.loaded.sheet_origin.1),
+                column_letters(
+                    self.loaded
+                        .file_columns
+                        .get(position)
+                        .copied()
+                        .unwrap_or(position)
+                        + self.loaded.sheet_origin.1
+                ),
                 excel_row(self.loaded)
             ),
         })
@@ -630,6 +637,7 @@ mod tests {
             header_rows_left_out: 0,
             lines_below_data: 0,
             sheet_origin: (0, 0),
+            file_columns: Vec::new(),
             formulas_without_values: Vec::new(),
         }
     }

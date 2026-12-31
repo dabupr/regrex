@@ -92,6 +92,9 @@ pub struct Loaded {
     /// cell with a value is B2, `(0, 0)` for other files. The header is
     /// `lines_above_header` rows below it.
     pub sheet_origin: (usize, usize),
+    /// The position in the file of each column of `header`, when empty
+    /// columns of the file were left out; empty when none was.
+    pub file_columns: Vec<usize>,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -865,7 +868,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
     let mut converted = Vec::new();
-    let (header, rows) = without_blank_columns(header, rows);
+    let (header, rows, file_columns) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
     let lines_below_data = notes_below(&rows, header.len());
@@ -976,6 +979,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         header_rows_left_out,
         lines_below_data,
         sheet_origin: (0, 0),
+        file_columns,
         formulas_without_values: Vec::new(),
     }
 }
@@ -1107,7 +1111,12 @@ pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRow
 
 /// `header` and `rows` without the columns that have no name and no
 /// value, such as the one a comma at the end of every line makes.
-fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, TextRows) {
+/// Also gives the position in the file of each column kept, when some are
+/// left out (empty otherwise).
+fn without_blank_columns(
+    header: Vec<String>,
+    rows: TextRows,
+) -> (Vec<String>, TextRows, Vec<usize>) {
     let blank = |c: usize| {
         let h = header[c].trim();
         (h.is_empty() || h == format!("column{}", c + 1))
@@ -1117,13 +1126,17 @@ fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, T
     };
     let keep: Vec<usize> = (0..header.len()).filter(|&c| !blank(c)).collect();
     if keep.len() == header.len() || keep.is_empty() {
-        return (header, rows);
+        return (header, rows, Vec::new());
     }
     let mut kept = TextRows::new();
     for r in rows.iter() {
         kept.push(keep.iter().map(|&c| r.get(c).unwrap_or("")));
     }
-    (keep.iter().map(|&c| header[c].clone()).collect(), kept)
+    (
+        keep.iter().map(|&c| header[c].clone()).collect(),
+        kept,
+        keep,
+    )
 }
 
 #[cfg(test)]
