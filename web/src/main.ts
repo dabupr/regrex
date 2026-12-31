@@ -1588,11 +1588,16 @@ function derivedCard(d: Derived): HTMLElement {
             ? `${exceptions} rows follow another formula${wrong ? `, ${wrong} of them neither` : ""}${more}`
             : `${exceptions === 1 ? "1 row breaks" : `${exceptions} rows break`} the rule${more}`,
         ),
+        // On a phone the table scrolls by itself, not the whole page.
         el(
-          "table",
-          {},
-          el("thead", {}, el("tr", {}, el("th", {}, "Row"), el("th", {}, "In the file"), el("th", {}, "Formula gives"), el("th", {}, "Likely mistake"))),
-          el("tbody", {}, ...rows),
+          "div",
+          { class: "table-scroll" },
+          el(
+            "table",
+            {},
+            el("thead", {}, el("tr", {}, el("th", {}, "Row"), el("th", {}, "In the file"), el("th", {}, "Formula gives"), el("th", {}, "Likely mistake"))),
+            el("tbody", {}, ...rows),
+          ),
         ),
       ),
     );
