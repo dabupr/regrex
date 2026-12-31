@@ -86,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python: a DataFrame column of numbers with a few empty cells is no longer left out as text by `check`, `fit_shape`, `evaluate` and `Regressor` ([#377](https://github.com/dabupr/regrex/issues/377)).
 - MCP: calling a tool that doesn't exist names the tools there are ([#365](https://github.com/dabupr/regrex/issues/365)).
 - A formula's text has as many digits as it needs to give back its own values: `h = 0.0166667 * start - 485094` on dates held on no row when checked as written (or from a saved report), and is now `0.0166666667 * start - 485094`. Six digits stay where they are enough ([#358](https://github.com/dabupr/regrex/issues/358)).
 - A fast look at very many rows is twice as fast (#290): the fits of a shape on tiny samples are compared on a spread of 20,000 rows, not all of them, and the rows a formula matches are counted with the compiled formula a block at a time. On 500,000 rows: `--depth fast` 6.7 s → 3.1 s, a normal scan 8 s → 4.2 s, `--progressive` 14 s → 6.1 s, with the same results (also on two 300,000-row files).

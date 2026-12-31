@@ -565,3 +565,13 @@ def test_units_in_the_column_names_of_a_table_are_read_as_in_a_file():
     assert report["derived"][0]["formula"] in ("0.21 * net", "4.7619 * vat")
     assert regrex.check(data, "vat = rate * net")["formula"] == "0.21 * net"
     assert regrex.check(data, "vat (EUR)", "0.21 * net")["matched_rows"] == 10
+
+
+def test_a_column_with_empty_cells_is_kept():
+    # 5 of 30 cells empty: still a column of numbers, not text (#377).
+    pd = pytest.importorskip("pandas")
+    price = [float("nan") if i % 7 == 0 else 2 + 1.5 * i for i in range(30)]
+    df = pd.DataFrame({"name": ["x"] * 30, "price": price})
+    df["total"] = df.price * 2
+    assert sorted(regrex._columns(df)) == ["price", "total"]
+    assert regrex.check(df, "total = 2 * price")["matched_rows"] == 25

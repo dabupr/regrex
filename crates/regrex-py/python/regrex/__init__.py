@@ -224,6 +224,16 @@ def _values(column: Any) -> "list[float]":
     return [_float(v) for v in column]
 
 
+def _is_missing(v: Any) -> bool:
+    """Whether a cell is empty: None, NaN, pandas' NA or NaT."""
+    if v is None:
+        return True
+    try:
+        return bool(v != v)
+    except Exception:  # pd.NA compares to nothing
+        return True
+
+
 def _columns(data: Any) -> "dict[str, list[float]]":
     """The numeric columns of ``data``, named as a file would name them:
     ``vat (EUR)`` is the column ``vat`` (see :func:`_header_units`)."""
@@ -257,11 +267,20 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
         # pandas and polars DataFrames
         out = {}
         for name in data.columns:
-            values = _values(data[name])
-            # Skip text columns: keep columns where most values are numbers.
-            numeric = sum(1 for v in values if not math.isnan(v))
-            if values and numeric >= 0.9 * len(values):
-                out[str(name)] = values
+            column = data[name]
+            values = _values(column)
+            if not values:
+                continue
+            # A column of numbers is kept with its empty cells (NaN); a column
+            # of objects only when most of its filled cells are numbers, so
+            # text columns are left out.
+            kind = getattr(getattr(column, "dtype", None), "kind", "O")
+            if kind not in "biuf":
+                filled = sum(1 for v in column if not _is_missing(v))
+                numeric = sum(1 for v in values if not math.isnan(v))
+                if not filled or numeric < 0.9 * filled:
+                    continue
+            out[str(name)] = values
         return out
     if isinstance(data, Mapping):
         return {str(k): _values(vs) for k, vs in data.items()}
