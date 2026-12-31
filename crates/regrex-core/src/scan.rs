@@ -959,6 +959,41 @@ pub(crate) fn explain_column_skipping(
     explain_column_events(table, target, config, skip, &|_| {}).found
 }
 
+/// The formula found for `target` checked on every row where its own
+/// columns have values (#280): the search only used the rows where all
+/// the inputs it tried have one, so an empty cell in a column the formula
+/// doesn't use left its row out. The column is searched again with only
+/// the formula's inputs; `None` unless that gives the same formula on
+/// more rows.
+fn on_all_its_rows(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    skip: &[bool],
+    found: &DerivedColumn,
+) -> Option<DerivedColumn> {
+    if found.regime.is_some() || found.copy || config.search.stop.is_stopped() {
+        return None;
+    }
+    let mut used = found.inputs.clone();
+    for o in found.other.iter().chain(&found.more) {
+        used.extend(o.formula.vars());
+    }
+    let y = &table.columns[target];
+    let present = (0..table.n_rows())
+        .filter(|&r| y[r].is_finite() && used.iter().all(|&c| table.columns[c][r].is_finite()))
+        .count();
+    if present <= found.checked {
+        return None;
+    }
+    let only: Vec<bool> = (0..table.columns.len())
+        .map(|c| skip.get(c).copied().unwrap_or(false) || c != target && !used.contains(&c))
+        .collect();
+    let mut ignored = Vec::new();
+    let again = explain_column_inner(table, target, config, &only, &|_| {}, &mut ignored)?;
+    (again.formula_text == found.formula_text && again.checked > found.checked).then_some(again)
+}
+
 /// [`explain_column_skipping`] that also keeps the formulas it rejects
 /// ([`NearMiss`]) and tells `on_event` what it is doing.
 fn explain_column_events(
@@ -969,7 +1004,12 @@ fn explain_column_events(
     on_event: &dyn Fn(ScanEvent),
 ) -> Explanation {
     let mut near_misses = Vec::new();
-    let found = explain_column_inner(table, target, config, skip, on_event, &mut near_misses);
+    let mut found = explain_column_inner(table, target, config, skip, on_event, &mut near_misses);
+    if let Some(d) = &found {
+        if let Some(wider) = on_all_its_rows(table, target, config, skip, d) {
+            found = Some(wider);
+        }
+    }
     near_misses.sort_by(|a: &NearMiss, b: &NearMiss| {
         b.matched
             .cmp(&a.matched)
@@ -4030,6 +4070,35 @@ mod tests {
         for t in ["4 + 2 * (x div 128)", "log(x) + 1", "sqrt(x) - 12"] {
             assert!(!wiggly(&parse(t)), "{t}");
         }
+    }
+
+    #[test]
+    fn an_empty_cell_in_a_column_the_formula_does_not_use_keeps_its_row() {
+        // #280: `total = net + tax`, and a `note` number with gaps.
+        let net: Vec<f64> = (0..200).map(|i| 10.0 + ((i * 37) % 91) as f64).collect();
+        let tax: Vec<f64> = net
+            .iter()
+            .map(|n| (n * 0.21 * 100.0).round() / 100.0)
+            .collect();
+        let total: Vec<f64> = net.iter().zip(&tax).map(|(n, t)| n + t).collect();
+        let note: Vec<f64> = (0..200)
+            .map(|i| {
+                if i % 20 == 3 {
+                    f64::NAN
+                } else {
+                    ((i * 13) % 7) as f64
+                }
+            })
+            .collect();
+        let table = Table {
+            names: vec!["net".into(), "tax".into(), "note".into(), "total".into()],
+            columns: vec![net, tax, note, total],
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 3, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "net + tax");
+        assert_eq!((d.matched, d.checked), (200, 200));
     }
 
     #[test]
