@@ -835,7 +835,7 @@ mod tests {
                 .contains("_number(df[\"rate\"])"),
             "{python:?}"
         );
-        let text = render(&[python.clone()], Target::Python, "p");
+        let text = render(std::slice::from_ref(python), Target::Python, "p");
         assert!(
             text.contains("def _number(") && text.contains("import pandas as pd"),
             "{text}"
