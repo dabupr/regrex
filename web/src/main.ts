@@ -4,6 +4,7 @@ import { Engine } from "./engine";
 import { groups, loadChoice, saveChoice, suggestions } from "./columns";
 import { colorize, columnColor, columnName, setColumns } from "./colors";
 import { EXAMPLES, type Example } from "./examples";
+import { zipEntries } from "./zip";
 import { columnarFormat, readColumnar } from "./formats";
 import type {
   DatasetInfo,
@@ -2151,8 +2152,29 @@ async function readFile(file: File, second?: File) {
     }
   }
   applyExampleAdvanced(undefined);
-  const other = second && { name: second.name, bytes: await second.arrayBuffer() };
-  await openFile(file.name, await file.arrayBuffer(), undefined, other);
+  try {
+    const first = await unpacked(file.name, await file.arrayBuffer());
+    const other = second && (await unpacked(second.name, await second.arrayBuffer()));
+    await openFile(first.name, first.bytes, undefined, other);
+  } catch (e) {
+    showError(`Could not open ${file.name}: ${(e as Error).message}.`);
+  }
+}
+
+/**
+ * A file as it is, or for a ZIP archive the data file inside it (the
+ * largest, when there are several).
+ */
+async function unpacked(name: string, bytes: ArrayBuffer): Promise<{ name: string; bytes: ArrayBuffer }> {
+  if (!name.toLowerCase().endsWith(".zip")) return { name, bytes };
+  const entries = zipEntries(bytes);
+  const data = entries.filter((e) => !unsupportedExtension(e.name) && !e.name.toLowerCase().endsWith(".zip"));
+  if (!data.length) {
+    const has = entries.slice(0, 5).map((e) => e.name.split("/").pop()).join(", ");
+    throw new Error(entries.length ? `it holds no data file, only ${has}${entries.length > 5 ? "…" : ""}` : "it is empty");
+  }
+  const chosen = data.reduce((a, b) => (b.size > a.size ? b : a));
+  return { name: chosen.name.split("/").pop()!, bytes: await chosen.read() };
 }
 
 /** Files dropped on the page: one is opened, two are opened together, their rows matched. */
@@ -2296,7 +2318,12 @@ async function openUrl(link: string) {
   }
   // A link without an extension, such as an export URL, is read as CSV.
   if (ext) name = name.replace(/\.[^.]+$/, ".csv");
-  await openFile(name, bytes);
+  try {
+    const file = await unpacked(name, bytes);
+    await openFile(file.name, file.bytes);
+  } catch (e) {
+    showError(`Could not open ${name}: ${(e as Error).message}.`);
+  }
 }
 
 /**

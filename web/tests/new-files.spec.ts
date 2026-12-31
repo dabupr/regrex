@@ -290,3 +290,17 @@ test("a browser without JavaScript is told that Regrex needs it", async ({ brows
   }
   await context.close();
 });
+
+test("a ZIP or gzip file opens the data file inside it", async ({ page }) => {
+  const fixture = (name: string) => fileURLToPath(new URL(`fixtures/${name}`, import.meta.url));
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fixture("orders.zip"));
+  await expect(page.locator("#file-name")).toHaveText("orders.csv");
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns");
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fixture("orders.csv.gz"));
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns");
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fixture("docs.zip"));
+  await expect(page.getByRole("alert")).toContainText("Could not open docs.zip: it holds no data file, only a.pdf, b.docx.");
+});
