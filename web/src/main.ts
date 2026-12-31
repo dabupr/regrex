@@ -84,6 +84,7 @@ const ui = {
   settingsSummary: $("settings-summary"),
   settingsPanel: $<HTMLDetailsElement>("settings"),
   only: $<HTMLSelectElement>("only"),
+  wideNote: $("wide-note"),
   operators: $("operators"),
   reset: $<HTMLButtonElement>("reset"),
   advancedFields: $("advanced-fields"),
@@ -495,6 +496,22 @@ function syncColumnBoxes() {
   }
   const n = state.info.columns.length;
   ui.columnsSummary.textContent = `(${n - state.ignored.size} of ${n})`;
+  renderWideNote();
+}
+
+/** Ticked columns above which a full search takes minutes. */
+const WIDE_SEARCH = 150;
+
+/** On a wide file, how to make the search quicker, before it starts. */
+function renderWideNote() {
+  if (!state) return;
+  const ticked = state.info.columns.length - state.ignored.size;
+  const slow = ticked > WIDE_SEARCH && settings.profile !== "fast" && !ui.only.value;
+  ui.wideNote.hidden = !slow;
+  if (slow)
+    ui.wideNote.textContent =
+      `With ${ticked.toLocaleString()} columns, the search can take several minutes. To make it quicker, untick the ` +
+      "columns that are not data under Columns to scan, or in Search settings choose Fast or explain only one column.";
 }
 
 /** The "Columns to scan" panel: filter, tick or untick all, suggestions, groups by prefix. */
@@ -597,6 +614,7 @@ function updateSettings(change: Partial<Settings>) {
   if (change.advanced) userAdvanced = null;
   saveSettings(userAdvanced ? { ...settings, advanced: userAdvanced } : settings);
   renderSettings();
+  renderWideNote();
 }
 
 function applyExampleAdvanced(advanced: Partial<Settings["advanced"]> | undefined) {
@@ -2334,6 +2352,7 @@ for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="sou
   radio.addEventListener("change", () => updateSettings({ source: radio.value as Source }));
 }
 ui.domain.addEventListener("change", () => updateSettings({ domain: ui.domain.value }));
+ui.only.addEventListener("change", renderWideNote);
 void engine.domains().then((domains) => {
   ui.domain.append(...domains.map((d) => el("option", { value: d.id, title: d.description }, d.name)));
   // A saved domain that no longer exists falls back to every domain.

@@ -245,3 +245,14 @@ test("a pasted link, or ?url= in the address, downloads the file and opens it", 
   await page.goto("./?url=" + encodeURIComponent("https://data.example.org/sales.csv"));
   await expect(page.locator("#file-name")).toHaveText("sales.csv");
 });
+
+test("a file with hundreds of columns says how to make the search quicker", async ({ page }) => {
+  await page.goto("./");
+  const header = Array.from({ length: 200 }, (_, i) => `c${i}`).join(",");
+  const rows = Array.from({ length: 12 }, (_, r) => Array.from({ length: 200 }, (_, i) => (r * 31 + i * 17) % 97).join(",")).join("\n");
+  await open(page, "wide.csv", `${header}\n${rows}\n`);
+  await expect(page.locator("#wide-note")).toContainText("With 200 columns, the search can take several minutes");
+  await page.locator("#settings > summary").click();
+  await page.locator("#only").selectOption("c5");
+  await expect(page.locator("#wide-note")).toBeHidden();
+});
