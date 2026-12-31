@@ -1,0 +1,34 @@
+import { expect, test } from "@playwright/test";
+
+const open = (page: import("@playwright/test").Page, name: string, text: string | Buffer) =>
+  page.locator("#file").setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.isBuffer(text) ? text : Buffer.from(text) });
+
+test("a number read out of a text column is not counted or listed as a column of its own", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const [kg, per] = [((i * 37) % 23) + 1, ((i * 11) % 7) + 2];
+    return `P${i},${kg} kg,${per} €/kg,${kg * per}`;
+  }).join("\n");
+  await open(page, "units.csv", `product,weight,price_per_kg,price\n${rows}\n`);
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns, 1 text");
+  await expect(page.locator("#structure")).toContainText("In order of the number in product");
+  await expect(page.locator("#preview thead")).toContainText("numbers in €/kg");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await expect(page.locator("#results")).not.toContainText("product#num");
+});
+
+test("a file with only a header, or that is not a table, says so", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "empty.csv", "a,b,c\n");
+  await expect(page.getByRole("alert")).toContainText("The file has a header but no rows of data.");
+  await open(page, "photo.csv", Buffer.from(Array.from({ length: 2000 }, (_, i) => i % 256)));
+  await expect(page.getByRole("alert")).toContainText("This is not a table");
+});
+
+test("the file summary counts in the singular and with thousands separators", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 1200 }, (_, i) => `${i}`).join("\n");
+  await open(page, "one.csv", `x\n${rows}\n`);
+  await expect(page.locator("#file-summary")).toHaveText("1,200 rows, 1 numeric column");
+});

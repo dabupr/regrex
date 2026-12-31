@@ -230,7 +230,18 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
         }
       }
     }
-    if (info.columns.length === 0) throw new Error("No numeric columns found in this file.");
+    if (info.preview.length === 0) throw new Error("The file has a header but no rows of data.");
+    if (info.columns.length === 0) {
+      // A PDF, an image or a Word file has bytes that a text file never has.
+      const ext = name.toLowerCase().split(".").pop() ?? "";
+      const binaryFormat = ["xlsx", "xlsm", "xlsb", "xls", "ods", "gz"].includes(ext) || columnarFormat(name, bytes);
+      const zero = new Uint8Array(bytes, 0, Math.min(4096, bytes.byteLength)).includes(0);
+      throw new Error(
+        zero && !binaryFormat
+          ? "This is not a table: open a CSV, TSV, Excel, JSON, Parquet, Arrow or SQLite file."
+          : "No numeric columns found in this file.",
+      );
+    }
     const suggested = suggestions(info);
     const ignored =
       loadChoice(name, info) ?? new Set([...suggested].filter(([, s]) => s.untick).map(([n]) => n));
@@ -268,7 +279,11 @@ function renderData() {
   const title = above
     ? `. ${above} ${above === 1 ? "line" : "lines"} above the header ${above === 1 ? "was" : "were"} left out (a title or a note)`
     : "";
-  ui.fileSummary.textContent = `${info.rows} rows, ${info.columns.length} numeric columns${text}${title}`;
+  // A number read out of a text column is not one more column of the file.
+  const numeric = info.columns.filter((c) => !HIDDEN.test(c.name)).length;
+  ui.fileSummary.textContent =
+    `${info.rows.toLocaleString("en-US")} ${info.rows === 1 ? "row" : "rows"}, ` +
+    `${numeric} numeric ${numeric === 1 ? "column" : "columns"}${text}${title}`;
 
   ui.sheetWrap.hidden = info.sheets.length < 2;
   ui.sheetLabel.textContent = columnarFormat(name, state.bytes) === "sqlite" ? "Table" : "Sheet";
@@ -311,7 +326,7 @@ function renderStructure() {
   if (structure.groups.length)
     items.push(chip("Rows grouped by", structure.groups.join(", "), "Each group is a separate sequence, such as one track of one line."));
   if (structure.order)
-    items.push(chip("In order of", structure.order, "Formulas between consecutive rows are looked for along this column."));
+    items.push(chip("In order of", columnLabel(structure.order), "Formulas between consecutive rows are looked for along this column."));
   if (types.length)
     items.push(chip("Types", types.join(", "), "A formula may change with the value of these columns, such as a product type."));
   ui.structure.replaceChildren(...items);
@@ -1728,11 +1743,28 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
     const why = stopped.why === "time" ? "The time limit was reached" : "The search was stopped";
     notes.push(`${why} before checking ${stopped.skipped.length} of the columns: ${someNames(stopped.skipped)}.`);
   }
-  if (rest.length) notes.push(`No formula found for: ${someNames(rest)}.`);
+  // A number read out of a text column, such as the 1234 of SIG1234, is not
+  // a column the visitor expects a formula for.
+  const missed = rest.filter((c) => !HIDDEN.test(c));
+  if (missed.length) notes.push(`No formula found for: ${someNames(missed)}.`);
   ui.independent.textContent = notes.join(" ");
 }
 
 /** Up to 20 column names, and how many more: a wide file has hundreds. */
+/** A number read out of a text column: `code#num` from `SIG1234`, see regrex-io's hidden.rs. */
+const HIDDEN = /^(.+)#(num|ratio|x|y|z|count)$/;
+
+/** A column's name as a visitor knows it: `product#num` is "the number in product". */
+function columnLabel(name: string): string {
+  const m = HIDDEN.exec(name);
+  if (!m) return name;
+  const [, column, what] = m;
+  if (what === "num") return `the number in ${column}`;
+  if (what === "ratio") return `the fraction in ${column}`;
+  if (what === "count") return `the count of items in ${column}`;
+  return `${column} (${what})`;
+}
+
 function someNames(names: string[]): string {
   const shown = 20;
   if (names.length <= shown + 2) return names.join(", ");
