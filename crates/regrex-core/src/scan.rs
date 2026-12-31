@@ -1802,8 +1802,20 @@ fn best_formula(
                 matched.len() > m.len()
                     || matched.len() == m.len() && {
                         let (new_exact, old_exact) = (exact(&formula, &matched), exact(f, m));
-                        new_exact && !old_exact
-                            || new_exact == old_exact && formula.complexity() < f.complexity()
+                        // A plain difference of columns (`vat = gross - net`)
+                        // only restates the sum of another column (`gross =
+                        // net + vat`): a formula of fewer of them that holds
+                        // on as many rows (`vat = 0.21 * net`) says more.
+                        let restates = |a: &Expr, b: &Expr| {
+                            restates_a_sum(a)
+                                && b.vars().len() < a.vars().len()
+                                && short_constants(b)
+                        };
+                        restates(f, &formula)
+                            || !restates(&formula, f)
+                                && (new_exact && !old_exact
+                                    || new_exact == old_exact
+                                        && formula.complexity() < f.complexity())
                     }
             }
         };
@@ -1905,6 +1917,30 @@ fn best_formula(
         {
             for c in crate::search::decompose_search(&x, &y, &config.search) {
                 consider(remap_vars(&c.expr, candidates_cols), &mut best);
+            }
+        }
+    }
+    // A plain difference of columns (`vat = gross - net`) hides any
+    // formula of fewer of them that is only within rounding (`vat = 0.21 *
+    // net`): search again without each column of it in turn.
+    if let Some((f, _)) = best.as_ref().filter(|(f, _)| restates_a_sum(f)) {
+        let used = f.vars();
+        for &left_out in &used {
+            if config.search.stop.is_stopped() {
+                break;
+            }
+            let fewer: Vec<usize> = candidates_cols
+                .iter()
+                .copied()
+                .filter(|&c| c != left_out)
+                .collect();
+            if fewer.is_empty() {
+                continue;
+            }
+            for subset in subsets(&rows, config.subset_rows, 1) {
+                for formula in search_rows(table, &fewer, target, &subset, config) {
+                    consider(formula, &mut best);
+                }
             }
         }
     }
@@ -2829,12 +2865,9 @@ fn count_matching(
     (matched >= need).then_some(matched)
 }
 
-/// How far the rounding of its inputs can move a sum or difference: `a + b`,
-/// with `a` and `b` given to 3 decimals, can be off by 0.001 from the sum
-/// of the values before rounding (`c`, rounded to 3 decimals itself). Zero
-/// for any other formula, whose rounding is taken in by the column's own,
-/// and for whole-number inputs.
-fn input_rounding(formula: &Expr, table: &Table) -> f64 {
+/// The coefficient of each input of `formula`, when it is linear in its
+/// inputs (`a + b`, `0.21 * net`, `c - 2 * a`), or `None`.
+fn linear_coefficients(formula: &Expr) -> Option<Vec<(usize, f64)>> {
     // The coefficient of each input in `e`, times `k`, or `None` when `e`
     // is not linear in the inputs.
     fn coefficients(e: &Expr, k: f64, out: &mut Vec<(usize, f64)>) -> Option<()> {
@@ -2870,14 +2903,63 @@ fn input_rounding(formula: &Expr, table: &Table) -> f64 {
         }
     }
     let mut found = Vec::new();
+    coefficients(formula, 1.0, &mut found)?;
+    Some(found)
+}
+
+/// Whether every constant of `e` is written with at most three
+/// significant digits (`0.21`, `1.5`, `100`), as a rate or a price is: a
+/// fit within rounding (`0.826447 * gross`) has more.
+fn short_constants(e: &Expr) -> bool {
+    match e {
+        Expr::Const(c) => {
+            if *c == 0.0 || !c.is_finite() {
+                return c.is_finite();
+            }
+            let digits = 10f64.powi(2 - c.abs().log10().floor() as i32);
+            ((c * digits).round() / digits - c).abs() <= 1e-9 * c.abs()
+        }
+        Expr::Param(_) => false,
+        Expr::Unary(_, a) => short_constants(a),
+        Expr::Binary(_, a, b) => short_constants(a) && short_constants(b),
+        _ => true,
+    }
+}
+
+/// Whether `formula` is a plain difference of columns with no constant
+/// (`vat = gross - net`): it only restates another column's sum (`gross =
+/// net + vat`). A plain sum (`gross = net + vat`) is the total itself.
+fn restates_a_sum(formula: &Expr) -> bool {
+    fn has_const(e: &Expr) -> bool {
+        match e {
+            Expr::Const(_) | Expr::Param(_) => true,
+            Expr::Unary(_, a) => has_const(a),
+            Expr::Binary(_, a, b) => has_const(a) || has_const(b),
+            _ => false,
+        }
+    }
+    !has_const(formula)
+        && linear_coefficients(formula).is_some_and(|c| {
+            c.len() >= 2
+                && c.iter().all(|&(_, w)| w.abs() == 1.0)
+                && c.iter().any(|&(_, w)| w == -1.0)
+        })
+}
+
+/// How far the rounding of its inputs can move a sum or difference: `a + b`,
+/// with `a` and `b` given to 3 decimals, can be off by 0.001 from the sum
+/// of the values before rounding (`c`, rounded to 3 decimals itself). Zero
+/// for any other formula, whose rounding is taken in by the column's own,
+/// and for whole-number inputs.
+fn input_rounding(formula: &Expr, table: &Table) -> f64 {
     // Only plain sums and differences of two columns: a fitted coefficient
     // can take in the rounding itself, and would let a loose fit through,
     // and the rounding of three or more columns to one decimal (iris) is
     // enough for chance sums to hold on half the rows.
-    if coefficients(formula, 1.0, &mut found).is_none()
-        || found.len() != 2
-        || found.iter().any(|&(_, w)| w.abs() != 1.0)
-    {
+    let Some(found) = linear_coefficients(formula) else {
+        return 0.0;
+    };
+    if found.len() != 2 || found.iter().any(|&(_, w)| w.abs() != 1.0) {
         return 0.0;
     }
     found
@@ -4938,6 +5020,32 @@ mod tests {
         let y = found.iter().find(|d| d.target == 3).expect("y");
         assert!(y.formula_text.contains("sqrt"), "{texts:?}");
         assert!(y.matched as f64 >= 0.97 * n as f64, "{texts:?}");
+    }
+
+    #[test]
+    fn a_rate_is_reported_besides_the_total() {
+        // net, vat = 0.21 * net to cents, gross = net + vat: vat = gross -
+        // net only restates the total; the rate is what tells.
+        let net: Vec<f64> = (0..40)
+            .map(|i| 5.0 + ((i * 7919) % 49500) as f64 / 100.0)
+            .collect();
+        let vat: Vec<f64> = net.iter().map(|n| (n * 21.0).round() / 100.0).collect();
+        let gross: Vec<f64> = net
+            .iter()
+            .zip(&vat)
+            .map(|(n, v)| ((n + v) * 100.0).round() / 100.0)
+            .collect();
+        let table = Table {
+            names: vec!["net".into(), "vat".into(), "gross".into()],
+            columns: vec![net, vat, gross],
+            decimals: vec![Some(2); 3],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let vat = found.iter().find(|d| d.target == 1).expect("vat");
+        assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
+        assert!(texts.contains(&"net + vat"), "{texts:?}");
     }
 
     #[test]
