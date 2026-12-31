@@ -84,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP: calling a tool that doesn't exist names the tools there are ([#365](https://github.com/dabupr/regrex/issues/365)).
 - A formula's text has as many digits as it needs to give back its own values: `h = 0.0166667 * start - 485094` on dates held on no row when checked as written (or from a saved report), and is now `0.0166666667 * start - 485094`. Six digits stay where they are enough ([#358](https://github.com/dabupr/regrex/issues/358)).
 - A fast look at very many rows is twice as fast (#290): the fits of a shape on tiny samples are compared on a spread of 20,000 rows, not all of them, and the rows a formula matches are counted with the compiled formula a block at a time. On 500,000 rows: `--depth fast` 6.7 s → 3.1 s, a normal scan 8 s → 4.2 s, `--progressive` 14 s → 6.1 s, with the same results (also on two 300,000-row files).
 - Scans of many rows no longer slow down with the square of the rows (#290): finding a column's most common value and the cut that tells two groups of rows apart read every row again for each value. On 500,000 rows with `c = a * b + 1`, a scan took 62 s and takes 8 s, and the progressive search (the MCP default with a time limit) took 180 s and takes 14 s, with the same results. A fit that misses too many rows to beat the best so far also stops being counted.

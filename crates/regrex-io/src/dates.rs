@@ -170,11 +170,22 @@ pub(crate) fn with_dates(loaded: &Loaded, d: &DerivedColumn) -> Option<String> {
         .filter_map(|((_, k), a)| k.map(|k| a * origin(k)))
         .sum();
     let target_origin = target_kind.map_or(0.0, origin);
-    let constant = linear(&at_origin) - target_origin;
+    let mut constant = linear(&at_origin) - target_origin;
     // Dates that cancel out (`issued + 30`, `dropoff - pickup`) read well.
     let shift = from_dates - target_origin;
     if shift.abs() <= 1e-6 * target_origin.abs().max(1.0) {
         return None;
+    }
+    // A date computed from numbers alone starts on the date it is at 0:
+    // `2025-01-02 + 1 day * n` rather than `2025-01-03 + 1 day * n − 1 day`.
+    let mut first = first;
+    if let Some(k) = target_kind.filter(|_| date_columns.iter().all(|&(c, _)| c == d.target)) {
+        let minutes = constant * 1440.0 / k.per_day();
+        let whole = if with_time { 1.0 } else { 1440.0 };
+        if ((minutes / whole).round() * whole - minutes).abs() < 1e-6 {
+            first += (minutes / whole).round() * whole;
+            constant = 0.0;
+        }
     }
     let day = civil_text((first / 1440.0).floor() as i64);
     let date = if with_time {
@@ -215,11 +226,20 @@ pub(crate) fn with_dates(loaded: &Loaded, d: &DerivedColumn) -> Option<String> {
         terms.push((constant, None));
     }
     let unit_name = target_unit.map(|(name, _)| name);
+    let one = |u: &str| {
+        if u == "days" {
+            "day".to_string()
+        } else {
+            u.to_string()
+        }
+    };
     let term_text = |c: f64, what: &Option<String>| -> String {
         let c = round_significant(c);
         let number = format_number(c.abs());
         match (unit_name, what) {
+            (Some(u), Some(x)) if c.abs() == 1.0 => format!("1 {} * {x}", one(u)),
             (Some(u), Some(x)) => format!("{number} {u} * {x}"),
+            (Some(u), None) if c.abs() == 1.0 => format!("1 {}", one(u)),
             (Some(u), None) => format!("{number} {u}"),
             (None, Some(x)) if c.abs() == 1.0 => x.clone(),
             (None, Some(x)) => format!("{number} * {x}"),
@@ -320,6 +340,17 @@ mod tests {
             with_dates(&l, &d).unwrap(),
             "3 * (day − 2024-03-01, in days) + 59349"
         );
+    }
+
+    #[test]
+    fn a_date_computed_from_numbers_starts_where_they_are_0() {
+        let mut csv = String::from("n,day\n");
+        for i in 1..=8 {
+            csv.push_str(&format!("{i},2025-01-{:02}\n", i + 2));
+        }
+        let l = loaded(&csv);
+        let d = derived(&l, "day", "n + 20090");
+        assert_eq!(with_dates(&l, &d).unwrap(), "2025-01-02 + 1 day * n");
     }
 
     #[test]
