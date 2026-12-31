@@ -82,6 +82,11 @@ pub struct Loaded {
     /// Whether the last row was left out because it holds the totals of
     /// the rows above (see [`without_total_row`]).
     pub total_row_left_out: bool,
+    /// Columns of a workbook that hold formulas but no saved values, as a
+    /// file written by a script is: `(column, formula)`, the formula in
+    /// column names when it only uses cells of its own row (`Quantitat *
+    /// Preu` for `=C4*D4`), else as written (`=SUM(C4:C28)`).
+    pub formulas_without_values: Vec<(String, String)>,
 }
 
 /// The sheets of `loaded` for a report: all of them when there are two or
@@ -156,10 +161,10 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         (bytes, name)
     };
-    let ((header, rows, sheets), above) = parse_bytes(name, &bytes, sheet)?;
+    let ((header, rows, sheets), shape) = parse_bytes(name, &bytes, sheet)?;
     // The file is read: only its cells are kept from here on.
     drop(bytes);
-    finish(header, rows, sheets, above)
+    finish(header, rows, sheets, shape)
 }
 
 /// A file name for data read from standard input, which has none: JSON
@@ -181,7 +186,7 @@ pub fn load_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> Result<Loaded, 
         header,
         rows.into_iter().collect::<TextRows>(),
         Vec::new(),
-        0,
+        Shape::default(),
     )
 }
 
@@ -258,8 +263,8 @@ impl Columnar {
 /// spreadsheets and JSON. The first row of CSV and spreadsheets must hold
 /// the column names. For a SQLite database, `sheet` names the table.
 pub fn load_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Loaded, LoadError> {
-    let ((header, rows, sheets), above) = parse_bytes(file_name, bytes, sheet)?;
-    finish(header, rows, sheets, above)
+    let ((header, rows, sheets), shape) = parse_bytes(file_name, bytes, sheet)?;
+    finish(header, rows, sheets, shape)
 }
 
 /// The header and rows of a file, as text, and its sheets.
@@ -267,7 +272,7 @@ fn parse_bytes(
     file_name: &str,
     bytes: &[u8],
     sheet: Option<&str>,
-) -> Result<(Parsed, usize), LoadError> {
+) -> Result<(Parsed, Shape), LoadError> {
     // A gzipped file (`data.csv.gz`) is read as the file inside.
     if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut inside = Vec::new();
@@ -277,7 +282,7 @@ fn parse_bytes(
         return parse_bytes(name, &inside, sheet);
     }
     Ok(if let Some(format) = Columnar::of(file_name, bytes) {
-        (format.read(bytes, sheet)?, 0)
+        (format.read(bytes, sheet)?, Shape::default())
     } else if is_spreadsheet(file_name) || looks_like_workbook(bytes) {
         read_spreadsheet(bytes, sheet).map_err(|e| {
             if bytes.starts_with(b"PK") && !is_spreadsheet(file_name) {
@@ -290,13 +295,17 @@ fn parse_bytes(
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = json::parse(text)?;
-        ((header, rows.into(), Vec::new()), 0)
+        ((header, rows.into(), Vec::new()), Shape::default())
     } else {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let above = header_line(text);
         let (header, rows) = parse_csv(text)?;
-        ((header, rows, Vec::new()), above)
+        let shape = Shape {
+            above,
+            ..Shape::default()
+        };
+        ((header, rows, Vec::new()), shape)
     })
 }
 
@@ -335,17 +344,27 @@ fn windows_1252(b: u8) -> char {
     }
 }
 
+/// What a file holds besides its header and rows.
+#[derive(Debug, Default)]
+struct Shape {
+    /// Lines (or sheet rows) above the header that were left out.
+    above: usize,
+    /// The formulas of a sheet's columns that have no saved values.
+    formulas: Vec<(String, String)>,
+}
+
 fn finish(
     header: Vec<String>,
     rows: TextRows,
     sheets: Vec<String>,
-    lines_above_header: usize,
+    shape: Shape,
 ) -> Result<Loaded, LoadError> {
     if header.is_empty() {
         return Err(err("the file is empty"));
     }
     Ok(Loaded {
-        lines_above_header,
+        lines_above_header: shape.above,
+        formulas_without_values: shape.formulas,
         ..build_table(header, rows, sheets)
     })
 }
@@ -455,7 +474,7 @@ type Parsed = (Vec<String>, TextRows, Vec<String>);
 
 /// The sheet's header, rows and sheet names, and the rows above its header
 /// that were left out (a title, a date, blank rows: see [`sheet_header_row`]).
-fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize), LoadError> {
+fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, Shape), LoadError> {
     let mut workbook: Sheets<_> = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| err(format!("cannot open the spreadsheet: {e}")))?;
     let sheets = workbook.sheet_names().to_vec();
@@ -476,7 +495,109 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize)
     let above = sheet_header_row(&first);
     let mut rows = first.into_iter().skip(above).chain(rows);
     let header = rows.next().ok_or_else(|| err("the sheet is empty"))?;
-    Ok(((header, rows.collect::<TextRows>(), sheets), above))
+    let rows = rows.collect::<TextRows>();
+    // Columns with no value, whose formulas tell what they would hold.
+    let empty: Vec<usize> = (0..header.len())
+        .filter(|&c| !header[c].trim().is_empty())
+        .filter(|&c| {
+            !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r.get(c).is_none_or(|v| v.trim().is_empty()))
+        })
+        .collect();
+    let mut formulas = Vec::new();
+    let start = range.start().filter(|_| !empty.is_empty());
+    let sheet_formulas = start.and_then(|_| workbook.worksheet_formula(&name).ok());
+    if let (Some((top, left)), Some(cells)) = (start, sheet_formulas) {
+        // The sheet row of the first row of data, counted from 0.
+        let row = top + above as u32 + 1;
+        for c in empty {
+            let at = (row, left + c as u32);
+            if let Some(f) = cells.get_value(at).filter(|f| !f.is_empty()) {
+                let text =
+                    same_row_formula(f, row + 1, left, &header).unwrap_or_else(|| format!("={f}"));
+                formulas.push((header[c].trim().to_string(), text));
+            }
+        }
+    }
+    let shape = Shape { above, formulas };
+    Ok(((header, rows, sheets), shape))
+}
+
+/// A sheet formula in column names, when every cell it names is in its own
+/// row (`C4*D4*(1-E4)` on row 4 is `Quantitat * Preu * (1 - E)`, as the
+/// header names them). `None` when it names a cell of another row or sheet,
+/// a range, or a column with no name.
+fn same_row_formula(formula: &str, row: u32, left: u32, header: &[String]) -> Option<String> {
+    if formula.contains([':', '!', '"']) {
+        return None;
+    }
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let after_name = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        if (c.is_ascii_uppercase() || c == '$') && !after_name {
+            // A reference: `$`, letters, `$`, digits.
+            let mut j = i + usize::from(c == '$');
+            let letters_from = j;
+            while j < chars.len() && chars[j].is_ascii_uppercase() {
+                j += 1;
+            }
+            let letters: String = chars[letters_from..j].iter().collect();
+            j += usize::from(j < chars.len() && chars[j] == '$');
+            let digits_from = j;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let is_ref = !letters.is_empty()
+                && letters.len() <= 3
+                && j > digits_from
+                && !(j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '('));
+            if is_ref {
+                let at_row: u32 = chars[digits_from..j]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .ok()?;
+                if at_row != row {
+                    return None;
+                }
+                let col = letters
+                    .chars()
+                    .fold(0u32, |n, l| n * 26 + (l as u32 - 'A' as u32 + 1))
+                    - 1;
+                let name = header.get(col.checked_sub(left)? as usize)?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                out.push_str(name);
+                i = j;
+                continue;
+            }
+            // A function name such as `ROUND`.
+            out.extend(&chars[i..j.max(i + 1)]);
+            i = j.max(i + 1);
+            continue;
+        }
+        if "+-*/^".contains(c) {
+            out.push_str(&format!(" {c} "));
+        } else if c != ' ' {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+        i += 1;
+    }
+    Some(
+        out.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace("( ", "(")
+            .replace(" )", ")"),
+    )
 }
 
 /// How many of the first rows of a sheet the header is looked for in.
@@ -801,6 +922,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         converted,
         lines_above_header: 0,
         total_row_left_out,
+        formulas_without_values: Vec::new(),
     }
 }
 
@@ -990,6 +1112,50 @@ mod tests {
             "0.00000012345678901234"
         );
         assert_eq!(super::excel_number_text(f64::NAN), "NaN");
+    }
+
+    #[test]
+    fn formulas_with_no_saved_values_are_read_in_column_names() {
+        // Written by a script (openpyxl), which saves formulas but no values.
+        let loaded = load_bytes(
+            "sales.xlsx",
+            include_bytes!("../tests/data/formulas_no_values.xlsx"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(loaded.lines_above_header, 2);
+        let formulas: Vec<(&str, &str)> = loaded
+            .formulas_without_values
+            .iter()
+            .map(|(c, f)| (c.as_str(), f.as_str()))
+            .collect();
+        assert_eq!(
+            formulas,
+            [
+                ("net", "qty * price"),
+                ("vat", "ROUND(net * 0.21,2)"),
+                ("gross", "net + vat"),
+                ("total so far", "=SUM(E$4:E4)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sheet_formula_in_column_names() {
+        let header = ["qty", "price", "rate"].map(String::from);
+        assert_eq!(
+            same_row_formula("A7*B7*(1-$C7)", 7, 0, &header).as_deref(),
+            Some("qty * price * (1 - rate)")
+        );
+        // Another row, a column with no name, or a range: as written.
+        assert_eq!(same_row_formula("A7*B6", 7, 0, &header), None);
+        assert_eq!(same_row_formula("A7*D7", 7, 0, &header), None);
+        assert_eq!(same_row_formula("SUM(A1:A7)", 7, 0, &header), None);
+        // A sheet that starts in column B.
+        assert_eq!(
+            same_row_formula("B2+C2", 2, 1, &header).as_deref(),
+            Some("qty + price")
+        );
     }
 
     #[test]

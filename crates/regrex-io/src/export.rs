@@ -584,6 +584,7 @@ mod tests {
             converted: Vec::new(),
             lines_above_header: 0,
             total_row_left_out: false,
+            formulas_without_values: Vec::new(),
         }
     }
 

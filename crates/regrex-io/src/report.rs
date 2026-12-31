@@ -36,6 +36,10 @@ pub struct ScanReport {
     /// totals of the rows above (`Total,,26,5605.90`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub total_row_left_out: bool,
+    /// Columns of a workbook with formulas but no saved values (a file
+    /// written by a script), and their formulas; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formulas_without_values: Vec<crate::report::SheetFormula>,
     /// The sheets of a workbook, or the tables of a database, when it has
     /// more than one: the others can be read with `sheet`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1278,6 +1282,30 @@ fn faithful_text(table: &Table, d: &DerivedColumn) -> String {
         .unwrap_or(plain)
 }
 
+/// A column of a workbook that holds a formula but no saved value.
+#[derive(Debug, Clone, Serialize)]
+pub struct SheetFormula {
+    /// The column.
+    pub column: String,
+    /// Its formula, in column names when it only uses cells of its own row
+    /// (`Quantitat * Preu`), else as written in the sheet (`=SUM(C4:C28)`).
+    pub formula: String,
+}
+
+impl SheetFormula {
+    /// The formulas of `loaded`'s columns that have no saved values.
+    pub fn of(loaded: &Loaded) -> Vec<SheetFormula> {
+        loaded
+            .formulas_without_values
+            .iter()
+            .map(|(column, formula)| SheetFormula {
+                column: column.clone(),
+                formula: formula.clone(),
+            })
+            .collect()
+    }
+}
+
 /// Looks up the formula of a derived column in the library.
 fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
     // The library is matched on random real inputs, where `x div 100` looks
@@ -1342,6 +1370,7 @@ impl ScanReport {
             skipped_columns: loaded.skipped.clone(),
             lines_above_header: loaded.lines_above_header,
             total_row_left_out: loaded.total_row_left_out,
+            formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
             structure: StructureJson::new(&loaded.table),
@@ -1498,15 +1527,27 @@ impl ScanReport {
         if self.total_row_left_out {
             let _ = writeln!(s, "Last row left out: the totals of the rows above");
         }
+        if !self.formulas_without_values.is_empty() {
+            let _ = writeln!(
+                s,
+                "Formulas with no saved values (open and save the file in Excel or LibreOffice to read their values):"
+            );
+            for f in &self.formulas_without_values {
+                let _ = writeln!(s, "  {} = {}", f.column, f.formula);
+            }
+        }
         if !self.sheets.is_empty() {
             let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
         }
-        if !self.skipped_columns.is_empty() {
-            let _ = writeln!(
-                s,
-                "Skipped (free text): {}",
-                self.skipped_columns.join(", ")
-            );
+        // Columns of formulas with no values are told about above.
+        let skipped: Vec<&str> = self
+            .skipped_columns
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !self.formulas_without_values.iter().any(|f| f.column == *c))
+            .collect();
+        if !skipped.is_empty() {
+            let _ = writeln!(s, "Skipped (free text): {}", skipped.join(", "));
         }
         if let Some(t) = self.tolerance {
             let _ = writeln!(
