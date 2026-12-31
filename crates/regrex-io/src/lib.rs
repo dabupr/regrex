@@ -408,16 +408,21 @@ pub fn header_line(text: &str) -> usize {
             .and_then(Result::ok)
             .map_or(0, |r| r.len())
     };
+    // Comment lines, as scientific and log files start with: `# units: m, s`.
+    let comment = |line: &str| line.trim_start().starts_with('#');
     for (i, line) in lines.iter().enumerate().take(LOOK) {
+        if comment(line) {
+            continue;
+        }
         let d = delimiter_of(line);
         let n = fields(line, d);
         if n < 2 {
             continue;
         }
-        // Only lines of one cell (a title, a date) or blank ones are left
-        // out: a line of several cells is the header, even when the rows
-        // below have one more (a trailing separator).
-        if lines[..i].iter().any(|l| fields(l, d) > 1) {
+        // Only lines of one cell (a title, a date), comments or blank ones
+        // are left out: a line of several cells is the header, even when
+        // the rows below have one more (a trailing separator).
+        if lines[..i].iter().any(|l| !comment(l) && fields(l, d) > 1) {
             return 0;
         }
         let next: Vec<usize> = lines[i + 1..]
@@ -427,6 +432,19 @@ pub fn header_line(text: &str) -> usize {
             .map(|l| fields(l, d))
             .collect();
         if !next.is_empty() && next.iter().all(|&m| m == n) {
+            // The last comment is the header when it names as many columns
+            // and this line is data: `#d,t,v` above `3,1.5,2`.
+            let above = lines[..i].iter().rposition(|l| !l.trim().is_empty());
+            if let Some(a) = above.filter(|&a| comment(lines[a])) {
+                let names = lines[a].trim_start().trim_start_matches('#');
+                let has_number = |l: &str| {
+                    l.split(d as char)
+                        .any(|c| parse_number_with(c, false).is_some())
+                };
+                if fields(names, d) == n && has_number(line) && !has_number(names) {
+                    return a;
+                }
+            }
             return i;
         }
     }
@@ -464,12 +482,19 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
         .flexible(true)
         .trim(csv::Trim::All)
         .from_reader(text.as_bytes());
-    let header: Vec<String> = reader
+    let mut header: Vec<String> = reader
         .headers()
         .map_err(|e| err(format!("invalid CSV header: {e}")))?
         .iter()
         .map(str::to_string)
         .collect();
+    // A header written as a comment: `#d,t,v`, `#CHROM`.
+    if let Some(first) = header.first_mut() {
+        let bare = first.trim_start_matches('#').trim();
+        if first.starts_with('#') && !bare.is_empty() && skip > 0 {
+            *first = bare.to_string();
+        }
+    }
     // Room for every row at once: the cells hold at most the file's bytes,
     // and most rows have as many cells as the header.
     let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
@@ -1383,6 +1408,23 @@ mod tests {
         let text = "item,qty,price\na,1,2.5\nb,2,3\nc,4,1\nTotal,7,\n";
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
         assert!(loaded.total_row_left_out);
+    }
+
+    #[test]
+    fn comment_lines_above_the_header_are_left_out() {
+        let text = "# Sensor log\n# units: m, s, m/s\nd,t\n3,1.5\n6,3\n";
+        let loaded = load_bytes("log.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["d", "t"]);
+        assert_eq!(loaded.lines_above_header, 2);
+        // A header written as the last comment.
+        let text = "##fileformat\n#CHROM\tPOS\n1\t100\n2\t300\n";
+        let loaded = load_bytes("v.tsv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["CHROM", "POS"]);
+        // A column named `#` is no comment.
+        let text = "#,name,won\n1,Ann,7\n2,Bob,5\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["#", "name", "won"]);
+        assert_eq!(loaded.rows.len(), 2);
     }
 
     #[test]
