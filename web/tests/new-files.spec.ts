@@ -169,3 +169,13 @@ test("why a formula is only likely says first what keeps it from sure", async ({
   await page.locator(".confidence-badge", { hasText: "likely" }).first().click({ timeout: 45_000 });
   await expect(page.locator(".confidence-why").first()).toHaveText(/^Why likely: only 40 rows \(sure takes 50\); holds on all 40 rows/);
 });
+
+test("with no formula found, the page says which settings could still find one", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 60 }, (_, i) => `${(i * 37) % 101},${(i * 53) % 97},${(i * 71) % 89}`).join("\n");
+  await open(page, "random.csv", `a,b,c\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".nothing-tips")).toContainText("How hard to search › Deep", { timeout: 45_000 });
+  await page.getByRole("button", { name: "Open the search settings" }).click();
+  await expect(page.locator("#settings")).toHaveAttribute("open", "");
+});

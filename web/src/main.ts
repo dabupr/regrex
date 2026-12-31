@@ -82,6 +82,7 @@ const ui = {
   suspiciousMore: $<HTMLButtonElement>("suspicious-more"),
   export: $<HTMLButtonElement>("export"),
   settingsSummary: $("settings-summary"),
+  settingsPanel: $<HTMLDetailsElement>("settings"),
   only: $<HTMLSelectElement>("only"),
   operators: $("operators"),
   reset: $<HTMLButtonElement>("reset"),
@@ -374,6 +375,24 @@ function renderStructure() {
         (joined.repeated ? ` ${joined.repeated} rows of ${joined.file} repeat an earlier one and were left out.` : "");
   ui.addOther.textContent = joined ? "⇄ Match with another file" : "⇄ Match with a second file";
   ui.removeOther.hidden = !joined;
+}
+
+/** With no formula found, the settings that could still find one, as a note with a button to them. */
+function nothingTips(): HTMLElement[] {
+  const tips = [
+    settings.source === "library" ? "Where to look › Any formula, to build formulas that are not in the library" : "",
+    settings.profile !== "deep" ? "How hard to search › Deep, for longer formulas" : "",
+    settings.advanced.min_match > 70 ? "a lower share of Rows that must follow the formula, for a rule with many exceptions" : "",
+    settings.advanced.rel_tolerance < 0.01 ? "a higher Tolerance, for measured or noisy data" : "",
+  ].filter(Boolean);
+  if (!tips.length) return [];
+  const open = el("button", { type: "button", class: "link" }, "Open the search settings");
+  open.addEventListener("click", () => {
+    ui.settingsPanel.open = true;
+    ui.settingsPanel.scrollIntoView({ block: "start" });
+    ui.settingsPanel.querySelector("summary")?.focus();
+  });
+  return [el("p", { class: "note nothing-tips" }, `If you expect a formula, try in Search settings: ${tips.join("; ")}. `, open)];
 }
 
 /** Below this many rows, a search with no formula says that the file is too short. */
@@ -1802,7 +1821,7 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
                     "Try again with more rows.",
                 ),
               ]
-            : []),
+            : nothingTips()),
         ]
       : cards),
   );
