@@ -88,6 +88,10 @@ pub struct Loaded {
     /// Notes below the data (`Source: ...`, `* provisional`) that were
     /// left out (see [`notes_below`]).
     pub lines_below_data: usize,
+    /// Where a sheet's cells start, counted from 0: `(1, 1)` when the first
+    /// cell with a value is B2, `(0, 0)` for other files. The header is
+    /// `lines_above_header` rows below it.
+    pub sheet_origin: (usize, usize),
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -357,6 +361,8 @@ struct Shape {
     above: usize,
     /// The formulas of a sheet's columns that have no saved values.
     formulas: Vec<(String, String)>,
+    /// Where a sheet's cells start (row, column), from 0.
+    origin: (usize, usize),
 }
 
 fn finish(
@@ -371,6 +377,7 @@ fn finish(
     Ok(Loaded {
         lines_above_header: shape.above,
         formulas_without_values: shape.formulas,
+        sheet_origin: shape.origin,
         ..build_table(header, rows, sheets)
     })
 }
@@ -527,7 +534,14 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, Shape)
             }
         }
     }
-    let shape = Shape { above, formulas };
+    let origin = range
+        .start()
+        .map_or((0, 0), |(top, left)| (top as usize, left as usize));
+    let shape = Shape {
+        above,
+        formulas,
+        origin,
+    };
     Ok(((header, rows, sheets), shape))
 }
 
@@ -961,6 +975,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         total_row_left_out,
         header_rows_left_out,
         lines_below_data,
+        sheet_origin: (0, 0),
         formulas_without_values: Vec::new(),
     }
 }

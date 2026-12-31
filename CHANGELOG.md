@@ -89,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `fill` says which lines of the file it doesn't write because they are no rows of the table (lines above the header, a totals row, notes, repeated headers), in its summary and as `not_written` in the JSON of MCP `fill_table` and Python `fill` ([#395](https://github.com/dabupr/regrex/issues/395)).
-- `--export excel` writes the formulas for the first row of data below title lines (row 4 under two of them, not row 2), and a date computed from other columns is noted as not exportable instead of getting a formula in days since 1970 ([#393](https://github.com/dabupr/regrex/issues/393)).
+- `--export excel` writes the formulas for the first row of data below title lines (row 4 under two of them, not row 2), with the right column letters when a sheet's table starts in another cell than A1, and a date computed from other columns is noted as not exportable instead of getting a formula in days since 1970 ([#393](https://github.com/dabupr/regrex/issues/393)).
 - `check --formula` warns when a name fitted as a constant is a word of one column's name (`price` for `unit_price`), as it already did for misspellings and abbreviations ([#381](https://github.com/dabupr/regrex/issues/381)).
 - Python: `check`, `fit_shape`, `evaluate` and `Regressor` read pandas date columns as `scan` does, in days or minutes since 1970 and in UTC when they have a time zone, instead of leaving them out ([#380](https://github.com/dabupr/regrex/issues/380)).
 - Python: a DataFrame column of numbers with a few empty cells is no longer left out as text by `check`, `fit_shape`, `evaluate` and `Regressor` ([#377](https://github.com/dabupr/regrex/issues/377)).

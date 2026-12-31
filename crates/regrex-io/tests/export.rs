@@ -224,3 +224,18 @@ fn a_date_computed_as_a_number_is_not_exported() {
         assert!(e.code.is_none(), "{e:?}");
     }
 }
+
+#[test]
+fn excel_formulas_name_the_cells_of_a_table_that_starts_at_b2() {
+    // A title in B2, a blank row, the header in B4:D4, data from row 5.
+    let loaded =
+        regrex_io::load_bytes("offset.xlsx", include_bytes!("data/offset.xlsx"), None).unwrap();
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let code = render(
+        &export(&loaded, &derived, Target::Excel),
+        Target::Excel,
+        "orders",
+    );
+    assert!(code.starts_with("Formulas for row 5;"), "{code}");
+    assert!(code.contains("B5 * C5"), "{code}");
+}

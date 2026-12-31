@@ -362,7 +362,11 @@ impl Writer<'_> {
         Ok(match self.target {
             Target::Sql => sql_name(header),
             Target::Python => format!("df[{}]", py_string(header)),
-            Target::Excel => format!("{}{}", column_letters(position), excel_row(self.loaded)),
+            Target::Excel => format!(
+                "{}{}",
+                column_letters(position + self.loaded.sheet_origin.1),
+                excel_row(self.loaded)
+            ),
         })
     }
 
@@ -559,9 +563,9 @@ fn excel_string(text: &str) -> String {
 }
 
 /// The sheet row of the first row of data: 2, below the header, plus the
-/// title lines above the header.
+/// title lines above the header and the empty rows the sheet starts with.
 fn excel_row(loaded: &Loaded) -> usize {
-    loaded.lines_above_header + 2
+    loaded.sheet_origin.0 + loaded.lines_above_header + 2
 }
 
 /// The row the Excel formulas of `exported` are written for: the number of
@@ -625,6 +629,7 @@ mod tests {
             total_row_left_out: false,
             header_rows_left_out: 0,
             lines_below_data: 0,
+            sheet_origin: (0, 0),
             formulas_without_values: Vec::new(),
         }
     }
