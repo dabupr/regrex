@@ -54,6 +54,7 @@ __all__ = [
     "fill_file",
     "ScanReport",
     "Description",
+    "SheetFormula",
     "Structure",
     "Role",
     "TextRelation",
@@ -132,6 +133,14 @@ class Quick(TypedDict):
     dropped: List[str]
 
 
+class SheetFormula(TypedDict):
+    """A workbook column with a formula but no saved value: ``column`` and
+    its ``formula``, in column names when it only uses its own row."""
+
+    column: str
+    formula: str
+
+
 class _ScanReport(TypedDict):
 
     schema_version: int
@@ -168,6 +177,8 @@ class ScanReport(_ScanReport, total=False):
     sheets: List[str]
     #: Lines (or sheet rows) above the header that were left out.
     lines_above_header: int
+    total_row_left_out: bool
+    formulas_without_values: "list[SheetFormula]"
 
 
 class _Description(TypedDict):
@@ -197,6 +208,8 @@ class Description(_Description, total=False):
     #: Lines (or sheet rows) above the header that were left out: a title,
     #: a date, blank lines.
     lines_above_header: int
+    total_row_left_out: bool
+    formulas_without_values: "list[SheetFormula]"
 
 
 def _float(value: Any) -> float:
