@@ -519,6 +519,7 @@ pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColu
             stopped.push(t);
         }
     }
+    drop_rounded_restatements(table, &mut found);
     (found, stopped)
 }
 
@@ -755,7 +756,54 @@ pub fn scan_detailed(
             out.stopped.push(t);
         }
     }
+    drop_rounded_restatements(table, &mut out.derived);
     out
+}
+
+/// Leaves out a formula for a whole-number column that only holds once
+/// rounded (`qty = total / (unit_price - discount)`, which gives 0.91 for
+/// a quantity of 1) when another column's formula over the same columns
+/// holds exactly
+/// (`total = unit_price * (qty - qty * discount)`): both state one
+/// relation, and only that one states it right.
+pub(crate) fn drop_rounded_restatements(table: &Table, derived: &mut Vec<DerivedColumn>) {
+    let columns = |d: &DerivedColumn| {
+        let mut c = d.inputs.clone();
+        c.push(d.target);
+        c.sort_unstable();
+        c
+    };
+    let exact = |d: &DerivedColumn| {
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| !d.exceptions.contains(&r))
+            .collect();
+        let y = &table.columns[d.target];
+        // Exact up to floating point: 12.5 * (3 - 3 * 0.1) is 33.75 only
+        // within a hair.
+        let hair = |r: usize| 1e-9 * y[r].abs().max(1.0);
+        matching_rows(&d.formula, table, &rows, y, &hair).len() == rows.len()
+    };
+    let whole = |c: usize| table.decimals.get(c).copied().flatten() == Some(0);
+    let exactly: Vec<bool> = derived.iter().map(exact).collect();
+    let all_columns: Vec<Vec<usize>> = derived.iter().map(columns).collect();
+    let drop: Vec<bool> = (0..derived.len())
+        .map(|i| {
+            whole(derived[i].target)
+                && !exactly[i]
+                && derived[i].rounding.is_none()
+                && (0..derived.len()).any(|j| {
+                    j != i
+                        && exactly[j]
+                        && derived[j].target != derived[i].target
+                        && all_columns[j] == all_columns[i]
+                })
+        })
+        .collect();
+    let mut i = 0;
+    derived.retain(|_| {
+        i += 1;
+        !drop[i - 1]
+    });
 }
 
 /// The columns [`explain_column_with_copies`] tries as inputs of `target`,
@@ -1819,6 +1867,13 @@ fn best_formula(
                     }
             }
         };
+        if std::env::var("DBGC").is_ok() {
+            eprintln!(
+                "DBGC {} {} {better}",
+                formula.display_with(&table.names),
+                matched.len()
+            );
+        }
         if better {
             *best = Some((formula, matched));
         }
@@ -2578,14 +2633,31 @@ fn search_rows(
         search_config.input_dims = Some(dims);
         search_config.target_dim = Some(target_unit.dim);
     }
-    let Ok(results) = search(&x, &y, &search_config) else {
+    let Ok(mut results) = search(&x, &y, &search_config) else {
         return Vec::new();
     };
+    // On a small table each search is cheap, and an exact formula one step
+    // from what the enumeration reaches (`unit_price * (qty - qty *
+    // discount)` from `unit_price * (qty - discount)`) is worth the local
+    // search. Only plain exact ones: on a few rows, its longer fits, and
+    // functions with fitted constants (`0.1 * (net - sin(net) / (net *
+    // (net - 203)))`), are flukes.
+    if table.n_rows() <= LOCAL_SEARCH_ROWS && !results.iter().any(|c| c.exact) {
+        search_config.local_search = true;
+        if let Ok(more) = search(&x, &y, &search_config) {
+            results.extend(more.into_iter().filter(|c| {
+                c.exact && short_constants(&c.expr) && !crate::search::has_smooth_function(&c.expr)
+            }));
+        }
+    }
     results
         .into_iter()
         .map(|c| remap_vars(&c.expr, inputs))
         .collect()
 }
+
+/// Rows up to which the scan's searches also try the local search.
+const LOCAL_SEARCH_ROWS: usize = 100;
 
 /// Rows a column needs to be taken for a row number.
 const MIN_ROW_NUMBERS: usize = 20;
@@ -5046,6 +5118,33 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_whole_number_column_does_not_take_a_formula_that_only_holds_rounded() {
+        // total = qty * unit_price * (1 - discount), exactly. qty = total /
+        // (unit_price - discount) gives 0.91 for a quantity of 1, which
+        // rounds to it, but only total's formula is right.
+        let qty = vec![2.0, 1.0, 5.0, 3.0, 10.0, 4.0, 2.0, 6.0];
+        let price = vec![12.5, 8.0, 3.2, 12.5, 1.1, 8.0, 3.2, 1.1];
+        let discount = vec![0.0, 0.1, 0.0, 0.1, 0.05, 0.0, 0.05, 0.0];
+        let total = vec![25.0, 7.2, 16.0, 33.75, 10.45, 32.0, 6.08, 6.6];
+        let table = Table {
+            names: vec![
+                "qty".into(),
+                "unit_price".into(),
+                "discount".into(),
+                "total".into(),
+            ],
+            columns: vec![qty, price, discount, total],
+            decimals: vec![Some(0), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(found.iter().all(|d| d.target != 0), "{texts:?}");
+        let total = found.iter().find(|d| d.target == 3).expect("total");
+        assert_eq!(total.matched, 8, "{texts:?}");
     }
 
     #[test]

@@ -781,7 +781,7 @@ fn near_linear_variants(
     out
 }
 
-fn has_smooth_function(e: &Expr) -> bool {
+pub(crate) fn has_smooth_function(e: &Expr) -> bool {
     match e {
         Expr::Unary(op, a) => {
             matches!(
