@@ -308,10 +308,18 @@ pub(crate) fn sparse_function_of_sum_gated(
         if !fits {
             continue;
         }
-        let found = sparse_sum_inside(table, inputs, target, rows, config, Some(outer), &[], &[])
-            .or_else(|| {
-                sparse_quotient_inside(table, inputs, target, rows, config, Some(outer), &[], &[])
-            });
+        let sum = sparse_sum_inside(table, inputs, target, rows, config, Some(outer), &[], &[]);
+        // On noisy values a sum may hold on most rows and a quotient on
+        // more (`sqrt(m^2 / (1 - v^2 / c^2))`): try both.
+        let quotient = if sum.is_none() || config.noisy() {
+            sparse_quotient_inside(table, inputs, target, rows, config, Some(outer), &[], &[])
+        } else {
+            None
+        };
+        let found = match (sum, quotient) {
+            (Some(s), Some(q)) => Some(if q.1.len() > s.1.len() { q } else { s }),
+            (s, q) => s.or(q),
+        };
         if let Some(found) = found {
             if best.as_ref().is_none_or(|b| found.1.len() > b.1.len()) {
                 best = Some(found);
@@ -482,6 +490,11 @@ pub(crate) fn given_precisely(
     rows: &[usize],
     config: &ScanConfig,
 ) -> bool {
+    // Noisy values asked to be taken within a tolerance: the rows that
+    // match, not the digits, tell a formula from a fit.
+    if config.noisy() {
+        return true;
+    }
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
     let mut relative: Vec<f64> = rows
@@ -613,6 +626,16 @@ fn map_vars(e: &Expr, to: &dyn Fn(usize) -> Expr) -> Expr {
     }
 }
 
+/// How far a value of the sum inside `outer` may be off, per unit of the
+/// column's own tolerance at value `v`.
+fn slack(outer: Option<UnaryOp>, v: f64) -> f64 {
+    match outer {
+        Some(UnaryOp::Sqrt) => 2.0 * v.abs(),
+        Some(UnaryOp::Exp) => 1.0 / v.abs(),
+        _ => 1.0,
+    }
+}
+
 /// `v` turned back by the inverse of `outer`.
 fn inverse(outer: Option<UnaryOp>, v: f64) -> f64 {
     match outer {
@@ -683,11 +706,7 @@ fn sparse_sum_inside(
     // The column turned back by the inverse of `outer`, and how far a
     // value of the sum may be off for the function of it to stay within
     // the column's tolerance.
-    let slack = |v: f64| match outer {
-        Some(UnaryOp::Sqrt) => 2.0 * v.abs(),
-        Some(UnaryOp::Exp) => 1.0 / v.abs(),
-        _ => 1.0,
-    };
+    let slack = |v: f64| slack(outer, v);
     let wrap = |e: Expr| wrap(outer, e);
     let scaled = |parts: &[(f64, Term)]| -> Vec<(f64, Term)> {
         parts.iter().map(|(c, t)| (*c, times(t, scale))).collect()
@@ -907,6 +926,28 @@ fn sparse_quotient_inside(
         vectors.push(v.iter().zip(&y).map(|(s, y)| -s * y).collect());
         of_q.push(Some(i));
     }
+    // On noisy values, each row is weighted by how far it may be off
+    // (rows where the column is large would rule the fit otherwise), and a
+    // fit is worth the check when it stays within that on average.
+    let noisy = config.noisy();
+    let (vectors, z) = if noisy {
+        let weights: Vec<f64> = fit
+            .iter()
+            .map(|&r| {
+                let allowed = tolerance(r) * slack(outer, y_all[r]) / value(table, scale, r).abs();
+                if allowed > 0.0 && allowed.is_finite() {
+                    1.0 / allowed
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let weigh =
+            |v: &[f64]| -> Vec<f64> { v.iter().zip(&weights).map(|(a, w)| a * w).collect() };
+        (vectors.iter().map(|v| weigh(v)).collect(), weigh(&z))
+    } else {
+        (vectors, z)
+    };
     let zz: f64 = z.iter().map(|x| x * x).sum();
     let mut check = |set: &[usize]| -> Option<(Expr, Vec<usize>, bool)> {
         let a: Vec<Vec<f64>> = set.iter().map(|&i| vectors[i].clone()).collect();
@@ -915,7 +956,12 @@ fn sparse_quotient_inside(
         let sse: f64 = (0..z.len())
             .map(|r| (z[r] - a.iter().zip(&coef).map(|(v, c)| v[r] * c).sum::<f64>()).powi(2))
             .sum();
-        if sse > NEAR_EXACT * zz {
+        let near = if noisy {
+            sse <= z.len() as f64
+        } else {
+            sse <= NEAR_EXACT * zz
+        };
+        if !near {
             return None;
         }
         if !coef.iter().all(|c| (1e-12..=1e12).contains(&c.abs())) {
@@ -1035,6 +1081,18 @@ fn sparse_quotient_inside(
             // Under a square root, the same quotient may also be found
             // with its numerator a square (`v^2 / c^2` in `Q` rather than
             // `c^2 / v^2`): that form is looked for before giving this one.
+            // On noisy values, the first `Q` that holds may be an
+            // approximation of a later one (`1 - 0.58 * v / c` for `1 -
+            // v^2 / c^2`): keep the one that holds on most rows.
+            if noisy {
+                if first
+                    .as_ref()
+                    .is_none_or(|f: &(Expr, Vec<usize>)| matched.len() > f.1.len())
+                {
+                    first = Some((formula, matched));
+                }
+                continue;
+            }
             if square || outer != Some(UnaryOp::Sqrt) {
                 return Some((formula, matched));
             }

@@ -8,10 +8,10 @@ mod chart;
 
 use regrex_io::library_search;
 
-use regrex_core::parse::{parse_expr, parse_template};
+use regrex_core::parse::parse_expr;
 use regrex_core::{
-    check_formula, explain_column_detailed, find_copies, fit_shape, search, DerivedColumn,
-    Explanation, NearMiss, ScanConfig, ScanEvent, SearchConfig,
+    check_formula, explain_column_detailed, find_copies, search, DerivedColumn, Explanation,
+    NearMiss, ScanConfig, ScanEvent, SearchConfig,
 };
 use regrex_io::report::{relations, DerivedJson, EquivalentJson, FitReport, NearMissJson};
 use regrex_io::Loaded;
@@ -744,25 +744,17 @@ impl Dataset {
     /// with the names fitted as constants in `constants`.
     pub fn formula(&self, column: &str, text: &str) -> Result<String, JsError> {
         let table = &self.loaded.table;
-        let target = index_of(table, column)?;
-        let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-        let (shape, params) = parse_template(text, &names).map_err(js_error)?;
-        if params.len() > 4 {
-            return Err(js_error(format!(
-                "too many constants to fit ({}): {}; are these column names?",
-                params.len(),
-                params.join(", ")
-            )));
-        }
-        if shape.vars().contains(&target) {
-            return Err(js_error(format!("the formula uses {column} itself")));
-        }
-        let found = fit_shape(table, target, &shape, &ScanConfig::default())
-            .ok_or_else(|| js_error("could not fit the constants of this formula"))?;
+        index_of(table, column)?;
+        // As `regrex check --formula`: a name in another case (`Net`) is
+        // the column `net`, and the notes say so.
+        let own = regrex_io::own_formula::parse_own_formula(&table.names, Some(column), text)
+            .map_err(js_error)?;
+        let (_, mut json) =
+            regrex_io::own_formula::check_own_formula(table, &own, &ScanConfig::default())
+                .map_err(js_error)?;
         // The names fitted as constants, so the page can say that a
         // mistyped column name became one.
-        let mut json = serde_json::to_value(DerivedJson::new(table, &found)).map_err(js_error)?;
-        json["constants"] = serde_json::json!(params);
+        json["constants"] = serde_json::json!(own.constants);
         serde_json::to_string(&json).map_err(js_error)
     }
 

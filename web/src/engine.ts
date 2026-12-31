@@ -207,7 +207,7 @@ export class Engine {
   }
 
   /** Checks a formula written by the user; names that are not columns are fitted constants. */
-  formula(column: string, text: string): Promise<Derived & { constants: string[] }> {
+  formula(column: string, text: string): Promise<Derived & { constants: string[]; warnings?: string[] }> {
     return this.main.call({ kind: "formula", column, text });
   }
 
