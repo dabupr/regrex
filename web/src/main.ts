@@ -43,6 +43,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const ui = {
   start: $("start"),
   drop: $<HTMLLabelElement>("drop"),
+  reading: $("reading"),
   file: $<HTMLInputElement>("file"),
   example: $<HTMLButtonElement>("example"),
   error: $("error"),
@@ -217,6 +218,12 @@ async function loadSheet(
 
 async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?: { name: string; bytes: ArrayBuffer }) {
   showError(null);
+  // A large file takes seconds to read: say so, or the page seems to ignore it.
+  const busy = setTimeout(() => {
+    ui.reading.textContent = `Reading ${name} (${megabytes(bytes.byteLength)})…`;
+    ui.reading.hidden = false;
+    ui.drop.classList.add("busy");
+  }, 300);
   try {
     let info = await loadSheet(name, bytes, sheet, other);
     // Without a choice, skip sheets or tables with no numbers (a list of customers).
@@ -251,7 +258,17 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
   } catch (e) {
     const what = other ? `${name} with ${other.name}` : name;
     showError(`Could not read ${what}: ${(e as Error).message}`);
+  } finally {
+    clearTimeout(busy);
+    ui.reading.hidden = true;
+    ui.drop.classList.remove("busy");
   }
+}
+
+/** A file size as people read it: "18 MB", "640 kB". */
+function megabytes(bytes: number): string {
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 }
 
 function renderData() {
