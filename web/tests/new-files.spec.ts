@@ -128,10 +128,12 @@ test("a file opened during a search replaces it, without the old results", async
 
 test("with many formulas the dependency graph starts closed", async ({ page }) => {
   await page.goto("./");
-  const header = ["x0", "x1", "x2", ...Array.from({ length: 10 }, (_, k) => `d${k}`)];
+  // Products of pairs of six columns: none is a sum of the others.
+  const pairs = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [0, 4], [1, 4], [2, 4], [3, 5], [4, 5], [0, 5]];
+  const header = [...Array.from({ length: 6 }, (_, i) => `x${i}`), ...pairs.map(([a, b]) => `x${a}_x${b}`)];
   const rows = Array.from({ length: 40 }, (_, r) => {
-    const x = [(r * 7) % 31 + 1, (r * 11) % 29 + 2, (r * 13) % 23 + 3];
-    return [...x, ...Array.from({ length: 10 }, (_, k) => x[k % 3] * (k + 2) + x[(k + 1) % 3])].join(",");
+    const x = [7, 11, 13, 17, 19, 23].map((m, i) => ((r * m) % (29 + i)) + 2);
+    return [...x, ...pairs.map(([a, b]) => x[a] * x[b])].join(",");
   });
   await open(page, "many.csv", `${header.join(",")}\n${rows.join("\n")}\n`);
   await page.getByRole("button", { name: "Find derived columns" }).click();
