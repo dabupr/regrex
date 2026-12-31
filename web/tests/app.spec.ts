@@ -379,6 +379,9 @@ test("reads Parquet, Arrow and SQLite files in the browser", async ({ page }) =>
   await page.goto("./");
   await page.locator("#file").setInputFiles({ name: "shop.sqlite", mimeType: "application/octet-stream", buffer: await fixture("shop.sqlite") });
   await expect(page.locator("#sheet-label")).toHaveText("Table");
+  // The first table has one numeric column, too few for a formula: the next one opens.
+  await expect(page.locator("#sheet")).toHaveValue("invoices");
+  await page.locator("#sheet").selectOption("customers");
   await expect(page.locator("#file-summary")).toHaveText("1 row, 1 numeric column, 1 text");
   await page.locator("#sheet").selectOption("invoices");
   await expect(page.locator("#file-summary")).toHaveText("60 rows, 8 numeric columns, 1 text");

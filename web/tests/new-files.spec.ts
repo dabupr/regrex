@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
 const open = (page: import("@playwright/test").Page, name: string, text: string | Buffer) =>
@@ -205,4 +206,12 @@ test("a blank file, a single numeric column and a single row each say what is mi
   await open(page, "row.csv", "a,b\n1,2\n");
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator(".few-rows")).toContainText("The file has only 1 row.", { timeout: 45_000 });
+});
+
+test("a database opens on its first table with two numeric columns, not on a list of customers", async ({ page }) => {
+  await page.goto("./");
+  // customers has only an ID for numbers; orders has qty, price and total.
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/tables.sqlite", import.meta.url)));
+  await expect(page.locator("#sheet")).toHaveValue("orders");
+  await expect(page.locator("#file-summary")).toHaveText("40 rows, 3 numeric columns");
 });

@@ -228,11 +228,12 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
   }, 300);
   try {
     let info = await loadSheet(name, bytes, sheet, other);
-    // Without a choice, skip sheets or tables with no numbers (a list of customers).
-    if (info.columns.length === 0 && sheet === undefined) {
+    // Without a choice, skip sheets or tables with fewer than the two numeric
+    // columns a formula needs (a cover sheet, a list of customers with an ID).
+    if (info.columns.length < 2 && sheet === undefined) {
       for (const otherSheet of info.sheets.slice(1)) {
-        const next = await loadSheet(name, bytes, otherSheet, other);
-        if (next.columns.length > 0) {
+        const next = await loadSheet(name, bytes, otherSheet, other).catch(() => null);
+        if (next && next.columns.length >= 2) {
           info = next;
           sheet = otherSheet;
           break;
