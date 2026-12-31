@@ -714,6 +714,7 @@ async function scanAll() {
   const options = scanOptions(ignore);
   state.options = options;
   state.nearMisses = [];
+  const hadFocus = document.activeElement === ui.scan;
   ui.scan.disabled = true;
   // The report is written from the finished search: until then it would be empty.
   ui.download.disabled = true;
@@ -727,6 +728,9 @@ async function scanAll() {
   // The button is at the top and the progress under the table: bring the
   // progress, and the results that follow it, into view.
   ui.progress.scrollIntoView({ behavior: "smooth", block: "start" });
+  // The disabled button would drop the keyboard focus on the page: it goes
+  // to Stop, the one thing to press while searching.
+  if (hadFocus) ui.stop.focus({ preventScroll: true });
   state.derived = [];
   state.allForms = undefined;
   state.suspects = [];
@@ -957,9 +961,10 @@ async function scanAll() {
       renderResults(checked, stopped && { why: stopped, skipped });
       suspectsShown = SUSPECTS_PAGE;
       renderSuspects();
-      // The button pressed was disabled during the search, which drops the
-      // keyboard focus: it goes on to the results.
-      if (document.activeElement === document.body || document.activeElement === ui.scan)
+      // The button pressed was disabled during the search, and Stop is
+      // hidden now: the keyboard focus goes on to the results.
+      const active = document.activeElement;
+      if (active === document.body || active === ui.scan || active === ui.stop)
         $("results-title").focus({ preventScroll: true });
       // The first chart opened is then drawn at once.
       engine.prepareCharts();
@@ -2121,10 +2126,10 @@ ui.operators.addEventListener("change", () => {
 ui.reset.addEventListener("click", () => updateSettings(structuredClone(DEFAULTS)));
 ui.stop.addEventListener("click", () => scanStop?.());
 
-/** Back to the start page, to open another file; a running search stops. */
 /** The parts of the page that Back hid, to show again on Forward. */
 let hiddenByBack: HTMLElement[] = [];
 
+/** Back to the start page, to open another file; a running search stops. */
 function showStart() {
   scanStop?.();
   hiddenByBack = [ui.data, ui.results, ui.suspicious, ui.rechecked].filter((part) => !part.hidden);

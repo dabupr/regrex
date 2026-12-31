@@ -96,3 +96,12 @@ test("your own formula does not point to the search's suspicious rows", async ({
   await expect(page.locator("#own-result .partial-note")).toContainText("each one is listed below.");
   await expect(page.locator("#own-result")).not.toContainText("under Suspicious rows");
 });
+
+test("starting the search from the keyboard puts the focus on Stop", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#stop")).toBeFocused();
+  await expect(page.locator("#results-title")).toBeFocused({ timeout: 45_000 });
+});
