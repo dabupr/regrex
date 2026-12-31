@@ -2102,7 +2102,7 @@ document.getElementById("examples")?.replaceChildren(
             { type: "button", class: "example" },
             el("b", {}, ex.title),
             el("span", { class: "finds" }, ex.finds),
-            el("span", { class: "source" }, ex.slow ? `${ex.source} · about 20 s` : ex.source),
+            el("span", { class: "source" }, ex.slow ? `${ex.source} · about 10 s` : ex.source),
           );
           b.addEventListener("click", () => void openExample(ex));
           return el("li", {}, b);
