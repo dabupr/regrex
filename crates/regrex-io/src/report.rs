@@ -162,7 +162,16 @@ pub struct TrendJson {
 impl TrendJson {
     /// The trends of the columns of `table` that `derived` does not explain.
     pub fn all(table: &Table, derived: &[DerivedColumn]) -> Vec<TrendJson> {
-        regrex_core::trends::trends(table, derived)
+        Self::with_profile(table, derived, &regrex_core::profile(table))
+    }
+
+    /// [`TrendJson::all`] with the profile of `table` already made.
+    pub fn with_profile(
+        table: &Table,
+        derived: &[DerivedColumn],
+        profile: &regrex_core::Profile,
+    ) -> Vec<TrendJson> {
+        regrex_core::trends::trends_with_profile(table, derived, profile)
             .iter()
             .map(|t| TrendJson {
                 column: table.names[t.target].clone(),
@@ -1271,6 +1280,35 @@ fn not_found(table: &Table, derived: &[DerivedColumn], stopped: &[usize]) -> Vec
         .collect()
 }
 
+/// The results of four independent parts of a report, each on a thread of
+/// its own where there are threads (not in WebAssembly).
+fn side_by_side<A: Send, B: Send, C: Send, D: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+    c: impl FnOnce() -> C + Send,
+    d: impl FnOnce() -> D + Send,
+) -> (A, B, C, D) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::scope(|s| {
+            let (a, b, c) = (s.spawn(a), s.spawn(b), s.spawn(c));
+            let d = d();
+            // A panic in a part is the report's own.
+            let join = std::panic::resume_unwind;
+            (
+                a.join().unwrap_or_else(|e| join(e)),
+                b.join().unwrap_or_else(|e| join(e)),
+                c.join().unwrap_or_else(|e| join(e)),
+                d,
+            )
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (a(), b(), c(), d())
+    }
+}
+
 impl ScanReport {
     /// Builds the report for `derived` columns found in `loaded`.
     pub fn new(file: &str, loaded: &Loaded, derived: &[DerivedColumn]) -> Self {
@@ -1286,9 +1324,21 @@ impl ScanReport {
         stopped: &[usize],
     ) -> Self {
         let names = &loaded.table.names;
-        // Made once for the structure and the placeholders: 3 s on 2 million rows.
-        let profile = regrex_core::profile(&loaded.table);
-        let text_relations = TextRelationJson::all(loaded);
+        let table = &loaded.table;
+        // The parts of the report don't depend on each other: on 2 million
+        // rows each takes a second or more, so they're made side by side.
+        // The profile is made once for the structure, the placeholders and
+        // the trends (3 s on 2 million rows).
+        let (text_relations, not_found, rules, (profile, trends)) = side_by_side(
+            || TextRelationJson::all(loaded),
+            || not_found(table, derived, stopped),
+            || RuleJson::all(table),
+            || {
+                let profile = regrex_core::profile(table);
+                let trends = TrendJson::with_profile(table, derived, &profile);
+                (profile, trends)
+            },
+        );
         // An approximation (`within 1`) of a column that a relation of the
         // text gives on every row (`year = year of date`) is a curve
         // through it, not a formula (#383).
@@ -1332,15 +1382,15 @@ impl ScanReport {
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
-            not_found: not_found(&loaded.table, derived, stopped),
+            not_found,
             text_relations,
-            rules: RuleJson::all(&loaded.table),
+            rules,
             placeholders: PlaceholderJson::with_profile(&loaded.table, &profile),
             quick: None,
             tolerance: None,
             joined: None,
             near_misses: Vec::new(),
-            trends: TrendJson::all(&loaded.table, derived),
+            trends,
             not_searched: Vec::new(),
         }
     }
