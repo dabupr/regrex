@@ -180,6 +180,11 @@ struct Stamp {
     minutes: Option<f64>,
 }
 
+/// How a column of dates is read.
+pub(crate) const DATES_NOTE: &str = "dates as days since 1970-01-01";
+/// How a column of dates with times is read.
+pub(crate) const DATE_TIMES_NOTE: &str = "dates and times as minutes since 1970-01-01";
+
 fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
     let present: Vec<Stamp> = stamps.iter().flatten().copied().collect();
     let with_date = present.iter().filter(|s| s.days.is_some()).count();
@@ -193,7 +198,7 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
             .iter()
             .map(|s| s.and_then(|s| s.days).map(|d| d as f64))
             .collect();
-        (values, "dates as days since 1970-01-01")
+        (values, DATES_NOTE)
     } else if with_date == 0 {
         let values = stamps.iter().map(|s| s.and_then(|s| s.minutes)).collect();
         (values, "times as minutes")
@@ -202,7 +207,7 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
             .iter()
             .map(|s| s.map(|s| s.days.unwrap_or(0) as f64 * 1440.0 + s.minutes.unwrap_or(0.0)))
             .collect();
-        (values, "dates and times as minutes since 1970-01-01")
+        (values, DATE_TIMES_NOTE)
     };
     // Whole minutes, seconds, or finer.
     let decimals = if values.iter().flatten().all(|v| v.fract() == 0.0) {

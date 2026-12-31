@@ -25,6 +25,7 @@ pub mod agent;
 mod cells;
 #[cfg(any(feature = "parquet", feature = "arrow"))]
 mod columnar;
+mod dates;
 mod hidden;
 pub mod join;
 pub mod library_search;

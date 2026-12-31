@@ -1219,3 +1219,30 @@ fn fill_with_the_report_of_another_file_says_so() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_formula_on_dates_is_also_written_with_dates() {
+    let mut csv = String::from("start,h\n");
+    for i in 0..30 {
+        csv.push_str(&format!("2025-05-04 {:02}:00,{i}\n", 6 + i % 18 + 0 * i));
+    }
+    // Hours that wrap past midnight would not follow; keep one day.
+    let csv: String = csv.lines().take(19).map(|l| format!("{l}\n")).collect();
+    let (ok, stdout, stderr) = regrex_with_input(&["scan", "-", "--json"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let h = derived(&report, "h");
+    assert_eq!(
+        h["with_dates"], "(start − 2025-05-04 06:00, in h)",
+        "{stdout}"
+    );
+    // The formula itself is the one to check.
+    let formula = format!("h = {}", h["formula"].as_str().unwrap());
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["check", "-", "--formula", &formula], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("18/18 rows") || stdout.contains("18 of 18"),
+        "{stdout}"
+    );
+}

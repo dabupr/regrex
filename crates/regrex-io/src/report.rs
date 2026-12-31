@@ -693,6 +693,13 @@ pub struct DerivedJson {
     /// physics; `-124 when brake_on = 1, else 0` says what the data holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<WhenJson>,
+    /// When the formula uses dates (read as days or minutes since
+    /// 1970-01-01), the same formula written with a date near the data and
+    /// differences in days, hours, minutes or seconds, for a reader:
+    /// `2024-03-01 00:00 + 2 min * km` for `ts = 2 * km + 28487520`.
+    /// `formula` stays the one to check or export.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_dates: Option<String>,
 }
 
 /// The values one column takes on the rows a formula holds on.
@@ -1156,7 +1163,7 @@ impl DerivedJson {
         let when = when_flag(table, d);
         DerivedJson {
             column: names[d.target].clone(),
-            formula: d.formula_text.clone(),
+            formula: faithful_text(table, d),
             inputs: d.inputs.iter().map(|&i| names[i].clone()).collect(),
             complexity: d.complexity,
             matched_rows: d.matched,
@@ -1202,6 +1209,7 @@ impl DerivedJson {
             equivalent: Vec::new(),
             checked_range: checked_range(table, d),
             when,
+            with_dates: None,
         }
     }
 }
@@ -1220,6 +1228,50 @@ fn known_candidate(expr: &regrex_core::Expr, inputs: &[String], target: &str) ->
         expr.eval_row(&row, &[])
     };
     KnownJson::identify(&candidate, &names, target)
+}
+
+/// The text of `d`'s formula, with enough digits in its constants that it
+/// gives back the values of the formula: `0.0166667 * start - 485094` on
+/// dates of 29 million minutes is off by about 1, so it is written
+/// `0.0166666666667 * start - 485094` instead. Six digits are enough for
+/// nearly every formula, and kept then.
+fn faithful_text(table: &Table, d: &DerivedColumn) -> String {
+    let names = &table.names;
+    let plain = d.formula.display_with(names).to_string();
+    if d.formula_text != plain {
+        return d.formula_text.clone();
+    }
+    let step = table
+        .decimals
+        .get(d.target)
+        .copied()
+        .flatten()
+        .map_or(0.0, |k| 0.5 * 10f64.powi(-(k as i32)));
+    let held: std::collections::HashSet<usize> = d.exceptions.iter().copied().collect();
+    let rows: Vec<Vec<f64>> = (0..table.n_rows())
+        .filter(|r| !held.contains(r))
+        .map(|r| table.columns.iter().map(|c| c[r]).collect::<Vec<f64>>())
+        .filter(|row| d.inputs.iter().all(|&i| row[i].is_finite()))
+        .take(200)
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let gives_back = |text: &str| {
+        let Ok(e) = regrex_core::parse::parse_expr(text, &refs) else {
+            return false;
+        };
+        rows.iter().all(|row| {
+            let (want, got) = (d.formula.eval_row(row, &[]), e.eval_row(row, &[]));
+            !want.is_finite() || (want - got).abs() <= (0.1 * step).max(1e-9 * want.abs())
+        })
+    };
+    if gives_back(&plain) {
+        return plain;
+    }
+    [9, 12, 15, 17]
+        .iter()
+        .map(|&k| d.formula.display_with(names).with_digits(k).to_string())
+        .find(|t| gives_back(t))
+        .unwrap_or(plain)
 }
 
 /// Looks up the formula of a derived column in the library.
@@ -1300,6 +1352,7 @@ impl ScanReport {
                 .into_iter()
                 .map(|(i, equivalent)| DerivedJson {
                     equivalent,
+                    with_dates: crate::dates::with_dates(loaded, &derived[i]),
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
@@ -1558,6 +1611,13 @@ impl ScanReport {
                 let about = if d.within.is_some() { "about " } else { "" };
                 let _ = write!(known, "\n  {:width$}   that is: {about}{}", "", w.text());
             }
+            if let Some(dates) = &d.with_dates {
+                let _ = write!(
+                    known,
+                    "\n  {:width$}   with dates: {} = {dates}",
+                    "", d.column
+                );
+            }
             for o in d.other.iter().chain(&d.more_formulas) {
                 let _ = write!(known, "\n  {:width$}   other rows: {}", "", o.summary());
             }
@@ -1734,6 +1794,11 @@ fn copies_text(copies: &[&DerivedJson]) -> String {
                 .map(|d| format!("{} = {}{}", d.column, d.formula, differ(d))),
         );
         let _ = writeln!(s, "  {}", parts.join(", "));
+        for d in &changed {
+            if let Some(dates) = &d.with_dates {
+                let _ = writeln!(s, "    with dates: {} = {dates}", d.column);
+            }
+        }
     }
     s
 }

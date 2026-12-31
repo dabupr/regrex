@@ -126,6 +126,10 @@ pub struct AgentFormula {
     pub column: String,
     /// Its formula, with column names.
     pub formula: String,
+    /// The formula written with dates, when it uses date columns (see
+    /// [`crate::report::DerivedJson::with_dates`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_dates: Option<String>,
     /// Columns it uses.
     pub inputs: Vec<String>,
     /// Size of the formula.
@@ -293,6 +297,7 @@ impl AgentReport {
                     .into_iter()
                     .map(|e| format!("{} = {}", e.column, e.formula))
                     .collect(),
+                with_dates: crate::dates::with_dates(loaded, &derived[i]),
                 ..formula(table, &derived[i], derived, &context)
             })
             .collect();
@@ -732,6 +737,7 @@ fn formula(
     AgentFormula {
         column: json.column,
         formula: json.formula,
+        with_dates: None,
         inputs: json.inputs,
         complexity: json.complexity,
         matched_rows: json.matched_rows,
