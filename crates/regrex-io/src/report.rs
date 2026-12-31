@@ -1282,11 +1282,19 @@ impl ScanReport {
         // An approximation (`within 1`) of a column that a relation of the
         // text gives on every row (`year = year of date`) is a curve
         // through it, not a formula (#383).
+        // So is a formula of a date (`year = 1.90449e-6 * date + 1969.5`)
+        // for the year, month or day of that date: it holds only on the
+        // dates of the file.
         let exactly = |d: &DerivedColumn| {
-            d.within.is_some()
-                && text_relations
-                    .iter()
-                    .any(|t| t.column == names[d.target] && t.matched_rows == t.checked_rows)
+            text_relations.iter().any(|t| {
+                t.column == names[d.target]
+                    && t.matched_rows == t.checked_rows
+                    && (d.within.is_some()
+                        || crate::text_relations::is_date_part(&t.formula)
+                            && t.inputs
+                                .iter()
+                                .any(|i| d.inputs.iter().any(|&c| names[c] == *i)))
+            })
         };
         ScanReport {
             schema_version: SCHEMA_VERSION,

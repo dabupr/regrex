@@ -155,6 +155,13 @@ fn date_parts(loaded: &Loaded) -> Vec<TextRelation> {
     out
 }
 
+/// Whether a relation's formula is one [`date_parts`] gives (`year of date`).
+pub(crate) fn is_date_part(formula: &str) -> bool {
+    ["year of ", "month of ", "day of "]
+        .iter()
+        .any(|p| formula.starts_with(p))
+}
+
 /// A part of a calendar date (year, month, day), for [`date_parts`].
 type PartOf = dyn Fn(&(i64, u32, u32)) -> i64;
 
