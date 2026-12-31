@@ -289,41 +289,101 @@ impl Writer<'_> {
     }
 
     fn expr(&self, e: &Expr) -> Code {
+        Ok(self.term(e)?.0)
+    }
+
+    /// The code of an expression with as few brackets as a person would
+    /// write, and how tightly it binds (see [`Tight`]): `100 - 100 * G2 / F2`.
+    fn term(&self, e: &Expr) -> Result<(String, Tight), String> {
+        use Tight::*;
+        // An operand in brackets when it binds more loosely than needed.
+        let at = |(code, tight): (String, Tight), need: Tight| {
+            if tight < need {
+                format!("({code})")
+            } else {
+                code
+            }
+        };
         Ok(match e {
-            Expr::Var(i) => self.column(*i)?,
-            Expr::Const(c) => number(*c),
+            Expr::Var(i) => (self.column(*i)?, Atom),
+            Expr::Const(c) if *c < 0.0 => (format!("-{}", number(-c)), Negated),
+            Expr::Const(c) => (number(*c), Atom),
             Expr::Param(_) => return Err("it has a constant fitted on each part".into()),
             Expr::Unary(op, a) => {
-                let a = self.expr(a)?;
+                let a = self.term(a)?;
                 match (op, self.target) {
-                    (UnaryOp::Neg, _) => format!("(-{a})"),
-                    (UnaryOp::Square, Target::Sql) => format!("({a} * {a})"),
-                    (UnaryOp::Square, Target::Python) => format!("({a} ** 2)"),
-                    (UnaryOp::Square, Target::Excel) => format!("({a}^2)"),
-                    (op, _) => format!("{}({a})", self.function(*op)?),
+                    (UnaryOp::Neg, _) => (format!("-{}", at(a, Atom)), Negated),
+                    (UnaryOp::Square, Target::Sql) => {
+                        let a = at(a, Atom);
+                        (format!("{a} * {a}"), Product)
+                    }
+                    (UnaryOp::Square, Target::Python) => (format!("{} ** 2", at(a, Atom)), Power),
+                    (UnaryOp::Square, Target::Excel) => (format!("{}^2", at(a, Atom)), Power),
+                    (op, _) => (format!("{}({})", self.function(*op)?, a.0), Atom),
                 }
             }
+            // `a + -2` is written `a - 2`, and `a - -2` is `a + 2`.
+            Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) if matches!(**b, Expr::Const(c) if c < 0.0) =>
+            {
+                let Expr::Const(c) = **b else { unreachable!() };
+                let sign = if *op == BinaryOp::Add { "-" } else { "+" };
+                (
+                    format!("{} {sign} {}", at(self.term(a)?, Sum), number(-c)),
+                    Sum,
+                )
+            }
             Expr::Binary(op, a, b) => {
-                let (a, b) = (self.expr(a)?, self.expr(b)?);
+                let (a, b) = (self.term(a)?, self.term(b)?);
+                // A right operand that is negated keeps its brackets: `a - (-b)`.
+                let right = |b: (String, Tight), need: Tight| {
+                    if b.1 == Negated {
+                        format!("({})", b.0)
+                    } else {
+                        at(b, need)
+                    }
+                };
                 match (op, self.target) {
-                    (BinaryOp::Add, _) => format!("({a} + {b})"),
-                    (BinaryOp::Sub, _) => format!("({a} - {b})"),
-                    (BinaryOp::Mul, _) => format!("({a} * {b})"),
+                    (BinaryOp::Add, _) => (format!("{} + {}", at(a, Sum), right(b, Sum)), Sum),
+                    (BinaryOp::Sub, _) => (format!("{} - {}", at(a, Sum), right(b, Product)), Sum),
+                    (BinaryOp::Mul, _) => (
+                        format!("{} * {}", at(a, Product), right(b, Product)),
+                        Product,
+                    ),
                     // `1.0 *` keeps SQL from dividing whole numbers as such.
-                    (BinaryOp::Div, Target::Sql) => format!("({a} * 1.0 / {b})"),
-                    (BinaryOp::Div, _) => format!("({a} / {b})"),
-                    (BinaryOp::Pow, Target::Sql) => format!("POWER({a}, {b})"),
-                    (BinaryOp::Pow, Target::Python) => format!("({a} ** {b})"),
-                    (BinaryOp::Pow, Target::Excel) => format!("({a}^{b})"),
-                    (BinaryOp::IntDiv, Target::Sql) => format!("FLOOR({a} * 1.0 / {b})"),
-                    (BinaryOp::IntDiv, Target::Python) => format!("np.floor({a} / {b})"),
-                    (BinaryOp::IntDiv, Target::Excel) => format!("INT({a} / {b})"),
+                    (BinaryOp::Div, Target::Sql) => (
+                        format!("{} * 1.0 / {}", at(a, Product), right(b, Negated)),
+                        Product,
+                    ),
+                    (BinaryOp::Div, _) => (
+                        format!("{} / {}", at(a, Product), right(b, Negated)),
+                        Product,
+                    ),
+                    (BinaryOp::Pow, Target::Sql) => (format!("POWER({}, {})", a.0, b.0), Atom),
+                    (BinaryOp::Pow, Target::Python) => {
+                        (format!("{} ** {}", at(a, Atom), right(b, Atom)), Power)
+                    }
+                    (BinaryOp::Pow, Target::Excel) => {
+                        (format!("{}^{}", at(a, Atom), right(b, Atom)), Power)
+                    }
+                    (BinaryOp::IntDiv, Target::Sql) => (
+                        format!("FLOOR({} * 1.0 / {})", at(a, Product), right(b, Negated)),
+                        Atom,
+                    ),
+                    (BinaryOp::IntDiv, Target::Python) => (
+                        format!("np.floor({} / {})", at(a, Product), right(b, Negated)),
+                        Atom,
+                    ),
+                    (BinaryOp::IntDiv, Target::Excel) => (
+                        format!("INT({} / {})", at(a, Product), right(b, Negated)),
+                        Atom,
+                    ),
                     // The remainder has the sign of the divisor, as in Regrex.
                     (BinaryOp::Mod, Target::Sql) => {
-                        format!("({a} - {b} * FLOOR({a} * 1.0 / {b}))")
+                        let (a, b) = (at(a, Atom), at(b, Atom));
+                        (format!("({a} - {b} * FLOOR({a} * 1.0 / {b}))"), Atom)
                     }
-                    (BinaryOp::Mod, Target::Python) => format!("np.mod({a}, {b})"),
-                    (BinaryOp::Mod, Target::Excel) => format!("MOD({a}, {b})"),
+                    (BinaryOp::Mod, Target::Python) => (format!("np.mod({}, {})", a.0, b.0), Atom),
+                    (BinaryOp::Mod, Target::Excel) => (format!("MOD({}, {})", a.0, b.0), Atom),
                     (op, _) => return Err(format!("it uses {op:?}, which cannot be exported yet")),
                 }
             }
@@ -562,6 +622,8 @@ impl Writer<'_> {
         let scale = number(10f64.powi(d as i32));
         let mut note = (rounding.rules.len() > 1)
             .then(|| format!("{}; only the first rule is written", rounding.text));
+        // Multiplied or divided below, so a sum needs its brackets.
+        let x = bracketed(code);
         let code = match rounding.rules.first() {
             None | Some(Rule::Round) => self.round(code, d),
             Some(Rule::Within(_)) => {
@@ -571,30 +633,55 @@ impl Writer<'_> {
             // The product is rounded to 6 decimals first, so that 7.12 * 100
             // = 711.9999999 still gives 712 (Regrex allows the same slack).
             Some(Rule::Floor) => match self.target {
-                Target::Sql => format!("(FLOOR(ROUND({code} * {scale}, 6)) / {scale})"),
-                Target::Python => format!("(np.floor(np.round({code} * {scale}, 6)) / {scale})"),
-                Target::Excel => format!("(INT(ROUND({code} * {scale}, 6)) / {scale})"),
+                Target::Sql => format!("(FLOOR(ROUND({x} * {scale}, 6)) / {scale})"),
+                Target::Python => format!("(np.floor(np.round({x} * {scale}, 6)) / {scale})"),
+                Target::Excel => format!("(INT(ROUND({x} * {scale}, 6)) / {scale})"),
             },
             Some(Rule::Ceil) => match self.target {
-                Target::Sql => format!("(CEIL(ROUND({code} * {scale}, 6)) / {scale})"),
-                Target::Python => format!("(np.ceil(np.round({code} * {scale}, 6)) / {scale})"),
-                Target::Excel => format!("(-INT(-ROUND({code} * {scale}, 6)) / {scale})"),
+                Target::Sql => format!("(CEIL(ROUND({x} * {scale}, 6)) / {scale})"),
+                Target::Python => format!("(np.ceil(np.round({x} * {scale}, 6)) / {scale})"),
+                Target::Excel => format!("(-INT(-ROUND({x} * {scale}, 6)) / {scale})"),
             },
             Some(Rule::Truncate) => match self.target {
-                Target::Sql => format!("(TRUNC(ROUND({code} * {scale}, 6)) / {scale})"),
-                Target::Python => format!("(np.trunc(np.round({code} * {scale}, 6)) / {scale})"),
+                Target::Sql => format!("(TRUNC(ROUND({x} * {scale}, 6)) / {scale})"),
+                Target::Python => format!("(np.trunc(np.round({x} * {scale}, 6)) / {scale})"),
                 Target::Excel => format!("TRUNC(ROUND({code}, {}), {d})", d + 6),
             },
             Some(Rule::Step(step)) => {
                 let s = number(*step);
                 match self.target {
-                    Target::Sql => format!("(ROUND({code} / {s}) * {s})"),
-                    Target::Python => format!("(np.vectorize(round)({code} / {s}) * {s})"),
-                    Target::Excel => format!("(ROUND({code} / {s}, 0) * {s})"),
+                    Target::Sql => format!("(ROUND({x} / {s}) * {s})"),
+                    Target::Python => format!("(np.vectorize(round)({x} / {s}) * {s})"),
+                    Target::Excel => format!("(ROUND({x} / {s}, 0) * {s})"),
                 }
             }
         };
         (code, note)
+    }
+}
+
+/// How tightly a piece of code binds, loosest first: a sum must be put in
+/// brackets to be multiplied, a product to be divided by.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tight {
+    Sum,
+    Product,
+    /// `-x`: Excel reads `-x^2` as `(-x)^2`, so a power of it keeps brackets.
+    Negated,
+    Power,
+    /// A column, a number or a function call.
+    Atom,
+}
+
+/// Code put in brackets unless it is a single name, number or cell.
+fn bracketed(code: &str) -> String {
+    let single = code
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_.\"'[]$".contains(c));
+    if single {
+        code.to_string()
+    } else {
+        format!("({code})")
     }
 }
 
@@ -737,25 +824,35 @@ mod tests {
             ),
             (
                 "abs(x - 2)",
-                "ABS((\"x\" - 2))",
-                "np.abs((df[\"x\"] - 2))",
-                "ABS((B2 - 2))",
+                "ABS(\"x\" - 2)",
+                "np.abs(df[\"x\"] - 2)",
+                "ABS(B2 - 2)",
             ),
-            (
-                "x^1.5",
-                "POWER(\"x\", 1.5)",
-                "(df[\"x\"] ** 1.5)",
-                "(B2^1.5)",
-            ),
+            ("x^1.5", "POWER(\"x\", 1.5)", "df[\"x\"] ** 1.5", "B2^1.5"),
             ("sqrt(x)", "SQRT(\"x\")", "np.sqrt(df[\"x\"])", "SQRT(B2)"),
             ("log(x)", "LN(\"x\")", "np.log(df[\"x\"])", "LN(B2)"),
+            ("exp(-x)", "EXP(-\"x\")", "np.exp(-df[\"x\"])", "EXP(-B2)"),
+            ("x^2", "POWER(\"x\", 2)", "df[\"x\"] ** 2", "B2^2"),
+            // Brackets only where a person would write them.
             (
-                "exp(-x)",
-                "EXP((-\"x\"))",
-                "np.exp((-df[\"x\"]))",
-                "EXP((-B2))",
+                "100 - 100 * y / x",
+                "100 - 100 * \"y\" * 1.0 / \"x\"",
+                "100 - 100 * df[\"y\"] / df[\"x\"]",
+                "100 - 100 * C2 / B2",
             ),
-            ("x^2", "POWER(\"x\", 2)", "(df[\"x\"] ** 2)", "(B2^2)"),
+            (
+                "(x + y) * 2 - (x - y)",
+                "(\"x\" + \"y\") * 2 - (\"x\" - \"y\")",
+                "(df[\"x\"] + df[\"y\"]) * 2 - (df[\"x\"] - df[\"y\"])",
+                "(B2 + C2) * 2 - (B2 - C2)",
+            ),
+            (
+                "x / (y * 2)",
+                "\"x\" * 1.0 / (\"y\" * 2)",
+                "df[\"x\"] / (df[\"y\"] * 2)",
+                "B2 / (C2 * 2)",
+            ),
+            ("(-x)^2", "POWER(-\"x\", 2)", "(-df[\"x\"]) ** 2", "(-B2)^2"),
         ];
         for (formula, sql, python, excel) in cases {
             assert_eq!(code(formula, Target::Sql), sql, "{formula}");

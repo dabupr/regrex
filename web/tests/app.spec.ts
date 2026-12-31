@@ -644,7 +644,7 @@ test("copies the formulas as SQL, Python and Excel", async ({ page, context }) =
   await vat.locator(".copy-as").getByRole("button", { name: "SQL" }).click();
   await expect(vat.locator(".copy-status")).toHaveText("Copied the SQL formula.");
   // Rounded to cents, as the file writes the VAT.
-  expect(await clipboard()).toBe('ROUND((0.21 * "net"), 2)');
+  expect(await clipboard()).toBe('ROUND(0.21 * "net", 2)');
   await vat.locator(".copy-as").getByRole("button", { name: "Excel" }).click();
   // net is column G of the file.
   expect(await clipboard()).toContain("0.21 * G2");

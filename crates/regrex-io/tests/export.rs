@@ -180,7 +180,7 @@ fn excel_export_names_the_file_columns() {
     // a is column A, b is B, region is C, year is D.
     assert!(text.contains("a_div_3: =ROUND(INT(A2 / 3), 0)"), "{text}");
     assert!(
-        text.contains("trunc_b: =TRUNC(ROUND((0.37 * B2), 8), 2)"),
+        text.contains("trunc_b: =TRUNC(ROUND(0.37 * B2, 8), 2)"),
         "{text}"
     );
     assert!(text.contains("C2 = \"north\""), "{text}");
