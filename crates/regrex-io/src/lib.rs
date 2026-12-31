@@ -667,7 +667,7 @@ fn without_group_spaces(s: &str) -> Option<String> {
 }
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
-fn clearly_decimal_comma(s: &str) -> bool {
+pub(crate) fn clearly_decimal_comma(s: &str) -> bool {
     let s = s.trim();
     s.matches(',').count() == 1
         && !s.contains('.')

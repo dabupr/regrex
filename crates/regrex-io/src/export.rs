@@ -169,15 +169,17 @@ pub fn render_joined(
         }
         Target::Python => {
             out.push_str("import numpy as np\n");
-            // Columns of numbers with a unit are read with pandas.
-            if exported
-                .iter()
-                .filter_map(|e| e.code.as_deref())
-                .any(|c| c.contains("pd.to_numeric("))
-            {
+            let codes = || exported.iter().filter_map(|e| e.code.as_deref());
+            let numbers = codes().any(|c| c.contains("_number("));
+            // Columns of numbers with a unit, or written as text, are read with pandas.
+            if numbers || codes().any(|c| c.contains("pd.to_numeric(")) {
                 out.push_str("import pandas as pd\n");
             }
             out.push_str("\n\n");
+            if numbers {
+                out.push_str(PY_NUMBER);
+            }
+
             out.push_str("def add_regrex_columns(df):\n");
             out.push_str(
                 "    \"\"\"Columns computed with the formulas Regrex found, as <column>_regrex.\"\"\"\n",
@@ -361,11 +363,56 @@ impl Writer<'_> {
         };
         // The column as the file names it, unit included (`net (EUR)`).
         let header = &self.loaded.header[position];
+        // Cells such as `21 %`, `$1,234.50` or `(396.83)` are numbers to
+        // Regrex but text to the code: Python reads them with `_number`.
+        let category = self.table.labels.get(i).is_some_and(Option::is_some);
+        if let Some(example) = (!category)
+            .then(|| self.written_as_text(position))
+            .flatten()
+        {
+            return match self.target {
+                Target::Python if self.comma_decimal() => {
+                    Ok(format!("_number(df[{}], \",\")", py_string(header)))
+                }
+                Target::Python => Ok(format!("_number(df[{}])", py_string(header))),
+                Target::Sql | Target::Excel => Err(format!(
+                    "{name} is written as text, such as {example:?}: convert it to numbers first"
+                )),
+            };
+        }
         Ok(match self.target {
             Target::Sql => sql_name(header),
             Target::Python => format!("df[{}]", py_string(header)),
             Target::Excel => format!("{}2", column_letters(position)),
         })
+    }
+
+    /// The first cell of the column at `position` that is not a plain
+    /// number (`21 %`, `1,234.5`), if any: code reading the file sees text.
+    /// A spreadsheet reads `1.234,5` and `2,50` as numbers in the user's
+    /// language, so only other signs (`%`, `$`, brackets) count there.
+    fn written_as_text(&self, position: usize) -> Option<&str> {
+        let rows = &self.loaded.rows;
+        let plain = |c: &str| match self.target {
+            Target::Excel => {
+                c.chars()
+                    .all(|ch| ch.is_ascii_digit() || "+-.,eE".contains(ch))
+                    && !c.ends_with('-')
+                    && crate::parse_number_with(c, false).is_some()
+            }
+            Target::Sql | Target::Python => c.parse::<f64>().is_ok(),
+        };
+        (0..rows.len())
+            .map(|r| rows.cell(r, position).trim())
+            .find(|c| !crate::cells::is_missing(c) && !plain(c))
+    }
+
+    /// Whether the file writes decimals with a comma (`1,5`).
+    fn comma_decimal(&self) -> bool {
+        self.loaded
+            .rows
+            .iter()
+            .any(|r| r.iter().any(crate::clearly_decimal_comma))
     }
 
     /// A column of numbers followed by a unit (`24.1 km`), read as the
@@ -565,6 +612,26 @@ fn number(v: f64) -> String {
     }
 }
 
+/// Reads cells written as text the way Regrex reads them: `21 %` is 0.21,
+/// `(396.83)` and `123.45-` are negative, currency signs, units and
+/// thousands separators are left out.
+const PY_NUMBER: &str = r#"def _number(column, decimal="."):
+    """Numbers written as text, as Regrex reads them: 21 %, $1,234.50, (396.83), 123.45-."""
+    text = column.astype(str).str.strip()
+    negative = text.str.match(r"^\(.*\)$") | text.str.startswith("-") | text.str.endswith("-")
+    percent = text.str.endswith("%")
+    digits = text.str.replace(r"[^0-9.,]", "", regex=True)
+    if decimal == ",":
+        digits = digits.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    else:
+        digits = digits.str.replace(",", "", regex=False)
+    value = pd.to_numeric(digits, errors="coerce")
+    value = value.where(~negative, -value)
+    return value.where(~percent, value / 100)
+
+
+"#;
+
 fn sql_name(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -747,6 +814,53 @@ mod tests {
             export(&l, &[derived_on(&l, "2 * weight")], Target::Python)[0]
                 .code
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn numbers_written_as_text_are_read_in_python_and_left_out_elsewhere() {
+        let l = crate::load_bytes(
+            "p.csv",
+            b"net,rate,vat\n100,21 %,21\n200,10 %,20\n50,4 %,2\n",
+            None,
+        )
+        .unwrap();
+        let d = derived_on(&l, "net * rate");
+        let python = &export(&l, std::slice::from_ref(&d), Target::Python)[0];
+        assert!(
+            python
+                .code
+                .as_deref()
+                .unwrap()
+                .contains("_number(df[\"rate\"])"),
+            "{python:?}"
+        );
+        let text = render(&[python.clone()], Target::Python, "p");
+        assert!(
+            text.contains("def _number(") && text.contains("import pandas as pd"),
+            "{text}"
+        );
+        let sql = &export(&l, std::slice::from_ref(&d), Target::Sql)[0];
+        assert!(sql
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("rate is written as text, such as \"21 %\""));
+        // A spreadsheet reads 2,5 as a number in a language with a decimal comma.
+        let l =
+            crate::load_bytes("c.csv", b"a;b;c\n1,5;2;3,5\n2,5;1;3,5\n0,5;4;4,5\n", None).unwrap();
+        let d = derived_on(&l, "a + b");
+        assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
+            .code
+            .is_some());
+        let python = &export(&l, &[d], Target::Python)[0];
+        assert!(
+            python
+                .code
+                .as_deref()
+                .unwrap()
+                .contains("_number(df[\"a\"], \",\")"),
+            "{python:?}"
         );
     }
 
