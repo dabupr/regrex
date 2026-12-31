@@ -215,3 +215,31 @@ test("a database opens on its first table with two numeric columns, not on a lis
   await expect(page.locator("#sheet")).toHaveValue("orders");
   await expect(page.locator("#file-summary")).toHaveText("40 rows, 3 numeric columns");
 });
+
+test("a pasted link, or ?url= in the address, downloads the file and opens it", async ({ page }) => {
+  const csv = "qty,price,total\n" + Array.from({ length: 30 }, (_, i) => `${(i % 9) + 1},${i + 2},${((i % 9) + 1) * (i + 2)}`).join("\n") + "\n";
+  await page.route("https://data.example.org/**", (route) =>
+    route.request().url().endsWith("page")
+      ? route.fulfill({ status: 200, contentType: "text/html", body: "<!DOCTYPE html><html><body>hi</body></html>" })
+      : route.request().url().endsWith("missing.csv")
+        ? route.fulfill({ status: 404, body: "" })
+        : route.fulfill({ status: 200, contentType: "text/csv", headers: { "access-control-allow-origin": "*" }, body: csv }),
+  );
+  const paste = (text: string) =>
+    page.evaluate((text) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+    }, text);
+  await page.goto("./");
+  await paste("https://data.example.org/shop/orders.csv");
+  await expect(page.locator("#file-name")).toHaveText("orders.csv");
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns");
+  await page.goBack();
+  await paste("https://data.example.org/missing.csv");
+  await expect(page.getByRole("alert")).toContainText("Could not download missing.csv: the server answered 404");
+  await paste("https://data.example.org/a/page");
+  await expect(page.getByRole("alert")).toContainText("This link is a web page, not a data file.");
+  await page.goto("./?url=" + encodeURIComponent("https://data.example.org/sales.csv"));
+  await expect(page.locator("#file-name")).toHaveText("sales.csv");
+});

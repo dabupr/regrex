@@ -2200,8 +2200,58 @@ document.addEventListener("paste", (e) => {
   if (!text.trim()) return;
   e.preventDefault();
   applyExampleAdvanced(undefined);
-  void openFile("pasted cells", new TextEncoder().encode(withHeader(text)).buffer as ArrayBuffer);
+  if (/^\s*https?:\/\/\S+\s*$/.test(text)) void openUrl(text.trim());
+  else void openFile("pasted cells", new TextEncoder().encode(withHeader(text)).buffer as ArrayBuffer);
 });
+
+/**
+ * The address of a file on GitHub's page for it, turned into the file
+ * itself: `github.com/o/r/blob/main/a.csv` is `raw.githubusercontent.com/o/r/main/a.csv`.
+ */
+function rawUrl(url: string): string {
+  const m = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/(.+)$/);
+  return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}` : url;
+}
+
+/** Downloads a data file from a pasted link, or from `?url=` in the page's address, and opens it. */
+async function openUrl(link: string) {
+  const url = rawUrl(link);
+  let name = "download.csv";
+  try {
+    name = decodeURIComponent(new URL(url).pathname.split("/").pop() || "") || name;
+  } catch {
+    showError(`This is not a link to a file: ${link}`);
+    return;
+  }
+  const ext = unsupportedExtension(name);
+  if (ext && ![".html", ".htm", ".php", ".aspx"].includes(ext)) {
+    const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
+    showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
+    return;
+  }
+  ui.reading.textContent = `Downloading ${name}…`;
+  ui.reading.hidden = false;
+  let bytes: ArrayBuffer;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`the server answered ${res.status} ${res.statusText}`.trim());
+    bytes = await res.arrayBuffer();
+  } catch (e) {
+    ui.reading.hidden = true;
+    const why = e instanceof TypeError ? "the site does not let other pages download it" : (e as Error).message;
+    showError(`Could not download ${name}: ${why}. Download the file and drop it here instead.`);
+    return;
+  }
+  ui.reading.hidden = true;
+  const start = new TextDecoder().decode(bytes.slice(0, 512)).trimStart().toLowerCase();
+  if (start.startsWith("<!doctype html") || start.startsWith("<html")) {
+    showError("This link is a web page, not a data file. Link to the file itself, such as the Raw button on GitHub.");
+    return;
+  }
+  // A link without an extension, such as an export URL, is read as CSV.
+  if (ext) name = name.replace(/\.[^.]+$/, ".csv");
+  await openFile(name, bytes);
+}
 
 /**
  * Pasted cells with numbers only, copied without their header row: the
@@ -2340,3 +2390,7 @@ ui.suspiciousMore.addEventListener("click", () => {
   suspectsShown += SUSPECTS_PAGE;
   renderSuspects();
 });
+
+// A link such as …/regrex/?url=https://…/data.csv opens that file.
+const linkedFile = new URLSearchParams(location.search).get("url");
+if (linkedFile) void openUrl(linkedFile);
