@@ -134,8 +134,10 @@ pub fn scan_in_stages(
         #[cfg(not(feature = "parallel"))]
         columns.iter().for_each(search);
         let s = state.lock().unwrap();
+        let mut derived: Vec<_> = s.0.iter().filter_map(|e| e.found.clone()).collect();
+        crate::scan::drop_rounded_restatements(table, &mut derived);
         result = ScanResult {
-            derived: s.0.iter().filter_map(|e| e.found.clone()).collect(),
+            derived,
             near_misses: s.0.iter().flat_map(|e| e.near_misses.clone()).collect(),
             stopped: (0..n).filter(|&t| s.1[t]).collect(),
         };
