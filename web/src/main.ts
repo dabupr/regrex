@@ -264,7 +264,7 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
     renderData();
   } catch (e) {
     const what = other ? `${name} with ${other.name}` : name;
-    showError(`Could not read ${what}: ${(e as Error).message}`);
+    showError(typeof WebAssembly === "undefined" ? NO_WASM : `Could not read ${what}: ${(e as Error).message}`);
   } finally {
     clearTimeout(busy);
     ui.reading.hidden = true;
@@ -288,6 +288,10 @@ function megabytes(bytes: number): string {
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 }
+
+/** Shown when the browser has WebAssembly turned off. */
+const NO_WASM =
+  "This browser has WebAssembly turned off (as in Lockdown Mode on an iPhone or a Mac), and Regrex needs it to run. Allow it for this site, or use another browser.";
 
 /** The page's own title, shown again on the start page. */
 const START_TITLE = document.title;
@@ -2420,3 +2424,6 @@ ui.suspiciousMore.addEventListener("click", () => {
 // A link such as …/regrex/?url=https://…/data.csv opens that file.
 const linkedFile = new URLSearchParams(location.search).get("url");
 if (linkedFile) void openUrl(linkedFile);
+
+// Without WebAssembly the engine cannot start: say so before a file is chosen.
+if (typeof WebAssembly === "undefined") showError(NO_WASM);

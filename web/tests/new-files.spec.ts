@@ -269,3 +269,24 @@ test("a formula that only some languages can copy names those that can't", async
   await expect(card.locator(".copy-as")).toContainText('(SQL and Excel: rate is written as text, such as "', { timeout: 45_000 });
   await expect(card.locator(".copy-as").getByRole("button", { name: "Python (pandas)" })).toBeEnabled();
 });
+
+test("a browser without WebAssembly is told why Regrex can't run", async ({ page }) => {
+  await page.addInitScript(() => {
+    // @ts-expect-error: as in Lockdown Mode on an iPhone.
+    delete window.WebAssembly;
+  });
+  await page.goto("./");
+  await expect(page.getByRole("alert")).toContainText("This browser has WebAssembly turned off");
+  await page.goto("./library.html");
+  await expect(page.locator("#count")).toContainText("This browser has WebAssembly turned off");
+});
+
+test("a browser without JavaScript is told that Regrex needs it", async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  for (const path of ["./", "./library.html"]) {
+    await page.goto(path);
+    await expect(page.locator(".noscript")).toContainText("it needs JavaScript");
+  }
+  await context.close();
+});
