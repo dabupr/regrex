@@ -45,6 +45,8 @@
 
 body {
   margin: 0;
+  /* A long column name breaks rather than pushing the page wider than the screen. */
+  overflow-wrap: break-word;
   background: var(--bg);
   color: var(--text);
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -84,7 +86,7 @@ button:hover { border-color: var(--accent); }
 button:disabled { opacity: .6; cursor: progress; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 button.link { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; }
-select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); max-width: 100%; }
 
 section { margin: 24px 0; }
 .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
@@ -210,7 +212,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .panel [hidden] { display: none; }
 .other { margin-top: 8px; font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
 .other-badge { color: var(--good); }
-.formula-inline { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.formula-inline { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .formula-inline b { color: var(--accent); }
 .formats { max-width: 640px; margin: 12px auto 0; }
 .formats-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
