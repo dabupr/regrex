@@ -124,3 +124,17 @@ test("a file opened during a search replaces it, without the old results", async
   await expect(page.locator('article[data-column="c"]')).toContainText("c = a + b", { timeout: 45_000 });
   await expect(page.locator('article[data-column="vat"]')).toHaveCount(0);
 });
+
+test("with many formulas the dependency graph starts closed", async ({ page }) => {
+  await page.goto("./");
+  const header = ["x0", "x1", "x2", ...Array.from({ length: 10 }, (_, k) => `d${k}`)];
+  const rows = Array.from({ length: 40 }, (_, r) => {
+    const x = [(r * 7) % 31 + 1, (r * 11) % 29 + 2, (r * 13) % 23 + 3];
+    return [...x, ...Array.from({ length: 10 }, (_, k) => x[k % 3] * (k + 2) + x[(k + 1) % 3])].join(",");
+  });
+  await open(page, "many.csv", `${header.join(",")}\n${rows.join("\n")}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await expect(page.locator("#graph")).toBeVisible();
+  await expect(page.locator("#graph")).not.toHaveAttribute("open", "");
+});

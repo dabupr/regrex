@@ -1727,10 +1727,16 @@ function chartToggle(d: Derived): HTMLElement {
   return details;
 }
 
+/** Formulas up to which the dependency graph starts open. */
+const GRAPH_OPEN_MAX = 8;
+
 /** The dependency graph of the columns found, with each computed column linked to its card. */
 function renderGraph(derived: Derived[]) {
   const graph = dependencyGraph(derived);
   ui.graph.hidden = graph === null;
+  // With many formulas the graph is a tangle taller than the screen: it
+  // starts closed, under the cards that say the same thing.
+  ui.graph.open = derived.length <= GRAPH_OPEN_MAX;
   if (!graph) return ui.graphWrap.replaceChildren();
   for (const node of graph.querySelectorAll<SVGGElement>(".node.derived")) {
     node.setAttribute("tabindex", "0");
