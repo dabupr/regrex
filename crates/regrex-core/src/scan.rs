@@ -2847,6 +2847,9 @@ pub(crate) fn matching_rows(
     y: &[f64],
     tolerance: &dyn Fn(usize) -> f64,
 ) -> Vec<usize> {
+    if let Some(matched) = matching_rows_compiled(formula, table, rows, y, tolerance) {
+        return matched;
+    }
     let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     rows.iter()
@@ -2978,30 +2981,18 @@ fn count_matching_compiled(
     tolerance: &dyn Fn(usize) -> f64,
     need: usize,
 ) -> Option<Option<usize>> {
-    let n_rows = y.len();
-    if rows.len() < COMPILED_MATCH_ROWS
-        || 2 * rows.len() < n_rows
-        || table.columns.iter().any(|c| c.len() != n_rows)
-        || !rows.windows(2).all(|w| w[0] < w[1])
-    {
+    if rows.len() < COMPILED_MATCH_ROWS {
         return None;
     }
     let inputs = input_rounding(formula, table);
-    let program = crate::program::Program::compile(formula);
-    let mut values = vec![0.0; COMPILED_BLOCK];
-    let mut matched = 0;
-    let mut i = 0;
-    while i < rows.len() {
-        if matched + (rows.len() - i) < need {
-            return Some(None);
+    let (mut matched, mut seen) = (0, 0);
+    let mut enough = true;
+    predictions_in_blocks(formula, table, rows, |block, predicted| {
+        if matched + (rows.len() - seen) < need {
+            enough = false;
+            return false;
         }
-        let first = rows[i];
-        let end = (first + COMPILED_BLOCK).min(n_rows);
-        let out = &mut values[..end - first];
-        program.eval_from(&table.columns, &[], first, out);
-        while i < rows.len() && rows[i] < end {
-            let r = rows[i];
-            let pred = out[r - first];
+        for (&r, &pred) in block.iter().zip(predicted) {
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
                 t => t + inputs,
@@ -3009,10 +3000,71 @@ fn count_matching_compiled(
             if pred.is_finite() && (pred - y[r]).abs() <= allowed {
                 matched += 1;
             }
-            i += 1;
+        }
+        seen += block.len();
+        true
+    });
+    Some((enough && matched >= need).then_some(matched))
+}
+
+/// [`matching_rows`] with the formula compiled and evaluated on blocks of
+/// rows, or `None` on too few rows to pay for compiling it.
+fn matching_rows_compiled(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    y: &[f64],
+    tolerance: &dyn Fn(usize) -> f64,
+) -> Option<Vec<usize>> {
+    if rows.len() < COMPILED_MATCH_ROWS {
+        return None;
+    }
+    let inputs = input_rounding(formula, table);
+    let mut matched = Vec::new();
+    predictions_in_blocks(formula, table, rows, |block, predicted| {
+        for (&r, &pred) in block.iter().zip(predicted) {
+            let allowed = match tolerance(r) {
+                0.0 => 0.0,
+                t => t + inputs,
+            };
+            if pred.is_finite() && (pred - y[r]).abs() <= allowed {
+                matched.push(r);
+            }
+        }
+        true
+    });
+    Some(matched)
+}
+
+/// The formula on `rows`, [`COMPILED_BLOCK`] rows at a time: the columns
+/// it reads are copied for the rows of a block, then the compiled formula
+/// runs on them, giving the same values as [`Expr::eval_row`]. `each` gets
+/// the rows of the block and their values, and returns whether to go on.
+fn predictions_in_blocks(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    mut each: impl FnMut(&[usize], &[f64]) -> bool,
+) {
+    let program = crate::program::Program::compile(formula);
+    let mut vars = Vec::new();
+    collect_vars(formula, &mut vars);
+    vars.sort_unstable();
+    vars.dedup();
+    let mut columns = vec![Vec::new(); table.columns.len()];
+    let mut predicted = vec![0.0; COMPILED_BLOCK];
+    for block in rows.chunks(COMPILED_BLOCK) {
+        for &c in &vars {
+            let column = &table.columns[c];
+            columns[c].clear();
+            columns[c].extend(block.iter().map(|&r| column[r]));
+        }
+        let out = &mut predicted[..block.len()];
+        program.eval_from(&columns, &[], 0, out);
+        if !each(block, out) {
+            return;
         }
     }
-    Some((matched >= need).then_some(matched))
 }
 
 /// Rows above which [`robust_constants`] compares its fits on a spread of

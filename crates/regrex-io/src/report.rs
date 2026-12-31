@@ -224,8 +224,12 @@ pub struct PlaceholderJson {
 impl PlaceholderJson {
     /// The placeholders of every column of `table`.
     pub fn all(table: &Table) -> Vec<PlaceholderJson> {
-        let profile = regrex_core::profile(table);
-        regrex_core::placeholders::find(table, &profile)
+        Self::with_profile(table, &regrex_core::profile(table))
+    }
+
+    /// [`PlaceholderJson::all`] with the profile of `table` already made.
+    pub fn with_profile(table: &Table, profile: &regrex_core::Profile) -> Vec<PlaceholderJson> {
+        regrex_core::placeholders::find(table, profile)
             .into_iter()
             .map(|p| PlaceholderJson {
                 column: table.names[p.column].clone(),
@@ -437,7 +441,11 @@ pub struct RoleJson {
 impl StructureJson {
     /// The structure of `table`.
     pub fn new(table: &regrex_core::Table) -> Self {
-        let p = regrex_core::profile(table);
+        Self::with_profile(table, &regrex_core::profile(table))
+    }
+
+    /// [`StructureJson::new`] with the profile of `table` already made.
+    pub fn with_profile(table: &regrex_core::Table, p: &regrex_core::Profile) -> Self {
         let names = &table.names;
         StructureJson {
             groups: p.groups.iter().map(|&g| names[g].clone()).collect(),
@@ -1278,6 +1286,8 @@ impl ScanReport {
         stopped: &[usize],
     ) -> Self {
         let names = &loaded.table.names;
+        // Made once for the structure and the placeholders: 3 s on 2 million rows.
+        let profile = regrex_core::profile(&loaded.table);
         let text_relations = TextRelationJson::all(loaded);
         // An approximation (`within 1`) of a column that a relation of the
         // text gives on every row (`year = year of date`) is a curve
@@ -1305,7 +1315,7 @@ impl ScanReport {
             lines_above_header: loaded.lines_above_header,
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
-            structure: StructureJson::new(&loaded.table),
+            structure: StructureJson::with_profile(&loaded.table, &profile),
             converted_columns: loaded
                 .converted
                 .iter()
@@ -1325,7 +1335,7 @@ impl ScanReport {
             not_found: not_found(&loaded.table, derived, stopped),
             text_relations,
             rules: RuleJson::all(&loaded.table),
-            placeholders: PlaceholderJson::all(&loaded.table),
+            placeholders: PlaceholderJson::with_profile(&loaded.table, &profile),
             quick: None,
             tolerance: None,
             joined: None,
