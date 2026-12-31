@@ -185,3 +185,42 @@ fn excel_export_names_the_file_columns() {
     );
     assert!(text.contains("C2 = \"north\""), "{text}");
 }
+
+#[test]
+fn excel_formulas_are_for_the_first_row_below_title_lines() {
+    // Two title lines, the header on row 3: the data starts on row 4.
+    let mut text = String::from("Sales 2025\n\nqty,price,total\n");
+    for i in 0..30u32 {
+        let q = 1 + (i * 7) % 11;
+        let p = 2.5 + f64::from((i * 13) % 17);
+        text.push_str(&format!("{q},{p},{}\n", f64::from(q) * p));
+    }
+    let loaded = regrex_io::load_bytes("sales.csv", text.as_bytes(), None).unwrap();
+    assert_eq!(loaded.lines_above_header, 2);
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let code = render(
+        &export(&loaded, &derived, Target::Excel),
+        Target::Excel,
+        "sales",
+    );
+    assert!(code.starts_with("Formulas for row 4;"), "{code}");
+    assert!(
+        code.contains("A4 * B4") || code.contains("B4 * A4"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_date_computed_as_a_number_is_not_exported() {
+    let mut text = String::from("n,day\n");
+    for i in 1..=30 {
+        text.push_str(&format!("{i},2025-01-{i:02}\n"));
+    }
+    let loaded = regrex_io::load_bytes("days.csv", text.as_bytes(), None).unwrap();
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let exported = export(&loaded, &derived, Target::Excel);
+    assert!(!exported.is_empty());
+    for e in &exported {
+        assert!(e.code.is_none(), "{e:?}");
+    }
+}
