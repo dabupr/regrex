@@ -761,9 +761,23 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
         _ => (s, false),
     };
     let s = s.trim_matches(|c: char| "€$£¥ ".contains(c));
+    // Some accounting exports write the minus after the amount: 123.45-.
+    let (s, minus) = match s.strip_suffix('-') {
+        Some(rest) if !minus && rest.starts_with(|c: char| c.is_ascii_digit()) => (rest, true),
+        _ => (s, minus),
+    };
     if (bracketed || minus) && s.starts_with(['-', '+']) {
         return None;
     }
+    // Thousands grouped with spaces, as in French and in ISO: 1 234,56
+    // (also with the no-break spaces that spreadsheets write).
+    let spaced;
+    let s = if s.contains(GROUP_SPACES) {
+        spaced = without_group_spaces(s)?;
+        spaced.as_str()
+    } else {
+        s
+    };
     let last_comma = s.rfind(',');
     let last_dot = s.rfind('.');
     // The right-most separator is the decimal one, unless a lone comma is
@@ -801,6 +815,32 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
         value
     };
     Some((if bracketed || minus { -value } else { value }, decimals))
+}
+
+/// Spaces that group the thousands of a number.
+const GROUP_SPACES: [char; 4] = [' ', '\u{a0}', '\u{202f}', '\u{2009}'];
+
+/// `1 234 567,5` without its spaces, when they group the digits by three
+/// before the decimal separator; `None` for other spaces (`12 34`).
+fn without_group_spaces(s: &str) -> Option<String> {
+    let (sign, digits) = match s.strip_prefix(['-', '+']) {
+        Some(rest) => (&s[..1], rest),
+        None => ("", s),
+    };
+    let end = digits.find([',', '.']).unwrap_or(digits.len());
+    let groups: Vec<&str> = digits[..end].split(GROUP_SPACES).collect();
+    let grouped = groups.len() > 1
+        && (1..=3).contains(&groups[0].len())
+        && groups[1..].iter().all(|g| g.len() == 3)
+        && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_digit()));
+    // With spaces for the thousands, a comma can only be the decimal one.
+    grouped.then(|| {
+        format!(
+            "{sign}{}{}",
+            groups.concat(),
+            digits[end..].replacen(',', ".", 1)
+        )
+    })
 }
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
@@ -1311,6 +1351,20 @@ mod tests {
     #[test]
     fn negative_amounts_in_brackets_or_before_a_currency_sign() {
         assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        // Thousands grouped with spaces, and a minus after the amount.
+        assert_eq!(parse_number_with("1 234,56", false), Some((1234.56, 2)));
+        assert_eq!(
+            parse_number_with("1\u{a0}234\u{a0}567,5 €", false),
+            Some((1234567.5, 1))
+        );
+        assert_eq!(
+            parse_number_with("12\u{202f}500", false),
+            Some((12500.0, 0))
+        );
+        assert_eq!(parse_number_with("1 234,500", false), Some((1234.5, 3)));
+        assert_eq!(parse_number_with("12 34", false), None);
+        assert_eq!(parse_number_with("123.45-", false), Some((-123.45, 2)));
+        assert_eq!(parse_number_with("-123-", false), None);
         assert_eq!(parse_number_with("($1,250.00)", false), Some((-1250.0, 2)));
         assert_eq!(parse_number_with("-$12.50", false), Some((-12.5, 2)));
         assert_eq!(parse_number_with("-12,5 €", true), Some((-12.5, 1)));

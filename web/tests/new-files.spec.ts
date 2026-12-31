@@ -1,0 +1,87 @@
+import { expect, test } from "@playwright/test";
+
+const open = (page: import("@playwright/test").Page, name: string, text: string | Buffer) =>
+  page.locator("#file").setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.isBuffer(text) ? text : Buffer.from(text) });
+
+test("a number read out of a text column is not counted or listed as a column of its own", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const [kg, per] = [((i * 37) % 23) + 1, ((i * 11) % 7) + 2];
+    return `P${i},${kg} kg,${per} €/kg,${kg * per}`;
+  }).join("\n");
+  await open(page, "units.csv", `product,weight,price_per_kg,price\n${rows}\n`);
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns, 1 text");
+  await expect(page.locator("#structure")).toContainText("In order of the number in product");
+  await expect(page.locator("#preview thead")).toContainText("numbers in €/kg");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await expect(page.locator("#results")).not.toContainText("product#num");
+});
+
+test("a file with only a header, or that is not a table, says so", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "empty.csv", "a,b,c\n");
+  await expect(page.getByRole("alert")).toContainText("The file has a header but no rows of data.");
+  await open(page, "photo.csv", Buffer.from(Array.from({ length: 2000 }, (_, i) => i % 256)));
+  await expect(page.getByRole("alert")).toContainText("This is not a table");
+});
+
+test("the file summary counts in the singular and with thousands separators", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 1200 }, (_, i) => `${i}`).join("\n");
+  await open(page, "one.csv", `x\n${rows}\n`);
+  await expect(page.locator("#file-summary")).toHaveText("1,200 rows, 1 numeric column");
+});
+
+test("Back then Forward brings the results back", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await page.goBack();
+  await expect(page.locator("#start")).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("#results")).toBeVisible();
+  await expect(page.locator('article[data-column="vat"]')).toBeVisible();
+});
+
+test("your own formula reads a column written in another case, and says when a name is a text column", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const [kg, per] = [((i * 37) % 23) + 1, ((i * 11) % 7) + 2];
+    return `P${i},${kg},${per},${kg * per}`;
+  }).join("\n");
+  await open(page, "units.csv", `product,weight,price_per_kg,price\n${rows}\n`);
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("price");
+  await page.locator("#own-formula").fill("Weight * Price_per_kg");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result")).toContainText("Weight was read as the column weight.");
+  await expect(page.locator("#own-result")).toContainText("all 30 rows");
+  await page.locator("#own-formula").fill("product * 2");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result")).toContainText("product is a text column");
+});
+
+test("cells pasted without their header row keep the first row as data", async ({ page }) => {
+  await page.goto("./");
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "1\t2\t3\n4\t5\t9\n2\t2\t4\n7\t1\t8\n3\t3\t6\n");
+    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+  });
+  await expect(page.locator("#file-summary")).toHaveText("5 rows, 3 numeric columns");
+  await expect(page.locator("#preview thead")).toContainText("A");
+  await expect(page.locator("#preview tbody tr").first()).toContainText("1");
+});
+
+test("the suspicious rows CSV writes the reasons as sentences", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export as CSV" }).click()]);
+  const csv = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
+  expect(csv).toContain("the formula gives 89.3. It also breaks net");
+  expect(csv).not.toContain("; It also");
+});

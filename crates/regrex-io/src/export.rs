@@ -168,7 +168,16 @@ pub fn render_joined(
             }
         }
         Target::Python => {
-            out.push_str("import numpy as np\n\n\n");
+            out.push_str("import numpy as np\n");
+            // Columns of numbers with a unit are read with pandas.
+            if exported
+                .iter()
+                .filter_map(|e| e.code.as_deref())
+                .any(|c| c.contains("pd.to_numeric("))
+            {
+                out.push_str("import pandas as pd\n");
+            }
+            out.push_str("\n\n");
             out.push_str("def add_regrex_columns(df):\n");
             out.push_str(
                 "    \"\"\"Columns computed with the formulas Regrex found, as <column>_regrex.\"\"\"\n",
@@ -352,7 +361,9 @@ impl Writer<'_> {
     fn column(&self, i: usize) -> Code {
         let name = &self.table.names[i];
         if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == name) {
-            return Err(format!("{name} is read from text ({how})"));
+            return self
+                .without_unit(name, how)
+                .ok_or_else(|| format!("{name} is read from text ({how})"));
         }
         let Some(position) = self.loaded.header_position(name) else {
             return Err(format!("{name} is not a column of the file"));
@@ -373,6 +384,37 @@ impl Writer<'_> {
                         + self.loaded.sheet_origin.1
                 ),
                 excel_row(self.loaded)
+            ),
+        })
+    }
+
+    /// A column of numbers followed by a unit (`24.1 km`), read as the
+    /// numbers: the unit is taken away and the rest read as a number.
+    /// `None` for other readings (dates, times) and for numbers with a
+    /// decimal comma, which the code would read wrong.
+    fn without_unit(&self, name: &str, how: &str) -> Option<String> {
+        let unit = how.strip_prefix("numbers in ")?;
+        let position = self.loaded.header_position(name)?;
+        let cells = (0..self.loaded.rows.len()).map(|r| self.loaded.rows.cell(r, position));
+        if cells.clone().any(|c| c.contains(',')) {
+            return None;
+        }
+        let header = &self.loaded.header[position];
+        Some(match self.target {
+            Target::Sql => format!(
+                "CAST(TRIM(REPLACE({}, {}, '')) AS REAL)",
+                sql_name(header),
+                sql_string(unit)
+            ),
+            Target::Python => format!(
+                "pd.to_numeric({}.astype(str).str.replace({}, \"\", regex=False).str.strip(), errors=\"coerce\")",
+                format_args!("df[{}]", py_string(header)),
+                py_string(unit)
+            ),
+            Target::Excel => format!(
+                "VALUE(TRIM(SUBSTITUTE({}2, {}, \"\")))",
+                column_letters(position),
+                excel_string(unit)
             ),
         })
     }
@@ -651,6 +693,16 @@ mod tests {
         d
     }
 
+    /// `formula` for the last column of `loaded`.
+    fn derived_on(loaded: &Loaded, formula: &str) -> DerivedColumn {
+        let names = &loaded.table.names;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let expr = regrex_core::parse::parse_expr(formula, &refs).unwrap();
+        let mut d = DerivedColumn::new(names.len() - 1, expr, names, 2, 2);
+        d.formula_text = formula.to_string();
+        d
+    }
+
     fn code(formula: &str, target: Target) -> String {
         export(&loaded(), &[derived(formula)], target)[0]
             .code
@@ -718,6 +770,41 @@ mod tests {
         let e = &export(&l, &[derived("2 * x")], Target::Python)[0];
         assert!(e.code.is_none());
         assert!(e.note.as_deref().unwrap().contains("times as minutes"));
+    }
+
+    #[test]
+    fn inputs_with_a_unit_are_exported_without_it() {
+        let l =
+            crate::load_bytes("w.csv", b"weight,price\n2.5 kg,5\n1 kg,2\n3 kg,6\n", None).unwrap();
+        let python = &export(&l, &[derived_on(&l, "2 * weight")], Target::Python)[0];
+        assert!(
+            python
+                .code
+                .as_deref()
+                .unwrap()
+                .contains("pd.to_numeric(df[\"weight\"]"),
+            "{python:?}"
+        );
+        let sql = &export(&l, &[derived_on(&l, "2 * weight")], Target::Sql)[0];
+        assert!(sql
+            .code
+            .as_deref()
+            .unwrap()
+            .contains("CAST(TRIM(REPLACE(\"weight\", 'kg', '')) AS REAL)"));
+        let excel = &export(&l, &[derived_on(&l, "2 * weight")], Target::Excel)[0];
+        assert!(excel
+            .code
+            .as_deref()
+            .unwrap()
+            .contains("VALUE(TRIM(SUBSTITUTE(A2, \"kg\", \"\")))"));
+        // With a decimal comma the code would read 2,5 wrong.
+        let l =
+            crate::load_bytes("w.csv", b"weight;price\n2,5 kg;5\n1 kg;2\n3 kg;6\n", None).unwrap();
+        assert!(
+            export(&l, &[derived_on(&l, "2 * weight")], Target::Python)[0]
+                .code
+                .is_none()
+        );
     }
 
     #[test]

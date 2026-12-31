@@ -43,6 +43,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const ui = {
   start: $("start"),
   drop: $<HTMLLabelElement>("drop"),
+  reading: $("reading"),
   file: $<HTMLInputElement>("file"),
   example: $<HTMLButtonElement>("example"),
   error: $("error"),
@@ -217,6 +218,12 @@ async function loadSheet(
 
 async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?: { name: string; bytes: ArrayBuffer }) {
   showError(null);
+  // A large file takes seconds to read: say so, or the page seems to ignore it.
+  const busy = setTimeout(() => {
+    ui.reading.textContent = `Reading ${name} (${megabytes(bytes.byteLength)})…`;
+    ui.reading.hidden = false;
+    ui.drop.classList.add("busy");
+  }, 300);
   try {
     let info = await loadSheet(name, bytes, sheet, other);
     // Without a choice, skip sheets or tables with no numbers (a list of customers).
@@ -230,7 +237,18 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
         }
       }
     }
-    if (info.columns.length === 0) throw new Error("No numeric columns found in this file.");
+    if (info.preview.length === 0) throw new Error("The file has a header but no rows of data.");
+    if (info.columns.length === 0) {
+      // A PDF, an image or a Word file has bytes that a text file never has.
+      const ext = name.toLowerCase().split(".").pop() ?? "";
+      const binaryFormat = ["xlsx", "xlsm", "xlsb", "xls", "ods", "gz"].includes(ext) || columnarFormat(name, bytes);
+      const zero = new Uint8Array(bytes, 0, Math.min(4096, bytes.byteLength)).includes(0);
+      throw new Error(
+        zero && !binaryFormat
+          ? "This is not a table: open a CSV, TSV, Excel, JSON, Parquet, Arrow or SQLite file."
+          : "No numeric columns found in this file.",
+      );
+    }
     const suggested = suggestions(info);
     const ignored =
       loadChoice(name, info) ?? new Set([...suggested].filter(([, s]) => s.untick).map(([n]) => n));
@@ -240,7 +258,17 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
   } catch (e) {
     const what = other ? `${name} with ${other.name}` : name;
     showError(`Could not read ${what}: ${(e as Error).message}`);
+  } finally {
+    clearTimeout(busy);
+    ui.reading.hidden = true;
+    ui.drop.classList.remove("busy");
   }
+}
+
+/** A file size as people read it: "18 MB", "640 kB". */
+function megabytes(bytes: number): string {
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 }
 
 function renderData() {
@@ -255,6 +283,7 @@ function renderData() {
     window.scrollTo(0, 0);
     queueMicrotask(() => ui.fileName.focus({ preventScroll: true }));
   }
+  hiddenByBack = [];
   ui.start.hidden = true;
   ui.how.hidden = true;
   ui.results.hidden = true;
@@ -268,7 +297,11 @@ function renderData() {
   const title = above
     ? `. ${above} ${above === 1 ? "line" : "lines"} above the header ${above === 1 ? "was" : "were"} left out (a title or a note)`
     : "";
-  ui.fileSummary.textContent = `${info.rows} rows, ${info.columns.length} numeric columns${text}${title}`;
+  // A number read out of a text column is not one more column of the file.
+  const numeric = info.columns.filter((c) => !HIDDEN.test(c.name)).length;
+  ui.fileSummary.textContent =
+    `${info.rows.toLocaleString("en-US")} ${info.rows === 1 ? "row" : "rows"}, ` +
+    `${numeric} numeric ${numeric === 1 ? "column" : "columns"}${text}${title}`;
 
   ui.sheetWrap.hidden = info.sheets.length < 2;
   ui.sheetLabel.textContent = columnarFormat(name, state.bytes) === "sqlite" ? "Table" : "Sheet";
@@ -311,7 +344,7 @@ function renderStructure() {
   if (structure.groups.length)
     items.push(chip("Rows grouped by", structure.groups.join(", "), "Each group is a separate sequence, such as one track of one line."));
   if (structure.order)
-    items.push(chip("In order of", structure.order, "Formulas between consecutive rows are looked for along this column."));
+    items.push(chip("In order of", columnLabel(structure.order), "Formulas between consecutive rows are looked for along this column."));
   if (types.length)
     items.push(chip("Types", types.join(", "), "A formula may change with the value of these columns, such as a product type."));
   ui.structure.replaceChildren(...items);
@@ -477,7 +510,7 @@ function renderColumnChoices() {
   ui.only.value = usable.includes(only) ? only : "";
   const own = ui.ownColumn.value;
   const all = state.info.columns.map((c) => c.name);
-  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, c)));
+  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, HIDDEN.test(c) ? `${c} (${columnLabel(c)})` : c)));
   if (all.includes(own)) ui.ownColumn.value = own;
 }
 
@@ -540,7 +573,11 @@ async function checkOwnFormula() {
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
   try {
     const d = await engine.formula(column, text);
-    ui.ownResult.replaceChildren(...readAs, ...constantsNote(d.constants, names), derivedCard(d));
+    // "Net" written for the column net: said, so the visitor knows.
+    const cased = (d.warnings ?? [])
+      .filter((w) => w.includes("was read as the column"))
+      .map((w) => el("p", { class: "own-note muted" }, `${w[0].toUpperCase()}${w.slice(1)}.`));
+    ui.ownResult.replaceChildren(...readAs, ...cased, ...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
     showOwnError(
@@ -577,6 +614,21 @@ function fromSpreadsheet(text: string, columns: string[]): string {
  */
 function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
   if (constants.length === 0) return [];
+  // A text column of the file (a name, a code) has no numbers to compute with.
+  const header = new Set(state?.info.header ?? []);
+  const texts = constants.filter((name) => header.has(name) && !columns.includes(name));
+  if (texts.length) {
+    const hidden = texts.flatMap((t) => columns.filter((c) => HIDDEN.test(c) && c.startsWith(`${t}#`)));
+    return [
+      el(
+        "p",
+        { class: "own-note warn" },
+        `${texts.join(", ")} ${texts.length === 1 ? "is a text column" : "are text columns"}, ` +
+          `so Regrex fitted ${texts.length === 1 ? "it" : "them"} as a constant` +
+          (hidden.length ? `. To use the number in it, write ${hidden.join(", ")}.` : "."),
+      ),
+    ];
+  }
   const parts = constants.map((name) => {
     const meant = likelyColumn(name, columns);
     return meant ? `${name} (did you mean ${meant}?)` : name;
@@ -1234,7 +1286,7 @@ function exportSuspects() {
   if (!state || state.suspects.length === 0) return;
   const lines = [["row", ...state.info.header, "why"]];
   for (const s of state.suspects) {
-    lines.push([String(s.row), ...state.info.header.map((_, c) => s.cells[c] ?? ""), s.reasons.map((r) => r.text).join("; ")]);
+    lines.push([String(s.row), ...state.info.header.map((_, c) => s.cells[c] ?? ""), s.reasons.map((r) => r.text.replace(/[.\s]*$/, ".")).join(" ")]);
   }
   const csv = lines.map((l) => l.map(csvCell).join(",")).join("\r\n") + "\r\n";
   const blob = new Blob([csv], { type: "text/csv" });
@@ -1728,11 +1780,28 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
     const why = stopped.why === "time" ? "The time limit was reached" : "The search was stopped";
     notes.push(`${why} before checking ${stopped.skipped.length} of the columns: ${someNames(stopped.skipped)}.`);
   }
-  if (rest.length) notes.push(`No formula found for: ${someNames(rest)}.`);
+  // A number read out of a text column, such as the 1234 of SIG1234, is not
+  // a column the visitor expects a formula for.
+  const missed = rest.filter((c) => !HIDDEN.test(c));
+  if (missed.length) notes.push(`No formula found for: ${someNames(missed)}.`);
   ui.independent.textContent = notes.join(" ");
 }
 
 /** Up to 20 column names, and how many more: a wide file has hundreds. */
+/** A number read out of a text column: `code#num` from `SIG1234`, see regrex-io's hidden.rs. */
+const HIDDEN = /^(.+)#(num|ratio|x|y|z|count)$/;
+
+/** A column's name as a visitor knows it: `product#num` is "the number in product". */
+function columnLabel(name: string): string {
+  const m = HIDDEN.exec(name);
+  if (!m) return name;
+  const [, column, what] = m;
+  if (what === "num") return `the number in ${column}`;
+  if (what === "ratio") return `the fraction in ${column}`;
+  if (what === "count") return `the count of items in ${column}`;
+  return `${column} (${what})`;
+}
+
 function someNames(names: string[]): string {
   const shown = 20;
   if (names.length <= shown + 2) return names.join(", ");
@@ -1993,8 +2062,22 @@ document.addEventListener("paste", (e) => {
   if (!text.trim()) return;
   e.preventDefault();
   applyExampleAdvanced(undefined);
-  void openFile("pasted cells", new TextEncoder().encode(text).buffer as ArrayBuffer);
+  void openFile("pasted cells", new TextEncoder().encode(withHeader(text)).buffer as ArrayBuffer);
 });
+
+/**
+ * Pasted cells with numbers only, copied without their header row: the
+ * columns are named as in the spreadsheet (A, B, C…), so the first row is
+ * data and not names.
+ */
+function withHeader(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+  const first = lines[0].split("\t");
+  const number = /^\s*[-+]?(\d+([.,]\d*)?|[.,]\d+)([eE][-+]?\d+)?\s*%?\s*$/;
+  if (lines.length < 2 || !first.every((cell) => number.test(cell))) return text;
+  const letters = (i: number): string => (i < 26 ? "" : letters(Math.floor(i / 26) - 1)) + String.fromCharCode(65 + (i % 26));
+  return `${first.map((_, i) => letters(i)).join("\t")}\n${lines.join("\n")}\n`;
+}
 ui.sheet.addEventListener("change", async () => {
   if (!state) return;
   const chosen = ui.sheet.value;
@@ -2030,8 +2113,12 @@ ui.reset.addEventListener("click", () => updateSettings(structuredClone(DEFAULTS
 ui.stop.addEventListener("click", () => scanStop?.());
 
 /** Back to the start page, to open another file; a running search stops. */
+/** The parts of the page that Back hid, to show again on Forward. */
+let hiddenByBack: HTMLElement[] = [];
+
 function showStart() {
   scanStop?.();
+  hiddenByBack = [ui.data, ui.results, ui.suspicious, ui.rechecked].filter((part) => !part.hidden);
   for (const part of [ui.data, ui.progress, ui.results, ui.suspicious, ui.rechecked]) part.hidden = true;
   ui.start.hidden = false;
   ui.how.hidden = false;
@@ -2049,6 +2136,8 @@ window.addEventListener("popstate", () => {
     ui.start.hidden = true;
     ui.how.hidden = true;
     ui.data.hidden = false;
+    // Forward after Back brings the results back too.
+    for (const part of hiddenByBack) part.hidden = false;
   } else if (ui.start.hidden) showStart();
 });
 for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="source"]')) {
