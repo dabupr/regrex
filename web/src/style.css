@@ -395,3 +395,7 @@ article.card:focus:not(:focus-visible) { outline: none; }
 /* A phone has nothing to drop a file from: it is chosen. */
 .pointer-coarse { display: none; }
 @media (pointer: coarse) { .pointer-fine { display: none; } .pointer-coarse { display: inline; } }
+
+/* A large file being read. */
+.reading { text-align: center; margin: 0.5rem 0 0; }
+.drop.busy { opacity: 0.6; pointer-events: none; }

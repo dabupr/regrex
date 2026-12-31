@@ -145,7 +145,10 @@ fn parse_bool(s: &str) -> Option<f64> {
 }
 
 /// A number followed by a unit, such as `24.1 km` or `120km/h`.
-fn number_and_unit(s: &str, comma_decimal: bool) -> Option<(f64, u32, &str)> {
+/// Currency signs that can be written next to a number.
+const CURRENCIES: &str = "€$£¥";
+
+fn number_and_unit(s: &str, comma_decimal: bool) -> Option<(f64, u32, std::borrow::Cow<'_, str>)> {
     let s = s.trim();
     let bytes = s.as_bytes();
     let mut end = s.len();
@@ -156,12 +159,21 @@ fn number_and_unit(s: &str, comma_decimal: bool) -> Option<(f64, u32, &str)> {
             && s[i + 1..]
                 .trim_start_matches(['+', '-'])
                 .starts_with(|d: char| d.is_ascii_digit());
-        if (c.is_alphabetic() || "°µ/".contains(c)) && !exponent {
+        // A currency after the number starts the unit: `28.49 €/kg`. One
+        // before it is kept with the number, and put back into the unit
+        // below: `$12/h`.
+        let currency = i > 0 && CURRENCIES.contains(c);
+        if (c.is_alphabetic() || "°µ/".contains(c) || currency) && !exponent {
             end = i;
             break;
         }
     }
     let (number, unit) = (s[..end].trim(), s[end..].trim());
+    let prefix = number.chars().next().filter(|c| CURRENCIES.contains(*c));
+    let unit: std::borrow::Cow<str> = match prefix {
+        Some(c) if unit.starts_with('/') => format!("{c}{unit}").into(),
+        _ => unit.into(),
+    };
     if unit.is_empty() || number.is_empty() || unit.len() > 12 || unit.contains(char::is_whitespace)
     {
         return None;
@@ -455,5 +467,15 @@ mod tests {
         assert_eq!(read(&["5 km", "3 m"]), None);
         assert_eq!(read(&["Barcelona", "Vic"]), None);
         assert_eq!(read(&["R2 Sud", "R1"]), None);
+    }
+
+    #[test]
+    fn a_price_per_unit_keeps_its_currency() {
+        let r = read(&["28.49 €/kg", "3.46 €/kg"]).unwrap();
+        assert_eq!(r.values, vec![Some(28.49), Some(3.46)]);
+        assert_eq!(r.note, "numbers in €/kg");
+        let r = read(&["$12/h", "$9.50/h"]).unwrap();
+        assert_eq!(r.values, vec![Some(12.0), Some(9.5)]);
+        assert_eq!(r.note, "numbers in $/h");
     }
 }
