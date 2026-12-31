@@ -2062,8 +2062,22 @@ document.addEventListener("paste", (e) => {
   if (!text.trim()) return;
   e.preventDefault();
   applyExampleAdvanced(undefined);
-  void openFile("pasted cells", new TextEncoder().encode(text).buffer as ArrayBuffer);
+  void openFile("pasted cells", new TextEncoder().encode(withHeader(text)).buffer as ArrayBuffer);
 });
+
+/**
+ * Pasted cells with numbers only, copied without their header row: the
+ * columns are named as in the spreadsheet (A, B, C…), so the first row is
+ * data and not names.
+ */
+function withHeader(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+  const first = lines[0].split("\t");
+  const number = /^\s*[-+]?(\d+([.,]\d*)?|[.,]\d+)([eE][-+]?\d+)?\s*%?\s*$/;
+  if (lines.length < 2 || !first.every((cell) => number.test(cell))) return text;
+  const letters = (i: number): string => (i < 26 ? "" : letters(Math.floor(i / 26) - 1)) + String.fromCharCode(65 + (i % 26));
+  return `${first.map((_, i) => letters(i)).join("\t")}\n${lines.join("\n")}\n`;
+}
 ui.sheet.addEventListener("change", async () => {
   if (!state) return;
   const chosen = ui.sheet.value;

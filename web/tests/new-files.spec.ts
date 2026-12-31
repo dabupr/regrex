@@ -62,3 +62,15 @@ test("your own formula reads a column written in another case, and says when a n
   await page.locator("#own-formula").press("Enter");
   await expect(page.locator("#own-result")).toContainText("product is a text column");
 });
+
+test("cells pasted without their header row keep the first row as data", async ({ page }) => {
+  await page.goto("./");
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "1\t2\t3\n4\t5\t9\n2\t2\t4\n7\t1\t8\n3\t3\t6\n");
+    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+  });
+  await expect(page.locator("#file-summary")).toHaveText("5 rows, 3 numeric columns");
+  await expect(page.locator("#preview thead")).toContainText("A");
+  await expect(page.locator("#preview tbody tr").first()).toContainText("1");
+});
