@@ -2092,6 +2092,10 @@ document.getElementById("examples")?.replaceChildren(
     ),
   ),
 );
+// On a Mac, pasting is ⌘V.
+if (/Mac|iPhone|iPad/.test(navigator.platform)) {
+  for (const key of document.querySelectorAll(".paste-key")) key.textContent = "⌘V";
+}
 // Cells copied from a spreadsheet arrive as tab-separated text.
 document.addEventListener("paste", (e) => {
   if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
