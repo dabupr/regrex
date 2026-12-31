@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JSON written by pandas with `orient="split"` (`{"columns": [...], "data": [[...]]}`) or `orient="index"` (an object of rows) is read as its table ([#402](https://github.com/dabupr/regrex/issues/402)).
 - Comment lines above the header (`# units: m, s, m/s`) are left out like title lines instead of being read as the header; a header written as the last comment (`#CHROM\tPOS`) loses its `#` ([#399](https://github.com/dabupr/regrex/issues/399)).
 - `fill` says which lines of the file it doesn't write because they are no rows of the table (lines above the header, a totals row, notes, repeated headers), in its summary and as `not_written` in the JSON of MCP `fill_table` and Python `fill` ([#395](https://github.com/dabupr/regrex/issues/395)).
 - `--export excel` writes the formulas for the first row of data below title lines (row 4 under two of them, not row 2), with the right column letters when a sheet's table starts in another cell than A1 or the file has an empty column, and a date computed from other columns is noted as not exportable instead of getting a formula in days since 1970 ([#393](https://github.com/dabupr/regrex/issues/393)).
