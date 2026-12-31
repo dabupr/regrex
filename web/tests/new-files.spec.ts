@@ -32,3 +32,15 @@ test("the file summary counts in the singular and with thousands separators", as
   await open(page, "one.csv", `x\n${rows}\n`);
   await expect(page.locator("#file-summary")).toHaveText("1,200 rows, 1 numeric column");
 });
+
+test("Back then Forward brings the results back", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await page.goBack();
+  await expect(page.locator("#start")).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("#results")).toBeVisible();
+  await expect(page.locator('article[data-column="vat"]')).toBeVisible();
+});

@@ -266,6 +266,7 @@ function renderData() {
     window.scrollTo(0, 0);
     queueMicrotask(() => ui.fileName.focus({ preventScroll: true }));
   }
+  hiddenByBack = [];
   ui.start.hidden = true;
   ui.how.hidden = true;
   ui.results.hidden = true;
@@ -2062,8 +2063,12 @@ ui.reset.addEventListener("click", () => updateSettings(structuredClone(DEFAULTS
 ui.stop.addEventListener("click", () => scanStop?.());
 
 /** Back to the start page, to open another file; a running search stops. */
+/** The parts of the page that Back hid, to show again on Forward. */
+let hiddenByBack: HTMLElement[] = [];
+
 function showStart() {
   scanStop?.();
+  hiddenByBack = [ui.data, ui.results, ui.suspicious, ui.rechecked].filter((part) => !part.hidden);
   for (const part of [ui.data, ui.progress, ui.results, ui.suspicious, ui.rechecked]) part.hidden = true;
   ui.start.hidden = false;
   ui.how.hidden = false;
@@ -2081,6 +2086,8 @@ window.addEventListener("popstate", () => {
     ui.start.hidden = true;
     ui.how.hidden = true;
     ui.data.hidden = false;
+    // Forward after Back brings the results back too.
+    for (const part of hiddenByBack) part.hidden = false;
   } else if (ui.start.hidden) showStart();
 });
 for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="source"]')) {
