@@ -330,15 +330,26 @@ fn group_keys(table: &Table, order: usize, candidates: &[usize]) -> Option<Vec<u
         if chosen.len() >= MAX_GROUP_COLUMNS {
             return None;
         }
-        let (d, c) = candidates
+        let next: Vec<usize> = candidates
             .iter()
-            .filter(|c| !chosen.contains(c) && **c != order)
-            .map(|&c| {
-                let mut with = chosen.clone();
-                with.push(c);
-                (duplicates(table, &with, order), c)
-            })
-            .min_by_key(|&(d, c)| (d, c))?;
+            .copied()
+            .filter(|c| !chosen.contains(c) && *c != order)
+            .collect();
+        let with = |c: usize| {
+            let mut with = chosen.clone();
+            with.push(c);
+            (duplicates(table, &with, order), c)
+        };
+        // Each count sorts a key per row: on a million rows, on all cores.
+        #[cfg(feature = "parallel")]
+        let (d, c) = {
+            use rayon::prelude::*;
+            next.into_par_iter()
+                .map(with)
+                .min_by_key(|&(d, c)| (d, c))?
+        };
+        #[cfg(not(feature = "parallel"))]
+        let (d, c) = next.into_iter().map(with).min_by_key(|&(d, c)| (d, c))?;
         if d >= dups {
             return None;
         }
@@ -353,11 +364,27 @@ fn group_keys(table: &Table, order: usize, candidates: &[usize]) -> Option<Vec<u
 /// an order value, less the different keys among them.
 fn duplicates(table: &Table, groups: &[usize], order: usize) -> usize {
     debug_assert!(groups.len() <= MAX_GROUP_COLUMNS);
+    // Keys as long as the columns they hold: sorting shorter keys of a
+    // million rows takes a fraction of the time.
+    match groups.len() {
+        0 => duplicates_of::<1>(table, groups, order),
+        1 => duplicates_of::<2>(table, groups, order),
+        2 => duplicates_of::<3>(table, groups, order),
+        _ => duplicates_of::<{ MAX_GROUP_COLUMNS + 1 }>(table, groups, order),
+    }
+}
+
+/// [`duplicates`] with keys of `N` values: the groups, then the order.
+fn duplicates_of<const N: usize>(table: &Table, groups: &[usize], order: usize) -> usize {
+    debug_assert!(groups.len() < N);
     let x = &table.columns[order];
-    let mut keys: Vec<GroupKey> = (0..table.n_rows())
+    let mut keys: Vec<[u64; N]> = (0..table.n_rows())
         .filter(|&r| x[r].is_finite())
         .map(|r| {
-            let mut k = group_key(table, groups, r);
+            let mut k = [0; N];
+            for (slot, &g) in k.iter_mut().zip(groups) {
+                *slot = key(table.columns[g][r]);
+            }
             k[groups.len()] = key(x[r]);
             k
         })
