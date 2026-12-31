@@ -2041,10 +2041,8 @@ function dropped(files: FileList | undefined) {
   void readFile(files[0], files[1]);
 }
 
-ui.file.addEventListener("change", () => {
-  const f = ui.file.files?.[0];
-  if (f) void readFile(f);
-});
+// Two files chosen together are opened together, as when dropped.
+ui.file.addEventListener("change", () => dropped(ui.file.files ?? undefined));
 ui.drop.addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") ui.file.click();
 });
