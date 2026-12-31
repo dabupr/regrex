@@ -896,15 +896,33 @@ pub fn find_copies(table: &Table, config: &ScanConfig) -> Vec<Option<DerivedColu
         if distinct_values(&table.columns[j], 3) < 3 || table.is_category(j) {
             continue;
         }
-        *slot = originals
-            .iter()
-            .find_map(|&i| copy_relation(table, i, j, config));
+        // The first original the column copies, as found one after the
+        // other; on a wide table, the originals are tried on all cores.
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+            *slot = originals
+                .par_iter()
+                .with_min_len(COPY_ORIGINALS_PER_TASK)
+                .find_map_first(|&i| copy_relation(table, i, j, config));
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            *slot = originals
+                .iter()
+                .find_map(|&i| copy_relation(table, i, j, config));
+        }
         if slot.is_none() {
             originals.push(j);
         }
     }
     out
 }
+
+/// Originals [`find_copies`] tries on one core at a time: a few
+/// microseconds each, too little to share out one by one.
+#[cfg(feature = "parallel")]
+const COPY_ORIGINALS_PER_TASK: usize = 32;
 
 /// `y = a * x + b` with `a` in [`COPY_SCALES`], when it holds in enough rows.
 fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Option<DerivedColumn> {
