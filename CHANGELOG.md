@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A formula can name a column with spaces in it, as Regrex writes it (`tip = 0.15 * total bill`) or in quotes (`"total bill"`, `` `Sales Q1` ``), in `check --formula`, MCP `check_formula`, Python `check` and saved reports ([#406](https://github.com/dabupr/regrex/issues/406)).
 - JSON written by pandas with `orient="split"` (`{"columns": [...], "data": [[...]]}`) or `orient="index"` (an object of rows) is read as its table ([#402](https://github.com/dabupr/regrex/issues/402)).
 - Comment lines above the header (`# units: m, s, m/s`) are left out like title lines instead of being read as the header; a header written as the last comment (`#CHROM\tPOS`) loses its `#` ([#399](https://github.com/dabupr/regrex/issues/399)).
 - `fill` says which lines of the file it doesn't write because they are no rows of the table (lines above the header, a totals row, notes, repeated headers), in its summary and as `not_written` in the JSON of MCP `fill_table` and Python `fill` ([#395](https://github.com/dabupr/regrex/issues/395)).
