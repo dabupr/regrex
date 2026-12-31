@@ -33,7 +33,11 @@ test("on a narrow phone the results do not make the page scroll sideways", async
 
 test("long column names wrap on a phone, in every panel opened", async ({ page }) => {
   await page.goto("./");
-  const [q, p, t] = ["Cantidad_de_unidades_vendidas_en_el_periodo", "Precio_unitario_sin_impuestos_en_euros", "Importe_total_de_la_factura_con_IVA_incluido_y_descuentos_aplicados"];
+  const [q, p, t] = [
+    "Cantidad_de_unidades_vendidas_en_el_periodo_contable_anual",
+    "Precio_unitario_sin_impuestos_en_euros_y_centimos_de_euro",
+    "Importe_total_de_la_factura_con_IVA_incluido_y_descuentos_aplicados",
+  ];
   const rows = Array.from({ length: 40 }, (_, i) => `${(i % 9) + 1},${((i * 13) % 50) + 3},${Math.round(((i % 9) + 1) * (((i * 13) % 50) + 3) * 121) / 100}`).join("\n");
   await page.locator("#file").setInputFiles({ name: "long.csv", mimeType: "text/csv", buffer: Buffer.from(`${q},${p},${t}\n${rows}\n`) });
   await page.getByRole("button", { name: "Find derived columns" }).click();

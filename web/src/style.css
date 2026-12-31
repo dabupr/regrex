@@ -145,6 +145,7 @@ td.rownum { color: var(--muted); text-align: right; }
 .formula { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 17px; overflow-wrap: anywhere; }
 .formula b { color: var(--accent); }
 .meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; font-size: 14px; }
+.meta > * { min-width: 0; overflow-wrap: anywhere; }
 .ok { color: var(--good); font-weight: 600; }
 .warn { color: var(--warn); font-weight: 600; }
 .card details { margin-top: 8px; font-size: 14px; }
@@ -230,8 +231,8 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .chart .grid { stroke: var(--border); stroke-width: 1; }
 .chart .tick, .chart .axis-label { fill: var(--muted); font-size: 11px; }
 .fchart-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
-.fchart-views { display: inline-flex; }
-.fchart-views button { font-size: 13px; padding: 3px 10px; border-radius: 0; }
+.fchart-views { display: inline-flex; max-width: 100%; }
+.fchart-views button { font-size: 13px; padding: 3px 10px; border-radius: 0; min-width: 0; overflow-wrap: anywhere; }
 .fchart-views button:first-child { border-radius: 6px 0 0 6px; }
 .fchart-views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
 .fchart-views button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -295,7 +296,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 
 /* How the table is laid out, and the second file. */
 .structure { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 10px 0 0; font-size: 14px; }
-.structure li { background: var(--code); border-radius: 999px; padding: 3px 12px; cursor: help; }
+.structure li { background: var(--code); border-radius: 999px; padding: 3px 12px; cursor: help; min-width: 0; overflow-wrap: anywhere; }
 .join { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
 .join button { font-size: 14px; }
 
