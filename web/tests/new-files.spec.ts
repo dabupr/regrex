@@ -179,3 +179,17 @@ test("with no formula found, the page says which settings could still find one",
   await page.getByRole("button", { name: "Open the search settings" }).click();
   await expect(page.locator("#settings")).toHaveAttribute("open", "");
 });
+
+test("the tab's title names the file and what the search found", async ({ page }) => {
+  await page.goto("./");
+  const start = await page.title();
+  const rows = Array.from({ length: 30 }, (_, i) => `${(i % 9) + 1},${(i * 13) % 50 + 3},${((i % 9) + 1) * ((i * 13) % 50 + 3)}`).join("\n");
+  await open(page, "lines.csv", `qty,price,total\n${rows}\n`);
+  await expect(page).toHaveTitle("lines.csv – Regrex");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page).toHaveTitle("1 formula · lines.csv – Regrex", { timeout: 45_000 });
+  await page.goBack();
+  await expect(page).toHaveTitle(start);
+  await page.goForward();
+  await expect(page).toHaveTitle("1 formula · lines.csv – Regrex");
+});

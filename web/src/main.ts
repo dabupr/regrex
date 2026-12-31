@@ -284,9 +284,30 @@ function megabytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 }
 
+/** The page's own title, shown again on the start page. */
+const START_TITLE = document.title;
+
+/**
+ * The tab's title names the file and, once a search runs, where it is, so a
+ * visitor who waits in another tab sees when it ends.
+ */
+function setTitle(status?: string) {
+  document.title = state ? `${status ? `${status} · ` : ""}${state.name} – Regrex` : START_TITLE;
+}
+
+/** What the search found, short enough for a tab: `2 formulas, 3 suspicious rows`. */
+function foundTitle(): string {
+  if (!state) return "";
+  const found = state.derived.filter((d) => !d.copy_of).length;
+  const n = state.suspects.length;
+  const formulas = found === 0 ? "No formula" : found === 1 ? "1 formula" : `${found} formulas`;
+  return n ? `${formulas}, ${n === 1 ? "1 suspicious row" : `${n} suspicious rows`}` : formulas;
+}
+
 function renderData() {
   if (!state) return;
   const { info, name } = state;
+  setTitle();
   // Leaving the start page: Back in the browser comes back to it.
   // It also starts at the top: the example clicked may sit low on the start page.
   // Keyboard focus moves to the file name: the example or drop zone it was
@@ -756,6 +777,7 @@ async function scanAll() {
   // The live list is redrawn at every step, too often to be read out: a
   // screen reader hears that the search started, then the summary.
   $("progress-status").textContent = "Searching for formulas…";
+  setTitle("Searching…");
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
@@ -1022,6 +1044,7 @@ async function scanAll() {
     ui.download.title = "";
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
+    setTitle(ui.results.hidden ? undefined : foundTitle());
   }
 }
 
@@ -2224,6 +2247,7 @@ function showStart() {
   for (const part of [ui.data, ui.progress, ui.results, ui.suspicious, ui.rechecked]) part.hidden = true;
   ui.start.hidden = false;
   ui.how.hidden = false;
+  document.title = START_TITLE;
   showError(null);
   ui.file.value = "";
   window.scrollTo(0, 0);
@@ -2240,6 +2264,7 @@ window.addEventListener("popstate", () => {
     ui.data.hidden = false;
     // Forward after Back brings the results back too.
     for (const part of hiddenByBack) part.hidden = false;
+    setTitle(ui.results.hidden ? undefined : foundTitle());
   } else if (ui.start.hidden) showStart();
 });
 for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="source"]')) {
