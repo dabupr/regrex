@@ -959,6 +959,71 @@ pub(crate) fn explain_column_skipping(
     explain_column_events(table, target, config, skip, &|_| {}).found
 }
 
+/// `formula` with a fitted constant written to the digits the data was
+/// made with, when that matches more rows: `2.20462 * weight_kg`, fitted
+/// as 2.2046198, misses the rows its rounding puts just off (#280). Each
+/// constant is tried at 1 to 8 significant digits; the fewest digits that
+/// match the most rows win. `None` when no rounding matches more rows.
+fn tighter_constants(
+    table: &Table,
+    target: usize,
+    formula: &Expr,
+    rows: &[usize],
+    matched: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let mut constants = Vec::new();
+    collect_constants(formula, &mut constants);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for c in constants {
+        if c == 0.0 || c.fract() == 0.0 || (2.0 * c).fract() == 0.0 {
+            continue;
+        }
+        let magnitude = c.abs().log10().floor() as i32;
+        for digits in 1..=8 {
+            let scale = 10f64.powi(digits - 1 - magnitude);
+            let rounded = (c * scale).round() / scale;
+            if rounded == c || rounded == 0.0 {
+                continue;
+            }
+            let candidate = replace_constant(formula, c, rounded);
+            let m = matching_rows(&candidate, table, rows, y, &tolerance);
+            let to_beat = best.as_ref().map_or(matched.len(), |b| b.1.len());
+            if m.len() > to_beat {
+                best = Some((candidate, m));
+            }
+        }
+    }
+    best
+}
+
+fn collect_constants(e: &Expr, out: &mut Vec<f64>) {
+    match e {
+        Expr::Const(c) => out.push(*c),
+        Expr::Unary(_, a) => collect_constants(a, out),
+        Expr::Binary(_, a, b) => {
+            collect_constants(a, out);
+            collect_constants(b, out);
+        }
+        Expr::Var(_) | Expr::Param(_) => {}
+    }
+}
+
+fn replace_constant(e: &Expr, from: f64, to: f64) -> Expr {
+    match e {
+        Expr::Const(c) if *c == from => Expr::Const(to),
+        Expr::Unary(op, a) => Expr::unary(*op, replace_constant(a, from, to)),
+        Expr::Binary(op, a, b) => Expr::binary(
+            *op,
+            replace_constant(a, from, to),
+            replace_constant(b, from, to),
+        ),
+        _ => e.clone(),
+    }
+}
+
 /// The formula found for `target` checked on every row where its own
 /// columns have values (#280): the search only used the rows where all
 /// the inputs it tried have one, so an empty cell in a column the formula
@@ -1240,6 +1305,11 @@ fn explain_column_inner(
                     },
                 ));
             }
+        }
+    }
+    if matched.len() < rows.len() {
+        if let Some((f, m)) = tighter_constants(table, target, &formula, &rows, &matched, config) {
+            (formula, matched) = (f, m);
         }
     }
     if !enough(&formula, &matched) {
@@ -4099,6 +4169,28 @@ mod tests {
         let d = explain_column(&table, 3, &ScanConfig::default()).expect("derived");
         assert_eq!(d.formula_text, "net + tax");
         assert_eq!((d.matched, d.checked), (200, 200));
+    }
+
+    #[test]
+    fn a_fitted_constant_is_written_to_the_digits_that_match_every_row() {
+        // #280: pounds from kilograms with 2.20462, to 3 decimals. The fit
+        // gives a constant a hair off, which misses some rows.
+        let kg: Vec<f64> = (0..3000)
+            .map(|i| (100 + (i * 7919) % 29900) as f64 / 1000.0)
+            .collect();
+        let lb: Vec<f64> = kg
+            .iter()
+            .map(|k| (k * 2.20462 * 1000.0).round() / 1000.0)
+            .collect();
+        let table = Table {
+            names: vec!["weight_kg".into(), "weight_lb".into()],
+            columns: vec![kg, lb],
+            decimals: vec![Some(3), Some(3)],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "2.20462 * weight_kg");
+        assert_eq!(d.matched, 3000);
     }
 
     #[test]
