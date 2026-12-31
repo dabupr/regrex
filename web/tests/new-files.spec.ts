@@ -193,3 +193,16 @@ test("the tab's title names the file and what the search found", async ({ page }
   await page.goForward();
   await expect(page).toHaveTitle("1 formula · lines.csv – Regrex");
 });
+
+test("a blank file, a single numeric column and a single row each say what is missing", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "blank.csv", "\n\n  \n");
+  await expect(page.getByRole("alert")).toContainText("The file is empty.");
+  await open(page, "one.csv", "price,name\n" + Array.from({ length: 30 }, (_, i) => `${i * 3},${["ann", "bob", "cy"][i % 3]}`).join("\n") + "\n");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".one-column")).toContainText("only one numeric column, price", { timeout: 45_000 });
+  await page.goBack();
+  await open(page, "row.csv", "a,b\n1,2\n");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".few-rows")).toContainText("The file has only 1 row.", { timeout: 45_000 });
+});

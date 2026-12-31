@@ -239,7 +239,10 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
         }
       }
     }
-    if (info.preview.length === 0) throw new Error("The file has a header but no rows of data.");
+    if (info.preview.length === 0) {
+      const blank = bytes.byteLength <= 65_536 && new TextDecoder().decode(bytes).trim() === "";
+      throw new Error(blank ? "The file is empty." : "The file has a header but no rows of data.");
+    }
     if (info.columns.length === 0) {
       // A PDF, an image or a Word file has bytes that a text file never has.
       const ext = name.toLowerCase().split(".").pop() ?? "";
@@ -1834,14 +1837,23 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
             "No column could be computed from the others" +
               (next.length ? `. See below ${next.join(" and ")}.` : "."),
           ),
-          ...(state.info.rows < FEW_ROWS
+          ...(state.info.columns.length < 2
+            ? [
+                el(
+                  "p",
+                  { class: "note one-column" },
+                  `The file has only one numeric column, ${columnLabel(state.info.columns[0].name)}. A formula computes ` +
+                    "a column from others, so Regrex needs at least two numeric columns.",
+                ),
+              ]
+            : state.info.rows < FEW_ROWS
             ? [
                 el(
                   "p",
                   { class: "note few-rows" },
-                  `The file has only ${state.info.rows} rows. A formula is only shown when it holds on more rows ` +
-                    "than it has parts, otherwise it could fit by chance: even c = a + b needs 4 rows. " +
-                    "Try again with more rows.",
+                  `The file has only ${state.info.rows === 1 ? "1 row" : `${state.info.rows} rows`}. A formula is ` +
+                    "only shown when it holds on more rows than it has parts, otherwise it could fit by chance: " +
+                    "even c = a + b needs 4 rows. Try again with more rows.",
                 ),
               ]
             : nothingTips()),
