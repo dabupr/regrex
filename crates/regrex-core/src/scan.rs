@@ -1823,11 +1823,12 @@ fn matches_by_chance(
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     let predicted: Vec<f64> = sample
         .iter()
         .map(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             formula.eval_row(&row_values, &[])
         })
@@ -2300,11 +2301,14 @@ fn robust_constants(
     let n_params = shape.num_params();
     let y_all = &table.columns[target];
     let opts = crate::fit::FitOptions::default();
+    // Only the columns the shape reads are copied for a subset.
+    let read = formula_inputs(shape);
     let fit_on = |subset: &[usize]| -> Option<Vec<f64>> {
-        let columns: Vec<Vec<f64>> = table
-            .columns
-            .iter()
-            .map(|c| subset.iter().map(|&r| c[r]).collect())
+        let columns: Vec<Vec<f64>> = (0..table.columns.len())
+            .map(|c| match read.binary_search(&c) {
+                Ok(_) => subset.iter().map(|&r| table.columns[c][r]).collect(),
+                Err(_) => Vec::new(),
+            })
             .collect();
         let y: Vec<f64> = subset.iter().map(|&r| y_all[r]).collect();
         crate::fit::fit_params(shape, &columns, &y, &opts).map(|(p, _)| p)
@@ -3016,11 +3020,12 @@ pub(crate) fn matching_rows(
     }
     let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     rows.iter()
         .copied()
         .filter(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             let pred = formula.eval_row(&row_values, &[]);
             // An exact check (no tolerance) takes no rounding of the inputs.
@@ -3048,13 +3053,14 @@ fn count_matching(
     }
     let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     let mut matched = 0;
     for (i, &r) in rows.iter().enumerate() {
         if matched + (rows.len() - i) < need {
             return None;
         }
-        for (c, v) in row_values.iter_mut().enumerate() {
-            *v = table.columns[c][r];
+        for &c in &read {
+            row_values[c] = table.columns[c][r];
         }
         let pred = formula.eval_row(&row_values, &[]);
         let allowed = match tolerance(r) {
@@ -4045,6 +4051,17 @@ fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
         Expr::Unary(op, a) => Expr::unary(*op, remap_vars(a, map)),
         Expr::Binary(op, a, b) => Expr::binary(*op, remap_vars(a, map), remap_vars(b, map)),
     }
+}
+
+/// The columns `e` reads, each once: the cells of a row to copy before
+/// evaluating it there (on a table of a thousand columns, the others would
+/// take most of the time).
+pub(crate) fn formula_inputs(e: &Expr) -> Vec<usize> {
+    let mut vars = Vec::new();
+    collect_vars(e, &mut vars);
+    vars.sort_unstable();
+    vars.dedup();
+    vars
 }
 
 pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {

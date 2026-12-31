@@ -913,11 +913,7 @@ fn fit_per_run(
         let params = if let Some(p) = closed_form(shape, table, y, &rows) {
             Some(p)
         } else {
-            let columns: Vec<Vec<f64>> = table
-                .columns
-                .iter()
-                .map(|c| rows.iter().map(|&r| c[r]).collect())
-                .collect();
+            let columns = columns_on(table, shape, &rows);
             let ys: Vec<f64> = rows.iter().map(|&r| y[r]).collect();
             crate::fit::fit_params(shape, &columns, &ys, &opts).map(|(p, _)| p)
         };
@@ -983,11 +979,7 @@ pub fn per_run_values(
             continue;
         }
         let params = closed_form(shape, table, y, &rows).or_else(|| {
-            let columns: Vec<Vec<f64>> = table
-                .columns
-                .iter()
-                .map(|c| rows.iter().map(|&r| c[r]).collect())
-                .collect();
+            let columns = columns_on(table, shape, &rows);
             let ys: Vec<f64> = rows.iter().map(|&r| y[r]).collect();
             crate::fit::fit_params(shape, &columns, &ys, &opts).map(|(p, _)| p)
         });
@@ -1126,6 +1118,18 @@ fn derived(
         rounding: None,
         near_constant: Vec::new(),
     }
+}
+
+/// The columns `shape` reads, on `rows`; the others left empty, which a
+/// fit never reads (a thousand of them on a wide table).
+fn columns_on(table: &Table, shape: &Expr, rows: &[usize]) -> Vec<Vec<f64>> {
+    let read = crate::scan::formula_inputs(shape);
+    (0..table.columns.len())
+        .map(|c| match read.binary_search(&c) {
+            Ok(_) => rows.iter().map(|&r| table.columns[c][r]).collect(),
+            Err(_) => Vec::new(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
