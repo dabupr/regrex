@@ -45,6 +45,10 @@ pub struct AgentReport {
     /// first row after the header.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// Whether the last row of the file was left out because it holds the
+    /// totals of the rows above (`Total,,26,5605.90`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub total_row_left_out: bool,
     /// The sheets of a workbook, or the tables of a database, when it has
     /// more than one: the others can be read with `sheet`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -339,6 +343,7 @@ impl AgentReport {
             file: file.to_string(),
             rows: table.n_rows(),
             lines_above_header: loaded.lines_above_header,
+            total_row_left_out: loaded.total_row_left_out,
             sheets: crate::other_sheets(loaded),
             columns: out_columns,
             structure: StructureJson::new(table),

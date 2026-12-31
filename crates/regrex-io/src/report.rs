@@ -32,6 +32,10 @@ pub struct ScanReport {
     /// a date, blank lines); absent when there were none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// Whether the last row of the file was left out because it holds the
+    /// totals of the rows above (`Total,,26,5605.90`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub total_row_left_out: bool,
     /// The sheets of a workbook, or the tables of a database, when it has
     /// more than one: the others can be read with `sheet`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1337,6 +1341,7 @@ impl ScanReport {
             columns: names.clone(),
             skipped_columns: loaded.skipped.clone(),
             lines_above_header: loaded.lines_above_header,
+            total_row_left_out: loaded.total_row_left_out,
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
             structure: StructureJson::new(&loaded.table),
@@ -1489,6 +1494,9 @@ impl ScanReport {
                 "Lines above the header left out: {}",
                 self.lines_above_header
             );
+        }
+        if self.total_row_left_out {
+            let _ = writeln!(s, "Last row left out: the totals of the rows above");
         }
         if !self.sheets.is_empty() {
             let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));

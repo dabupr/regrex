@@ -79,6 +79,9 @@ pub struct Loaded {
     /// Lines above the header of a CSV file that were left out: a title,
     /// a date, a blank line (see [`header_line`]).
     pub lines_above_header: usize,
+    /// Whether the last row was left out because it holds the totals of
+    /// the rows above (see [`without_total_row`]).
+    pub total_row_left_out: bool,
 }
 
 /// The sheets of `loaded` for a report: all of them when there are two or
@@ -724,6 +727,10 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     let (header, rows) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
+    let (rows, total_row_left_out) = match without_total_row(&rows, comma_decimal) {
+        Some(rows) => (rows, true),
+        None => (rows, false),
+    };
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let parsed: Vec<Option<(f64, u32)>> = cells
@@ -793,7 +800,88 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         sheets,
         converted,
         lines_above_header: 0,
+        total_row_left_out,
     }
+}
+
+/// `rows` without its last row when that row holds the totals of the rows
+/// above, as a spreadsheet's `Total` line does: a total is not one more
+/// order, and it would break every formula and stretch every range.
+///
+/// The last row is a total when, of the columns with numbers, at least two
+/// hold the sum of the column above it (or one, when the row's first text
+/// cell says `Total` or `Sum`), and fewer don't than do. A column of zeros
+/// proves nothing and doesn't count. `None` when it is an ordinary row.
+pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRows> {
+    let n = rows.len();
+    if n < 4 {
+        return None;
+    }
+    let last = rows.row(n - 1);
+    let width = (0..n).map(|r| rows.row(r).len()).max().unwrap_or(0);
+    let number = |s: &str| {
+        if cells::is_missing(s) {
+            None
+        } else {
+            parse_number_with(s, comma_decimal)
+        }
+    };
+    let (mut sums, mut breaks) = (0, 0);
+    for c in 0..width {
+        let Some((value, decimals)) = last.get(c).and_then(number) else {
+            continue;
+        };
+        let above: Vec<Option<(f64, u32)>> = (0..n - 1)
+            .map(|r| rows.row(r).get(c).and_then(number))
+            .collect();
+        // A column of numbers: most cells above it are numbers.
+        let numbers = above.iter().flatten().count();
+        if 2 * numbers < n - 1 || numbers < 2 {
+            continue;
+        }
+        if above.iter().flatten().all(|&(v, _)| v == 0.0) {
+            continue;
+        }
+        let sum: f64 = above.iter().flatten().map(|&(v, _)| v).sum();
+        let written = above.iter().flatten().map(|&(_, d)| d).max().unwrap_or(0);
+        let step = 0.5 * 10f64.powi(-(decimals.min(written) as i32));
+        if (value - sum).abs() <= step + 1e-9 * sum.abs() {
+            sums += 1;
+        } else {
+            breaks += 1;
+        }
+    }
+    let labelled = (0..width)
+        .filter_map(|c| last.get(c))
+        .find(|s| !s.trim().is_empty() && number(s).is_none())
+        .is_some_and(|label| {
+            let label = label.trim().to_lowercase();
+            [
+                "total",
+                "totals",
+                "grand total",
+                "sum",
+                "suma",
+                "totaal",
+                "gesamt",
+                "summe",
+            ]
+            .iter()
+            .any(|w| {
+                label == *w
+                    || label.starts_with(&format!("{w} "))
+                    || label.starts_with(&format!("{w}:"))
+            })
+        });
+    let needed = if labelled { 1 } else { 2 };
+    if sums < needed || breaks >= sums {
+        return None;
+    }
+    let mut kept = TextRows::new();
+    for r in 0..n - 1 {
+        kept.push(rows.row(r).iter());
+    }
+    Some(kept)
 }
 
 /// `header` and `rows` without the columns that have no name and no
@@ -965,6 +1053,31 @@ mod tests {
             assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
             assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
         }
+    }
+
+    #[test]
+    fn a_totals_row_at_the_bottom_is_left_out() {
+        let text = "Product,Price,Units,Revenue\nWidget,\"1,200.00\",3,\"3,600.00\"\n\
+                    Gadget,450.50,2,901.00\nDoohickey,99.99,10,999.90\nThing,12.00,7,84.00\n\
+                    Total,,22,\"5,584.90\"\n";
+        let loaded = load_bytes("sales.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+        assert_eq!(loaded.table.n_rows(), 4);
+        // An ordinary last row, and a last row that is a sum in one column
+        // only, are kept.
+        for text in [
+            "a,b,c\n1,2,3\n2,3,5\n3,4,7\n4,5,9\n",
+            "a,b,c\n1,2,3\n2,3,5\n3,4,7\n6,5,9\n",
+            "a,b,c\n0,2,3\n0,3,5\n0,4,7\n0,5,9\n",
+        ] {
+            let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+            assert!(!loaded.total_row_left_out, "{text}");
+            assert_eq!(loaded.table.n_rows(), 4, "{text}");
+        }
+        // Labelled `Total`, one sum is enough.
+        let text = "item,qty,price\na,1,2.5\nb,2,3\nc,4,1\nTotal,7,\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
     }
 
     #[test]

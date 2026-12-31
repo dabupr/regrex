@@ -583,6 +583,7 @@ mod tests {
             sheets: Vec::new(),
             converted: Vec::new(),
             lines_above_header: 0,
+            total_row_left_out: false,
         }
     }
 

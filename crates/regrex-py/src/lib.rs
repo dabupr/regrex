@@ -166,6 +166,7 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         sheets: Vec::new(),
         converted: Vec::new(),
         lines_above_header: 0,
+        total_row_left_out: false,
     }
 }
 
