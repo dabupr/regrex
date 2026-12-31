@@ -1540,7 +1540,10 @@ impl ScanReport {
             );
         }
         if self.total_row_left_out {
-            let _ = writeln!(s, "Last row left out: the totals of the rows above");
+            let _ = writeln!(
+                s,
+                "Last row left out: a summary of the rows above (totals or averages)"
+            );
         }
         if self.second_header_line {
             let _ = writeln!(s, "Header on two lines: the names join them");

@@ -1123,14 +1123,16 @@ pub fn notes_below(rows: &TextRows, width: usize) -> usize {
     notes
 }
 
-/// `rows` without its last row when that row holds the totals of the rows
-/// above, as a spreadsheet's `Total` line does: a total is not one more
-/// order, and it would break every formula and stretch every range.
+/// `rows` without its last row when that row sums up the rows above, as a
+/// spreadsheet's `Total` or `Average` line does: it is not one more order,
+/// and it would break every formula and stretch every range.
 ///
-/// The last row is a total when, of the columns with numbers, at least two
-/// hold the sum of the column above it (or one, when the row's first text
-/// cell says `Total` or `Sum`), and fewer don't than do. A column of zeros
-/// proves nothing and doesn't count. `None` when it is an ordinary row.
+/// The last row is a summary when, of the columns with numbers, at least
+/// two hold the sum of the column above it, or its average when the row
+/// says `Average` or is written with more decimals (one is enough when the
+/// row's first text cell says `Total`, `Sum` or `Average`), and fewer don't
+/// than do. A column of zeros proves nothing and doesn't count. `None`
+/// when it is an ordinary row.
 pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRows> {
     // The last row with a cell, and the data above it without the blank
     // rows a sheet often has before its total.
@@ -1150,6 +1152,35 @@ pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRow
             parse_number_with(s, comma_decimal)
         }
     };
+    let labelled = (0..width)
+        .filter_map(|c| last.get(c))
+        .find(|s| !s.trim().is_empty() && number(s).is_none())
+        .is_some_and(|label| {
+            let label = label.trim().to_lowercase();
+            [
+                "total",
+                "totals",
+                "average",
+                "mean",
+                "avg",
+                "mitjana",
+                "media",
+                "promedio",
+                "moyenne",
+                "grand total",
+                "sum",
+                "suma",
+                "totaal",
+                "gesamt",
+                "summe",
+            ]
+            .iter()
+            .any(|w| {
+                label == *w
+                    || label.starts_with(&format!("{w} "))
+                    || label.starts_with(&format!("{w}:"))
+            })
+        });
     let (mut sums, mut breaks) = (0, 0);
     for c in 0..width {
         let Some((value, decimals)) = last.get(c).and_then(number) else {
@@ -1167,36 +1198,22 @@ pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRow
             continue;
         }
         let sum: f64 = above.iter().flatten().map(|&(v, _)| v).sum();
+        let mean = sum / numbers as f64;
         let written = above.iter().flatten().map(|&(_, d)| d).max().unwrap_or(0);
         let step = 0.5 * 10f64.powi(-(decimals.min(written) as i32));
-        if (value - sum).abs() <= step + 1e-9 * sum.abs() {
+        // A total, or an average written to the row's decimals.
+        let mean_step = 0.5 * 10f64.powi(-(decimals as i32));
+        // An average only counts on a row that says so, or that is written
+        // with more decimals than the column: a row of whole numbers near
+        // the middle of their columns is no average.
+        let average = (labelled || decimals > written)
+            && (value - mean).abs() <= mean_step + 1e-9 * mean.abs();
+        if (value - sum).abs() <= step + 1e-9 * sum.abs() || average {
             sums += 1;
         } else {
             breaks += 1;
         }
     }
-    let labelled = (0..width)
-        .filter_map(|c| last.get(c))
-        .find(|s| !s.trim().is_empty() && number(s).is_none())
-        .is_some_and(|label| {
-            let label = label.trim().to_lowercase();
-            [
-                "total",
-                "totals",
-                "grand total",
-                "sum",
-                "suma",
-                "totaal",
-                "gesamt",
-                "summe",
-            ]
-            .iter()
-            .any(|w| {
-                label == *w
-                    || label.starts_with(&format!("{w} "))
-                    || label.starts_with(&format!("{w}:"))
-            })
-        });
     let needed = if labelled { 1 } else { 2 };
     if sums < needed || breaks >= sums {
         return None;
@@ -1503,6 +1520,14 @@ mod tests {
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
         assert!(loaded.total_row_left_out);
         assert_eq!(loaded.table.n_rows(), 3);
+        // An average row, said so.
+        let text = "item,price,qty\na,2.5,1\nb,3.5,2\nc,1.25,6\nAverage,2.42,3\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+        // Whole numbers near the middle of their columns are a row.
+        let text = "a,b\n1,10\n5,30\n9,50\n5,30\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(!loaded.total_row_left_out);
         // Labelled `Total`, one sum is enough.
         let text = "item,qty,price\na,1,2.5\nb,2,3\nc,4,1\nTotal,7,\n";
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
