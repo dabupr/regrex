@@ -629,9 +629,10 @@ function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
   // A text column of the file (a name, a code) has no numbers to compute with.
   const header = new Set(state?.info.header ?? []);
   const texts = constants.filter((name) => header.has(name) && !columns.includes(name));
+  const notes: HTMLElement[] = [];
   if (texts.length) {
     const hidden = texts.flatMap((t) => columns.filter((c) => HIDDEN.test(c) && c.startsWith(`${t}#`)));
-    return [
+    notes.push(
       el(
         "p",
         { class: "own-note warn" },
@@ -639,7 +640,9 @@ function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
           `so Regrex fitted ${texts.length === 1 ? "it" : "them"} as a constant` +
           (hidden.length ? `. To use the number in it, write ${hidden.join(", ")}.` : "."),
       ),
-    ];
+    );
+    constants = constants.filter((name) => !texts.includes(name));
+    if (constants.length === 0) return notes;
   }
   const parts = constants.map((name) => {
     const meant = likelyColumn(name, columns);
@@ -651,7 +654,7 @@ function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
       ? `${list} is not a column of the file, so Regrex fitted it as a constant.`
       : `${list} are not columns of the file, so Regrex fitted them as constants.`;
   const mistyped = constants.some((name) => likelyColumn(name, columns));
-  return [el("p", { class: mistyped ? "own-note warn" : "own-note muted" }, text)];
+  return [...notes, el("p", { class: mistyped ? "own-note warn" : "own-note muted" }, text)];
 }
 
 /** The column a mistyped name most likely stands for, if one is close. */
@@ -1337,7 +1340,8 @@ function painted(text: string): (Node | string)[] {
 /** "uses a, b": the inputs of a formula, each in its colour. */
 function usesNode(inputs: string[]): HTMLElement {
   const names = inputs.flatMap((n, i) => (i ? [", ", columnName(n, "span")] : [columnName(n, "span")]));
-  return el("span", { class: "muted" }, "uses ", ...names);
+  // A formula of constants only (price = 7 * 7) uses no column.
+  return el("span", { class: "muted" }, inputs.length ? "uses " : "uses no column", ...names);
 }
 
 function formulaNode(d: Derived): HTMLElement {

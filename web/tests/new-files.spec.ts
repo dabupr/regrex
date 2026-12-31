@@ -61,6 +61,11 @@ test("your own formula reads a column written in another case, and says when a n
   await page.locator("#own-formula").fill("product * 2");
   await page.locator("#own-formula").press("Enter");
   await expect(page.locator("#own-result")).toContainText("product is a text column");
+  await page.locator("#own-formula").fill("product * wieght");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result")).toContainText("product is a text column");
+  await expect(page.locator("#own-result")).toContainText("wieght (did you mean weight?)");
+  await expect(page.locator("#own-result")).toContainText("uses no column");
 });
 
 test("cells pasted without their header row keep the first row as data", async ({ page }) => {
