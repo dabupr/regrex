@@ -160,3 +160,12 @@ test("a file the page cannot read says how to turn it into one it can", async ({
   await open(page, "old.xls", Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...Array(600).fill(7)]));
   await expect(page.getByRole("alert")).toContainText("save it again as .xlsx or CSV");
 });
+
+test("why a formula is only likely says first what keeps it from sure", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 40 }, (_, i) => `${(i % 9) + 1},${(i * 13) % 50 + 3},${((i % 9) + 1) * ((i * 13) % 50 + 3)}`).join("\n");
+  await open(page, "lines.csv", `qty,price,total\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await page.locator(".confidence-badge", { hasText: "likely" }).first().click({ timeout: 45_000 });
+  await expect(page.locator(".confidence-why").first()).toHaveText(/^Why likely: only 40 rows \(sure takes 50\); holds on all 40 rows/);
+});
