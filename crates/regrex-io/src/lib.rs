@@ -85,6 +85,9 @@ pub struct Loaded {
     /// Rows that repeat the header, as files joined one after the other
     /// have, left out.
     pub header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`, `* provisional`) that were
+    /// left out (see [`notes_below`]).
+    pub lines_below_data: usize,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -851,6 +854,21 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     let (header, rows) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
+    let lines_below_data = notes_below(&rows, header.len());
+    let rows = if lines_below_data == 0 {
+        rows
+    } else {
+        let mut kept = TextRows::new();
+        let blank = |r: &text_rows::Row<'_>| r.iter().all(|c| c.trim().is_empty());
+        let mut end = rows.len();
+        while end > 0 && (blank(&rows.row(end - 1)) || is_note(&rows.row(end - 1))) {
+            end -= 1;
+        }
+        for r in 0..end {
+            kept.push(rows.row(r).iter());
+        }
+        kept
+    };
     // Files joined one after another repeat their header.
     let same_as_header = |r: &text_rows::Row<'_>| {
         header.len() >= 2
@@ -942,8 +960,49 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         lines_above_header: 0,
         total_row_left_out,
         header_rows_left_out,
+        lines_below_data,
         formulas_without_values: Vec::new(),
     }
+}
+
+/// Whether a row is a note, as reports put below their data: a single cell
+/// of words (`Source: National Statistics Office`, `* 2014 provisional`).
+fn is_note(row: &text_rows::Row<'_>) -> bool {
+    let first = row.get(0).unwrap_or("").trim();
+    row.iter().skip(1).all(|c| c.trim().is_empty())
+        && first.contains(char::is_whitespace)
+        && parse_number_with(first, false).is_none()
+}
+
+/// How many notes end a table of `width` columns: the rows at its end, past
+/// blank ones, that are a single cell of words while the table has two
+/// columns or more. They are left out, as title lines above the header are.
+pub fn notes_below(rows: &TextRows, width: usize) -> usize {
+    if width < 2 {
+        return 0;
+    }
+    let blank = |r: &text_rows::Row<'_>| r.iter().all(|c| c.trim().is_empty());
+    let mut notes = 0;
+    for r in (0..rows.len()).rev() {
+        let row = rows.row(r);
+        if is_note(&row) {
+            notes += 1;
+        } else if !blank(&row) {
+            break;
+        }
+    }
+    // Some data must be left, and a note is no value its column has above
+    // (a last row `New York` with its other cells empty is a row).
+    let data = rows.len() - notes;
+    let first_cells: std::collections::HashSet<&str> = (0..data)
+        .map(|r| rows.row(r).get(0).unwrap_or("").trim())
+        .collect();
+    let all_new =
+        (data..rows.len()).all(|r| !first_cells.contains(rows.row(r).get(0).unwrap_or("").trim()));
+    if notes >= rows.len() || !all_new {
+        return 0;
+    }
+    notes
 }
 
 /// `rows` without its last row when that row holds the totals of the rows
@@ -1244,6 +1303,20 @@ mod tests {
             assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
             assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
         }
+    }
+
+    #[test]
+    fn notes_below_the_data_are_left_out() {
+        let text =
+            "year,pop\n2000,10\n2001,11\n2002,12\n\nSource: the office\n* 2002 provisional\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.lines_below_data, 2);
+        assert_eq!(loaded.table.columns[0], vec![2000.0, 2001.0, 2002.0]);
+        // A last row with one cell that the column already has is a row.
+        let text = "city,pop\nNew York,8\nLos Angeles,4\nNew York,\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.lines_below_data, 0);
+        assert_eq!(loaded.rows.len(), 3);
     }
 
     #[test]

@@ -36,6 +36,10 @@ pub struct Description {
     /// were left out; absent when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`) that were left out; absent
+    /// when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_below_data: usize,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -74,6 +78,7 @@ impl Description {
             lines_above_header: loaded.lines_above_header,
             total_row_left_out: loaded.total_row_left_out,
             header_rows_left_out: loaded.header_rows_left_out,
+            lines_below_data: loaded.lines_below_data,
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
@@ -117,6 +122,13 @@ impl Description {
         }
         if self.total_row_left_out {
             let _ = writeln!(s, "Last row left out: the totals of the rows above");
+        }
+        if self.lines_below_data > 0 {
+            let _ = writeln!(
+                s,
+                "Notes below the data left out: {}",
+                self.lines_below_data
+            );
         }
         if self.header_rows_left_out > 0 {
             let _ = writeln!(

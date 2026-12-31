@@ -585,6 +585,7 @@ mod tests {
             lines_above_header: 0,
             total_row_left_out: false,
             header_rows_left_out: 0,
+            lines_below_data: 0,
             formulas_without_values: Vec::new(),
         }
     }

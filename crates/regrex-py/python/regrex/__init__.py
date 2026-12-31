@@ -179,6 +179,7 @@ class ScanReport(_ScanReport, total=False):
     lines_above_header: int
     total_row_left_out: bool
     header_rows_left_out: int
+    lines_below_data: int
     formulas_without_values: "list[SheetFormula]"
 
 
@@ -211,6 +212,7 @@ class Description(_Description, total=False):
     lines_above_header: int
     total_row_left_out: bool
     header_rows_left_out: int
+    lines_below_data: int
     formulas_without_values: "list[SheetFormula]"
 
 
