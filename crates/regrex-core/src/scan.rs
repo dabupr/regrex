@@ -251,7 +251,29 @@ impl ScanConfig {
     pub(crate) fn quick_look(&self) -> bool {
         self.depth == Depth::Fast
     }
+
+    /// Whether the values are taken to be measured with noise: a relative
+    /// tolerance of [`NOISY_TOLERANCE`] or more was asked for
+    /// (`--tolerance 0.02`). Then a formula that holds on most rows is not
+    /// the end of the search: the long searches still run, and keep what
+    /// holds on clearly more rows.
+    pub(crate) fn noisy(&self) -> bool {
+        self.rel_tolerance >= NOISY_TOLERANCE
+    }
 }
+
+/// Relative tolerance from which [`ScanConfig::noisy`] holds.
+const NOISY_TOLERANCE: f64 = 1e-3;
+
+/// Share of the rows a later, longer formula must hold on beyond the one
+/// found so far to replace it, on noisy values: a few rows more is only
+/// noise. A formula no longer than it replaces it with any row more.
+const NOISY_MARGIN: f64 = 0.01;
+
+/// Share of the rows the formula found so far misses that a later, longer
+/// one must also hold on, on noisy values. With `mob * T * kb` missing 50
+/// rows, a longer fit of it that holds on 11 of them is only noise.
+const NOISY_LEFT: f64 = 1.0 / 3.0;
 
 impl Default for ScanConfig {
     fn default() -> Self {
@@ -1076,11 +1098,27 @@ fn explain_column_inner(
     // Once the scan is stopped, the costly fallbacks below are skipped.
     // A fast scan leaves them all out.
     let stopped = || config.search.stop.is_stopped() || config.quick_look();
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+    // On noisy values, an approximation may hold on most rows: the long
+    // searches still run while some rows are left, and a formula they find
+    // must hold on clearly more rows.
+    let noisy = config.noisy();
+    let short =
+        |m: usize| (m as f64) < config.min_match * rows.len() as f64 || noisy && m < rows.len();
+    let more = |new: usize, new_formula: &Expr, old: usize, old_formula: &Expr| {
+        let margin = if noisy {
+            let n = rows.len() as f64;
+            let left = (rows.len() - old.min(rows.len())) as f64;
+            (NOISY_MARGIN * n).max(NOISY_LEFT * left).ceil() as usize
+        } else {
+            0
+        };
+        new > old + margin || new > old && new_formula.complexity() <= old_formula.complexity()
+    };
+    if short(matched.len()) && !stopped() {
         if let Some((sum, sum_rows)) =
             crate::sums::sparse_sum(table, &candidates_cols, target, &rows, config)
         {
-            if sum_rows.len() > matched.len()
+            if more(sum_rows.len(), &sum, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &sum, &rows, sum_rows.len())
             {
                 formula = sum;
@@ -1089,11 +1127,11 @@ fn explain_column_inner(
         }
     }
     // A quotient of two such sums (`(u + v) / (1 + u * v / c^2)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+    if short(matched.len()) && !stopped() {
         if let Some((quotient, quotient_rows)) =
             crate::sums::sparse_quotient(table, &candidates_cols, target, &rows, config)
         {
-            if quotient_rows.len() > matched.len()
+            if more(quotient_rows.len(), &quotient, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &quotient, &rows, quotient_rows.len())
             {
                 formula = quotient;
@@ -1103,11 +1141,11 @@ fn explain_column_inner(
     }
     // A distance between two columns that cross each other (`gap =
     // abs(male_share - female_share)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+    if short(matched.len()) && !stopped() {
         if let Some((abs, abs_rows)) =
             abs_difference(table, &candidates_cols, target, &rows, config)
         {
-            if abs_rows.len() > matched.len()
+            if more(abs_rows.len(), &abs, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &abs, &rows, abs_rows.len())
             {
                 formula = abs;
@@ -1118,11 +1156,11 @@ fn explain_column_inner(
     // A function of such a sum (`sqrt(u^2 + 2 * G * M / r)`), after
     // `abs`, which is the root of a square (`abs(2 * share - 1)`, not
     // `sqrt(1 + 4 * share^2 - 4 * share)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+    if short(matched.len()) && !stopped() {
         if let Some((function, function_rows)) =
             crate::sums::sparse_function_of_sum(table, &candidates_cols, target, &rows, config)
         {
-            if function_rows.len() > matched.len()
+            if more(function_rows.len(), &function, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &function, &rows, function_rows.len())
             {
                 formula = function;
@@ -1132,11 +1170,11 @@ fn explain_column_inner(
     }
     // Cosines and sines of an input, a product or a difference in such a
     // sum (`2 * U - 2 * U * cos(k * d)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+    if short(matched.len()) && !stopped() {
         if let Some((waves, waves_rows)) =
             crate::sums::sparse_waves(table, &candidates_cols, target, &rows, config)
         {
-            if waves_rows.len() > matched.len()
+            if more(waves_rows.len(), &waves, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &waves, &rows, waves_rows.len())
             {
                 formula = waves;
@@ -1146,11 +1184,11 @@ fn explain_column_inner(
     }
     // Such a sum or quotient times a product of inputs (`m * c^2 / sqrt(1 -
     // v^2 / c^2)`).
-    if (matched.len() as f64) < config.min_match * rows.len() as f64 && !stopped() {
+    if short(matched.len()) && !stopped() {
         if let Some((scaled, scaled_rows)) =
             crate::sums::sparse_scaled(table, &candidates_cols, target, &rows, config)
         {
-            if scaled_rows.len() > matched.len()
+            if more(scaled_rows.len(), &scaled, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &scaled, &rows, scaled_rows.len())
             {
                 formula = scaled;
@@ -4855,6 +4893,51 @@ mod tests {
             fin.inputs.contains(&2) && !fin.inputs.contains(&0),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn noisy_values_with_a_tolerance_still_get_the_long_searches() {
+        // target = m / sqrt(1 - v^2 / c^2), every column measured to 0.5 %.
+        // A short approximation holds on 90 % of the rows within 2 %; the
+        // relation itself holds on nearly all of them.
+        let n = 600;
+        let mut seed = 11u64;
+        let mut uniform = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut m, mut v, mut c, mut y) = (vec![], vec![], vec![], vec![]);
+        for _ in 0..n {
+            let (m0, c0) = (1.0 + 4.0 * uniform(), 3.0 + 7.0 * uniform());
+            let v0 = (1.0 + 1.0 * uniform()).min(0.6 * c0);
+            let y0 = m0 / (1.0 - v0 * v0 / (c0 * c0)).sqrt();
+            let mut noisy = |x: f64| {
+                let (a, b) = (uniform().max(1e-12), uniform());
+                let gauss = (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos();
+                x * (1.0 + 0.005 * gauss)
+            };
+            m.push(noisy(m0));
+            v.push(noisy(v0));
+            c.push(noisy(c0));
+            y.push(noisy(y0));
+        }
+        let table = Table {
+            names: vec!["m".into(), "v".into(), "c".into(), "y".into()],
+            columns: vec![m, v, c, y],
+            decimals: vec![None; 4],
+            ..Table::default()
+        };
+        let config = ScanConfig {
+            rel_tolerance: 0.02,
+            ..ScanConfig::default()
+        };
+        let found = scan(&table, &config);
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let y = found.iter().find(|d| d.target == 3).expect("y");
+        assert!(y.formula_text.contains("sqrt"), "{texts:?}");
+        assert!(y.matched as f64 >= 0.97 * n as f64, "{texts:?}");
     }
 
     #[test]
