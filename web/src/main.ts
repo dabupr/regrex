@@ -1286,7 +1286,7 @@ function exportSuspects() {
   if (!state || state.suspects.length === 0) return;
   const lines = [["row", ...state.info.header, "why"]];
   for (const s of state.suspects) {
-    lines.push([String(s.row), ...state.info.header.map((_, c) => s.cells[c] ?? ""), s.reasons.map((r) => r.text).join("; ")]);
+    lines.push([String(s.row), ...state.info.header.map((_, c) => s.cells[c] ?? ""), s.reasons.map((r) => r.text.replace(/[.\s]*$/, ".")).join(" ")]);
   }
   const csv = lines.map((l) => l.map(csvCell).join(",")).join("\r\n") + "\r\n";
   const blob = new Blob([csv], { type: "text/csv" });

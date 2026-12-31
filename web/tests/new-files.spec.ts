@@ -74,3 +74,14 @@ test("cells pasted without their header row keep the first row as data", async (
   await expect(page.locator("#preview thead")).toContainText("A");
   await expect(page.locator("#preview tbody tr").first()).toContainText("1");
 });
+
+test("the suspicious rows CSV writes the reasons as sentences", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export as CSV" }).click()]);
+  const csv = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
+  expect(csv).toContain("the formula gives 89.3. It also breaks net");
+  expect(csv).not.toContain("; It also");
+});
