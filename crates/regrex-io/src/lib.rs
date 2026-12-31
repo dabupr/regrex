@@ -990,7 +990,12 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
             && r.len() == header.len()
             && r.iter().zip(&header).all(|(c, h)| c.trim() == h.trim())
     };
-    let header_rows_left_out = rows.iter().filter(|r| same_as_header(r)).count();
+    // Only a few: a file whose rows all look like its first line has
+    // rows of data, not headers.
+    let header_rows_left_out = match rows.iter().filter(|r| same_as_header(r)).count() {
+        n if 2 * n < rows.len() => n,
+        _ => 0,
+    };
     let rows = if header_rows_left_out == 0 {
         rows
     } else {
@@ -1494,6 +1499,11 @@ mod tests {
         let loaded = load_bytes("joined.csv", text.as_bytes(), None).unwrap();
         assert_eq!(loaded.header_rows_left_out, 1);
         assert_eq!(loaded.table.columns[1], vec![2.0, 4.0, 6.0]);
+        // Every row like the first line: rows, not headers.
+        let text = "a,1\na,1\na,1\n";
+        let loaded = load_bytes("same.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header_rows_left_out, 0);
+        assert_eq!(loaded.rows.len(), 2);
     }
 
     #[test]
