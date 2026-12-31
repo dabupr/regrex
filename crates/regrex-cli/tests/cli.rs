@@ -1222,12 +1222,11 @@ fn fill_with_the_report_of_another_file_says_so() {
 
 #[test]
 fn a_formula_on_dates_is_also_written_with_dates() {
+    // Every hour of one day, from 06:00.
     let mut csv = String::from("start,h\n");
-    for i in 0..30 {
-        csv.push_str(&format!("2025-05-04 {:02}:00,{i}\n", 6 + i % 18 + 0 * i));
+    for i in 0..18 {
+        csv.push_str(&format!("2025-05-04 {:02}:00,{i}\n", 6 + i));
     }
-    // Hours that wrap past midnight would not follow; keep one day.
-    let csv: String = csv.lines().take(19).map(|l| format!("{l}\n")).collect();
     let (ok, stdout, stderr) = regrex_with_input(&["scan", "-", "--json"], csv.as_bytes());
     assert!(ok, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
