@@ -170,6 +170,8 @@ td.rownum { color: var(--muted); text-align: right; }
 .lib-card h2 { font-size: 18px; }
 .lib-card p { margin: 6px 0; }
 .lib-card.target { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.more-formulas { display: block; margin: 16px auto 0; }
+.more-formulas[hidden] { display: none; }
 
 .summary {
   display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center;
