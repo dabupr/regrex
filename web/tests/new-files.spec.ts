@@ -88,8 +88,8 @@ test("the suspicious rows CSV writes the reasons as sentences", async ({ page })
   await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
   const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export as CSV" }).click()]);
   const csv = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
-  expect(csv).toContain("the formula gives 89.3. It also breaks net");
-  expect(csv).not.toContain("; It also");
+  expect(csv).toContain("the formula gives 89.3. Fixing total also mends net");
+  expect(csv).not.toContain("; Fixing");
 });
 
 test("your own formula does not point to the search's suspicious rows", async ({ page }) => {
@@ -244,4 +244,97 @@ test("a pasted link, or ?url= in the address, downloads the file and opens it", 
   await expect(page.getByRole("alert")).toContainText("This link is a web page, not a data file.");
   await page.goto("./?url=" + encodeURIComponent("https://data.example.org/sales.csv"));
   await expect(page.locator("#file-name")).toHaveText("sales.csv");
+});
+
+test("a file with hundreds of columns says how to make the search quicker", async ({ page }) => {
+  await page.goto("./");
+  const header = Array.from({ length: 200 }, (_, i) => `c${i}`).join(",");
+  const rows = Array.from({ length: 12 }, (_, r) => Array.from({ length: 200 }, (_, i) => (r * 31 + i * 17) % 97).join(",")).join("\n");
+  await open(page, "wide.csv", `${header}\n${rows}\n`);
+  await expect(page.locator("#wide-note")).toContainText("With 200 columns, the search can take several minutes");
+  await page.locator("#settings > summary").click();
+  await page.locator("#only").selectOption("c5");
+  await expect(page.locator("#wide-note")).toBeHidden();
+});
+
+test("a formula that only some languages can copy names those that can't", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const [net, rate] = [100 + ((i * 37) % 900), [4, 10, 21][i % 3]];
+    return `${net},${rate} %,${Math.round(net * (100 + rate)) / 100}`;
+  }).join("\n");
+  await open(page, "pct.csv", `net,rate,total\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const card = page.locator('article[data-column="total"]');
+  await expect(card.locator(".copy-as")).toContainText('(SQL and Excel: rate is written as text, such as "', { timeout: 45_000 });
+  await expect(card.locator(".copy-as").getByRole("button", { name: "Python (pandas)" })).toBeEnabled();
+});
+
+test("a browser without WebAssembly is told why Regrex can't run", async ({ page }) => {
+  await page.addInitScript(() => {
+    // @ts-expect-error: as in Lockdown Mode on an iPhone.
+    delete window.WebAssembly;
+  });
+  await page.goto("./");
+  await expect(page.getByRole("alert")).toContainText("This browser has WebAssembly turned off");
+  await page.goto("./library.html");
+  await expect(page.locator("#count")).toContainText("This browser has WebAssembly turned off");
+});
+
+test("a browser without JavaScript is told that Regrex needs it", async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  for (const path of ["./", "./library.html"]) {
+    await page.goto(path);
+    await expect(page.locator(".noscript")).toContainText("it needs JavaScript");
+  }
+  await context.close();
+});
+
+test("a ZIP or gzip file opens the data file inside it", async ({ page }) => {
+  const fixture = (name: string) => fileURLToPath(new URL(`fixtures/${name}`, import.meta.url));
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fixture("orders.zip"));
+  await expect(page.locator("#file-name")).toHaveText("orders.csv");
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns");
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fixture("orders.csv.gz"));
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns");
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fixture("docs.zip"));
+  await expect(page.getByRole("alert")).toContainText("Could not open docs.zip: it holds no data file, only a.pdf, b.docx.");
+});
+
+test("a formula of your own written with Python's ** is read as a power", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 20 }, (_, i) => `${i + 1},${(i + 1) ** 2}`).join("\n");
+  await open(page, "sq.csv", `side,area\n${rows}\n`);
+  await page.locator("#own > summary").click();
+  await page.locator("#own-column").selectOption("area");
+  await page.locator("#own-formula").fill("side ** 2");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("Read as side ^ 2.");
+  await expect(page.locator("#own-result")).toContainText("all 20 rows");
+});
+
+test("a saved report opened as a table says what it is and where it goes", async ({ page }) => {
+  await page.goto("./");
+  const report = JSON.stringify({ schema_version: 1, file: "invoices.csv", rows: 60, columns: ["a"], derived: [] }, null, 2);
+  await page.locator("#file").setInputFiles({ name: "invoices.regrex.json", mimeType: "application/json", buffer: Buffer.from(report) });
+  await expect(page.getByRole("alert")).toContainText("invoices.regrex.json is a report saved by Regrex, not a table.");
+  await expect(page.getByRole("alert")).toContainText("Check the formulas of a saved report");
+});
+
+test("See them goes to the suspicious rows and keeps the results", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await page.getByRole("link", { name: "See them" }).click();
+  await expect(page.locator("#results")).toBeVisible();
+  await expect(page.locator("#suspicious")).toBeInViewport();
+  await expect(page.locator("#suspicious")).toBeFocused();
+  // Back still leaves the file, in one step.
+  await page.goBack();
+  await expect(page.locator("#drop")).toBeVisible();
 });

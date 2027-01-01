@@ -6,6 +6,8 @@
 //! - JSON lines (`.ndjson`, `.jsonl`): one object per line;
 //! - an object of columns: `{"net": [10, 20], "vat": [2.1, 4.2]}`;
 //! - an array of arrays whose first row holds the column names;
+//! - pandas' `split` shape, `{"columns": [...], "data": [[...], ...]}`, and
+//!   its `index` shape, an object of rows: `{"0": {"net": 10}, ...}`;
 //! - any of these under a single key, such as `{"data": [...]}`.
 //!
 //! Nested objects become columns named with dots (`price.net`). Columns
@@ -39,7 +41,33 @@ pub(crate) fn parse(text: &str) -> Result<Rows, LoadError> {
 fn from_value(value: Value) -> Result<Rows, LoadError> {
     match value {
         Value::Array(items) => from_array(items),
-        Value::Object(map) => {
+        Value::Object(mut map) => {
+            // pandas' `to_json(orient="split")`.
+            let split_names = match (map.get("columns"), map.get("data")) {
+                (Some(Value::Array(names)), Some(Value::Array(_)))
+                    if names.iter().all(Value::is_string) =>
+                {
+                    Some(names.iter().map(cell).collect::<Vec<String>>())
+                }
+                _ => None,
+            };
+            if let Some(header) = split_names {
+                let Some(Value::Array(data)) = map.remove("data") else {
+                    unreachable!("checked above");
+                };
+                let rows = data
+                    .iter()
+                    .map(|row| match row {
+                        Value::Array(cells) => cells.iter().map(cell).collect(),
+                        other => vec![cell(other)],
+                    })
+                    .collect();
+                return Ok((header, rows));
+            }
+            // pandas' `to_json(orient="index")`: an object of rows.
+            if map.len() > 1 && map.values().all(Value::is_object) {
+                return from_array(map.into_iter().map(|(_, v)| v).collect());
+            }
             if map.values().all(Value::is_array) && map.len() > 1 {
                 return from_columns(map);
             }
@@ -187,6 +215,19 @@ mod tests {
         let (header, data) = rows(r#"{"data": [["net", "vat"], [10, 2.1]], "count": 1}"#);
         assert_eq!(header, ["net", "vat"]);
         assert_eq!(data, [vec!["10", "2.1"]]);
+    }
+
+    #[test]
+    fn the_shapes_pandas_writes() {
+        let split =
+            r#"{"columns": ["net", "vat"], "index": [0, 1], "data": [[10, 2.1], [20, 4.2]]}"#;
+        let (header, data) = rows(split);
+        assert_eq!(header, ["net", "vat"]);
+        assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
+        let (header, data) =
+            rows(r#"{"0": {"net": 10, "vat": 2.1}, "1": {"net": 20, "vat": 4.2}}"#);
+        assert_eq!(header, ["net", "vat"]);
+        assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
     }
 
     #[test]

@@ -145,5 +145,8 @@ async function main() {
 }
 
 main().catch((e: unknown) => {
-  ui.count.textContent = `Could not load the library: ${e instanceof Error ? e.message : String(e)}`;
+  ui.count.textContent =
+    typeof WebAssembly === "undefined"
+      ? "This browser has WebAssembly turned off (as in Lockdown Mode on an iPhone or a Mac), and Regrex needs it to run. Allow it for this site, or use another browser."
+      : `Could not load the library: ${e instanceof Error ? e.message : String(e)}`;
 });

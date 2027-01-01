@@ -185,3 +185,75 @@ fn excel_export_names_the_file_columns() {
     );
     assert!(text.contains("C2 = \"north\""), "{text}");
 }
+
+#[test]
+fn excel_formulas_are_for_the_first_row_below_title_lines() {
+    // Two title lines, the header on row 3: the data starts on row 4.
+    let mut text = String::from("Sales 2025\n\nqty,price,total\n");
+    for i in 0..30u32 {
+        let q = 1 + (i * 7) % 11;
+        let p = 2.5 + f64::from((i * 13) % 17);
+        text.push_str(&format!("{q},{p},{}\n", f64::from(q) * p));
+    }
+    let loaded = regrex_io::load_bytes("sales.csv", text.as_bytes(), None).unwrap();
+    assert_eq!(loaded.lines_above_header, 2);
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let code = render(
+        &export(&loaded, &derived, Target::Excel),
+        Target::Excel,
+        "sales",
+    );
+    assert!(code.starts_with("Formulas for row 4;"), "{code}");
+    assert!(
+        code.contains("A4 * B4") || code.contains("B4 * A4"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_date_computed_as_a_number_is_not_exported() {
+    let mut text = String::from("n,day\n");
+    for i in 1..=30 {
+        text.push_str(&format!("{i},2025-01-{i:02}\n"));
+    }
+    let loaded = regrex_io::load_bytes("days.csv", text.as_bytes(), None).unwrap();
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let exported = export(&loaded, &derived, Target::Excel);
+    assert!(!exported.is_empty());
+    for e in &exported {
+        assert!(e.code.is_none(), "{e:?}");
+    }
+}
+
+#[test]
+fn excel_formulas_name_the_cells_of_a_table_that_starts_at_b2() {
+    // A title in B2, a blank row, the header in B4:D4, data from row 5.
+    let loaded =
+        regrex_io::load_bytes("offset.xlsx", include_bytes!("data/offset.xlsx"), None).unwrap();
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let code = render(
+        &export(&loaded, &derived, Target::Excel),
+        Target::Excel,
+        "orders",
+    );
+    assert!(code.starts_with("Formulas for row 5;"), "{code}");
+    assert!(code.contains("B5 * C5"), "{code}");
+}
+
+#[test]
+fn excel_formulas_skip_an_empty_column_of_the_file() {
+    // Column B is empty and left out of the table, but not of the sheet.
+    let mut text = String::from("qty,,price,total\n");
+    for i in 0..20u32 {
+        let (q, p) = (1 + (i * 7) % 11, 2.5 + f64::from((i * 13) % 17));
+        text.push_str(&format!("{q},,{p},{}\n", f64::from(q) * p));
+    }
+    let loaded = regrex_io::load_bytes("gap.csv", text.as_bytes(), None).unwrap();
+    let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
+    let code = render(
+        &export(&loaded, &derived, Target::Excel),
+        Target::Excel,
+        "gap",
+    );
+    assert!(code.contains("A2 * C2"), "{code}");
+}

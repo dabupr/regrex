@@ -74,6 +74,9 @@ pub struct Filled {
     pub rows: Vec<Vec<String>>,
     /// One entry per derived column.
     pub columns: Vec<FillColumn>,
+    /// Lines of the file that are not rows of the table, and so are not
+    /// written: `2 lines above the header`, `the totals row`...
+    pub not_written: Vec<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -235,7 +238,46 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
         header,
         rows,
         columns,
+        not_written: not_written(loaded),
     }
+}
+
+/// The lines of the file that the table leaves out, which the filled file
+/// doesn't have either.
+fn not_written(loaded: &Loaded) -> Vec<String> {
+    let count = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut out = Vec::new();
+    if loaded.lines_above_header > 0 {
+        out.push(count(
+            loaded.lines_above_header,
+            "line above the header",
+            "lines above the header",
+        ));
+    }
+    if loaded.header_rows_left_out > 0 {
+        out.push(count(
+            loaded.header_rows_left_out,
+            "row that repeats the header",
+            "rows that repeat the header",
+        ));
+    }
+    if loaded.total_row_left_out {
+        out.push("the totals row".to_string());
+    }
+    if loaded.lines_below_data > 0 {
+        out.push(count(
+            loaded.lines_below_data,
+            "note below the data",
+            "notes below the data",
+        ));
+    }
+    out
 }
 
 fn set(row: &mut Vec<String>, position: usize, value: String) {
@@ -324,6 +366,12 @@ impl Filled {
     /// One line per column: what was filled and what breaks.
     pub fn summary(&self) -> String {
         let mut s = String::new();
+        if !self.not_written.is_empty() {
+            s.push_str(&format!(
+                "Not written, as they are no rows of the table: {}\n",
+                self.not_written.join(", ")
+            ));
+        }
         for c in &self.columns {
             let line = match &c.skipped {
                 Some(why) => format!("{}: left as it is, {why}", c.column),
@@ -411,13 +459,18 @@ impl Filled {
 
     /// The JSON summary for programs and AI agents: `columns` (what was
     /// done to each derived column), `changes` (the first `max_changes`
-    /// cells changed, see [`Filled::changes`]) and `changes_total`.
+    /// cells changed, see [`Filled::changes`]) and `changes_total`, and
+    /// `not_written` when lines of the file are no rows of the table.
     pub fn to_json_value(&self, loaded: &Loaded, max_changes: usize) -> serde_json::Value {
         let changes = self.changes(loaded);
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "columns": self.columns,
             "changes_total": changes.len(),
             "changes": changes.iter().take(max_changes).collect::<Vec<_>>(),
-        })
+        });
+        if !self.not_written.is_empty() {
+            value["not_written"] = serde_json::json!(self.not_written);
+        }
+        value
     }
 }

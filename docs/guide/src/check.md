@@ -42,7 +42,7 @@ Rows in order of invoice. Codes: product.
 Fitted constants: rate = 0.21
 ```
 
-A name written in another case (`Net`) is read as the column, and a constant that looks like a misspelled column is warned about first (`nett is not a column of the file, so it was fitted as a constant; did you mean net?`), so a typo does not pass for a constant. In the browser, open **Test your own formula**, pick the column and type the formula. Assistants do the same with the MCP tool `check_formula`, and Python with `regrex.check`.
+A column whose name has spaces is written as it is (`tip = 0.15 * total bill`), or in quotes or backticks (`"total bill"`, `` `Sales Q1` ``). A name written in another case (`Net`) is read as the column, and a constant that looks like a misspelled column is warned about first (`nett is not a column of the file, so it was fitted as a constant; did you mean net?`), so a typo does not pass for a constant. In the browser, open **Test your own formula**, pick the column and type the formula. Assistants do the same with the MCP tool `check_formula`, and Python with `regrex.check`.
 
 ## Fill the gaps and fix the wrong cells
 
