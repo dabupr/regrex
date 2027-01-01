@@ -2866,7 +2866,10 @@ fn search_rows(
     // search. Only plain exact ones: on a few rows, its longer fits, and
     // functions with fitted constants (`0.1 * (net - sin(net) / (net *
     // (net - 203)))`), are flukes.
-    if table.n_rows() <= LOCAL_SEARCH_ROWS && !results.iter().any(|c| c.exact) {
+    // Only when the first search came near: on a table without formulas
+    // the second search doubled the time for nothing.
+    let near = results.iter().any(|c| c.nmse <= LOCAL_SEARCH_NEAR);
+    if table.n_rows() <= LOCAL_SEARCH_ROWS && near && !results.iter().any(|c| c.exact) {
         search_config.local_search = true;
         if let Ok(more) = search(&x, &y, &search_config) {
             results.extend(more.into_iter().filter(|c| {
@@ -2882,6 +2885,10 @@ fn search_rows(
 
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
+
+/// How near (share of the target's variance left) the first search must
+/// come for the local search to be worth a second one.
+const LOCAL_SEARCH_NEAR: f64 = 0.05;
 
 /// Rows a column needs to be taken for a row number.
 const MIN_ROW_NUMBERS: usize = 20;
