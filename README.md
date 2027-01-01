@@ -36,17 +36,16 @@ New to Regrex? The [user guide](https://dabupr.github.io/regrex/guide/) ([source
 $ regrex scan examples/data/invoices.csv --ignore invoice
 examples/data/invoices.csv: 60 rows, 7 numeric columns
 Text read as categories: product
+Ignored: invoice
 Regimes: product, quantity, discount_pct.
 
-  discount_pct = 100 - 100 * net / subtotal   60/60 rows
-                 known formula: Discount in percent
-  subtotal     = price * quantity             60/60 rows
-                 known formula: Line total (price × quantity)
-                 also: price = subtotal / quantity, quantity = subtotal / price
-  vat          = 0.21 * net                   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.94 (used 0.1 instead of 0.21)
-                 known formula: Tax amount with t = 0.21
-  total        = net + vat                    59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
-                 also: net = total - vat
+  subtotal = price * quantity                         60/60 rows
+             known formula: Line total (price × quantity)
+             also: price = subtotal / quantity, quantity = subtotal / price
+  net      = 0.01 * subtotal * (100 - discount_pct)   60/60 rows
+  vat      = 0.21 * net                               59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.94 (used 0.1 instead of 0.21)
+             known formula: Tax amount with t = 0.21
+  total    = net + vat                                59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
 ```
 
 > Regrex is before 1.0: new versions may still change the API. See the [roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md).

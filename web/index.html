@@ -37,7 +37,7 @@
           other columns, with which formula, and which rows break the rule.
         </p>
         <label id="drop" class="drop" tabindex="0">
-          <input id="file" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db,.gz,.zip" hidden />
+          <input id="file" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.geojson,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db,.gz,.zip" hidden />
           <strong class="pointer-fine">Drop a data file here</strong>
           <span class="pointer-fine">or click to choose one</span>
           <strong class="pointer-coarse">Choose a data file</strong>
@@ -55,7 +55,7 @@
             <li><b>CSV / TSV</b> <code>.csv .tsv .txt</code></li>
             <li><b>Excel</b> <code>.xlsx .xlsm .xls .xlsb</code></li>
             <li><b>OpenDocument</b> <code>.ods</code></li>
-            <li><b>JSON</b> <code>.json .ndjson .jsonl</code></li>
+            <li><b>JSON</b> <code>.json .ndjson .jsonl .geojson</code></li>
             <li><b>Parquet</b> <code>.parquet .pq</code></li>
             <li><b>Arrow / Feather</b> <code>.arrow .feather .arrows .ipc</code></li>
             <li><b>SQLite</b> <code>.sqlite .sqlite3 .db</code></li>
@@ -196,7 +196,7 @@
             coordinates, to find relations between the two. Or open a report saved with <b>Download JSON</b> and check its
             formulas on this file, without searching again.</p>
           <div class="join">
-            <input id="other-file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db,.gz,.zip" hidden />
+            <input id="other-file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.geojson,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db,.gz,.zip" hidden />
             <button id="add-other" type="button">⇄ Match with a second file</button>
             <span id="joined" class="muted"></span>
             <button id="remove-other" type="button" class="link" hidden>Use this file alone</button>
