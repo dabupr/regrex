@@ -257,12 +257,7 @@ impl Writer<'_> {
         // 1970 (or since midnight): it is turned back into a date or a time
         // at the end, where the language can (see `as_written`).
         let target = &self.table.names[d.target];
-        let target_how = self
-            .loaded
-            .converted
-            .iter()
-            .find(|(c, _)| c == target)
-            .map(|(_, how)| how.as_str());
+        let target_how = self.converted(target);
         if let Some(how) = target_how {
             if self.as_written("x", how).is_none() {
                 return Err(format!("{target} is read from text ({how})"));
@@ -333,6 +328,20 @@ impl Writer<'_> {
         }
         let note = (!notes.is_empty()).then(|| notes.join("; "));
         Ok((code, note))
+    }
+
+    /// How column `name` was read from text (`times as minutes`), when it
+    /// was. The file may name it with its unit (`Mass (g)` for `Mass`).
+    fn converted(&self, name: &str) -> Option<&str> {
+        let header = self
+            .loaded
+            .header_position(name)
+            .map(|p| &self.loaded.header[p]);
+        self.loaded
+            .converted
+            .iter()
+            .find(|(c, _)| c == name || Some(c) == header)
+            .map(|(_, how)| how.as_str())
     }
 
     /// `code`, the minutes or days a date or time column was read as, turned
@@ -519,9 +528,19 @@ impl Writer<'_> {
     /// numbers inside codes) have no such reference.
     fn column(&self, i: usize) -> Code {
         let name = &self.table.names[i];
-        if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == name) {
+        if let Some(how) = self.converted(name) {
             if let Some(code) = self.date_column(name, how) {
                 return code;
+            }
+            if how == "values without their ± uncertainty" && self.target == Target::Python {
+                let header = &self.loaded.header[self
+                    .loaded
+                    .header_position(name)
+                    .ok_or_else(|| format!("{name} is not a column of the file"))?];
+                return Ok(format!(
+                    "pd.to_numeric(df[{}].astype(str).str.split(r\"±|\\+/?-\").str[0].str.strip(\" (\"), errors=\"coerce\")",
+                    py_string(header)
+                ));
             }
             if how == "durations as minutes" {
                 let header = &self.loaded.header[self
@@ -1347,6 +1366,17 @@ mod tests {
         assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
             .code
             .is_none());
+    }
+
+    #[test]
+    fn values_with_an_uncertainty_are_read_without_it_in_python() {
+        let csv = "mass (g),volume (mL),density\n11.05 ± 0.01,17.25 ± 0.05,0.641\n39.37 ± 0.01,6.59 ± 0.05,5.974\n20.00 ± 0.01,4.00 ± 0.05,5\n";
+        let l = crate::load_bytes("t.csv", csv.as_bytes(), None).unwrap();
+        let d = derived_on(&l, "mass / volume");
+        let e = &export(&l, std::slice::from_ref(&d), Target::Python)[0];
+        let code = e.code.as_deref().unwrap();
+        assert!(code.contains("pd.to_numeric(df[\"mass (g)\"].astype(str).str.split("), "{code}");
+        assert!(!code.contains("_number("), "{code}");
     }
 
     #[test]

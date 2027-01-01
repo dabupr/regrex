@@ -176,6 +176,30 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
 
+    // Measurements with their uncertainty, as lab sheets write them:
+    // `12.34 ± 0.01`, `12.34 +/- 0.01`, `12.34(±0.01)`. The value is read,
+    // the uncertainty left out.
+    if reads_enough(&|s| parse_plus_minus(s).is_some()) {
+        let parsed: Vec<Option<(f64, usize)>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    parse_plus_minus(s)
+                }
+            })
+            .collect();
+        let decimals = parsed.iter().flatten().map(|&(_, d)| d).max().unwrap_or(0);
+        return Some(Reading {
+            values: parsed.iter().map(|p| p.map(|(v, _)| v)).collect(),
+            decimals: Some(decimals as u32),
+            unit_text: None,
+            note: "values without their ± uncertainty".into(),
+            timestamp: false,
+        });
+    }
+
     // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
     // as minutes. Only when some cell has two parts, so that a column of
     // `45m` alone stays metres.
@@ -610,6 +634,28 @@ fn strip_meridiem(s: &str) -> (&str, Option<bool>) {
     (s, None)
 }
 
+/// `12.34 ± 0.01` (or `+/-`, `+-`, in brackets or not): the value and its
+/// decimals.
+fn parse_plus_minus(s: &str) -> Option<(f64, usize)> {
+    let s = s.trim();
+    let (value, rest) = ["±", "+/-", "+-"]
+        .iter()
+        .find_map(|sep| s.split_once(sep))?;
+    let value = value.trim().trim_end_matches('(').trim_end();
+    let error = rest.trim().trim_end_matches(')').trim();
+    let plain = |t: &str| {
+        let t = t.strip_prefix('-').unwrap_or(t);
+        !t.is_empty()
+            && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && t.bytes().filter(|&b| b == b'.').count() <= 1
+    };
+    if !plain(value) || !plain(error) {
+        return None;
+    }
+    let decimals = value.split_once('.').map_or(0, |(_, f)| f.len());
+    Some((value.parse().ok()?, decimals))
+}
+
 /// `H:MM`, `HH:MM:SS` or `HH:MM:SS.fff`, as minutes. Hours may go past 23
 /// (durations); a leading `-` is a negative duration.
 fn parse_clock(s: &str) -> Option<f64> {
@@ -815,6 +861,11 @@ mod tests {
         assert_eq!(parse_clock("1:24.857"), Some(1.0 + 24.857 / 60.0));
         assert_eq!(parse_clock("1:24"), Some(84.0));
         assert_eq!(parse_clock("1:75.5"), None);
+        assert_eq!(parse_plus_minus("12.34 ± 0.01"), Some((12.34, 2)));
+        assert_eq!(parse_plus_minus("12.3+/-0.05"), Some((12.3, 1)));
+        assert_eq!(parse_plus_minus("-4 (± 1)"), Some((-4.0, 0)));
+        assert_eq!(parse_plus_minus("12.34"), None);
+        assert_eq!(parse_plus_minus("a ± b"), None);
         let minutes = |s: &str| parse_stamp(s, false).and_then(|s| s.minutes);
         assert_eq!(minutes("8:15 AM"), Some(495.0));
         assert_eq!(minutes("8:15 pm"), Some(1215.0));
