@@ -884,6 +884,75 @@ fn break_cycles(
             cycles.push(t);
         }
     }
+    // A column with no formula among whose inputs is a found formula of
+    // some of the others (`avg = (hw + midterm + final) / 3` for `grade =
+    // 0.2 * hw + 0.3 * midterm + 0.5 * final`): the found one only blurs
+    // the search, and is left out of it (#482).
+    let mut redundant: Vec<usize> = Vec::new();
+    for t in 0..table.columns.len() {
+        let measurement = profile
+            .columns
+            .get(t)
+            .is_some_and(|p| p.role == Role::Measurement);
+        if !measurement
+            || table.is_category(t)
+            || cycles.contains(&t)
+            || found.iter().any(|d| d.target == t)
+        {
+            continue;
+        }
+        let tried = inputs_tried(table, t, config, copies);
+        let blurs = found.iter().any(|d| {
+            !d.copy
+                && d.inputs.len() >= 2
+                && tried.contains(&d.target)
+                && !d.inputs.contains(&t)
+                && d.inputs.iter().all(|c| tried.contains(c))
+        });
+        if blurs {
+            redundant.push(t);
+        }
+    }
+    for t in redundant {
+        if config.search.stop.is_stopped() {
+            return;
+        }
+        let tried = inputs_tried(table, t, config, copies);
+        let mut skip = copies.to_vec();
+        for d in found.iter() {
+            if !d.copy
+                && d.inputs.len() >= 2
+                && tried.contains(&d.target)
+                && !d.inputs.contains(&t)
+                && d.inputs.iter().all(|c| tried.contains(c))
+                && skip[d.target].is_none()
+            {
+                skip[d.target] = Some(d.clone());
+            }
+        }
+        if let Some(d) = explain(t, &skip).filter(|d| explained_well(Some(d))) {
+            found.push(d);
+            continue;
+        }
+        // Or a column of a few values that reads it (`hw`, 0 to 10), for
+        // [`solve_for_the_result`] to turn around.
+        let explained: Vec<usize> = found.iter().map(|d| d.target).collect();
+        for u in 0..table.columns.len() {
+            let few = profile
+                .columns
+                .get(u)
+                .is_some_and(|p| matches!(p.role, Role::Regime | Role::Flag | Role::Code));
+            if u == t || !few || explained.contains(&u) || skip[u].is_some() {
+                continue;
+            }
+            if let Some(d) =
+                explain(u, &skip).filter(|d| d.inputs.contains(&t) && explained_well(Some(d)))
+            {
+                found.push(d);
+                break;
+            }
+        }
+    }
     for t in cycles {
         if config.search.stop.is_stopped() {
             return;
@@ -1542,6 +1611,9 @@ fn explain_column_inner(
         None => linear.clone()?,
     };
     formula = crate::simplify::merge_like_terms(&formula);
+    if let Some(sum) = crate::solve::uneven_weighted_sum(&formula) {
+        formula = sum;
+    }
     if let Some((map, map_rows)) = linear {
         let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y_all);
         // The map wins when it holds on more rows, or on as many with a
@@ -6596,6 +6668,48 @@ mod tests {
     }
 
     #[test]
+    fn a_weighted_grade_is_found_besides_an_average() {
+        // avg = (hw + midterm + final) / 3 blurs the search of grade =
+        // 0.2 * hw + 0.3 * midterm + 0.5 * final (#482).
+        let mut seed = 7u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let cents = |x: f64| (x * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 5];
+        for _ in 0..60 {
+            let (a, b, c) = (next(11), next(11), next(11));
+            let row = [
+                a,
+                b,
+                c,
+                cents((a + b + c) / 3.0),
+                cents(0.2 * a + 0.3 * b + 0.5 * c),
+            ];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["hw", "midterm", "final", "avg", "grade"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(0), Some(0), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(
+            texts.contains(&"0.2 * hw + 0.3 * midterm + 0.5 * final"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
     fn the_larger_of_two_columns_and_a_cap_are_found() {
         // winning = max(bid_a, bid_b), losing = min(bid_a, bid_b), paid =
         // min(claim, 500) (#440).
@@ -6714,10 +6828,7 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         assert!(found.iter().all(|d| d.target != 2));
         let d = found.iter().find(|d| d.target == 3).expect("Importe");
-        assert_eq!(
-            d.formula_text,
-            "Unidades * Precio * (1 - 0.01 * Descuento)"
-        );
+        assert_eq!(d.formula_text, "Unidades * Precio * (1 - 0.01 * Descuento)");
         assert_eq!(d.matched, 60);
     }
 
