@@ -463,5 +463,8 @@ mod tests {
         ));
         let loaded = open(path, None, None, &[]).unwrap().loaded;
         assert_eq!(loaded.sheet_read.as_deref(), Some("orders"));
+        // A database's parts are tables (#522).
+        assert_eq!(crate::part_words("tables.sqlite"), ("table", "Tables"));
+        assert_eq!(crate::part_words("Book.XLSX"), ("sheet", "Sheets"));
     }
 }

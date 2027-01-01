@@ -1791,9 +1791,10 @@ impl ScanReport {
             );
         }
         if let (Some(read), Some(first)) = (&self.sheet_read, self.sheets.first()) {
+            let (part, _) = crate::part_words(&self.file);
             let _ = writeln!(
                 s,
-                "Read the sheet {read}: {first} has fewer than two numeric columns."
+                "Read the {part} {read}: {first} has fewer than two numeric columns."
             );
         }
         if !self.ignored_columns.is_empty() {
@@ -1851,9 +1852,10 @@ impl ScanReport {
                     }
                 })
                 .collect();
+            let (_, parts) = crate::part_words(&self.file);
             let _ = writeln!(
                 s,
-                "Sheets: {}. Pick another with --sheet.",
+                "{parts}: {}. Pick another with --sheet.",
                 sheets.join(", ")
             );
         }

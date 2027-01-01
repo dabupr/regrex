@@ -175,6 +175,17 @@ pub fn is_spreadsheet(file_name: &str) -> bool {
     matches!(ext.as_str(), "xlsx" | "xlsm" | "xls" | "xlsb" | "ods")
 }
 
+/// What the parts of `file` are called in messages: `("sheet", "Sheets")`
+/// for a workbook, `("table", "Tables")` for a database or a JSON file
+/// with several tables.
+pub fn part_words(file: &str) -> (&'static str, &'static str) {
+    if is_spreadsheet(file) {
+        ("sheet", "Sheets")
+    } else {
+        ("table", "Tables")
+    }
+}
+
 /// Loads a file from disk. The first row must hold the column names.
 pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, LoadError> {
     let (bytes, name) = if path == std::path::Path::new("-") {
