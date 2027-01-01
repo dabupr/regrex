@@ -205,7 +205,9 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
                 && factors
                     .iter()
                     .any(|(up, f)| *up && matches!(f, Expr::Const(c) if reciprocal(*c).is_some()));
-            if constants < 2 && !flip && !one && !over_whole {
+            // `weight * height^(-2)` as `weight / height^2`.
+            let inverse = factors.iter().any(|(_, f)| negative_power(f).is_some());
+            if constants < 2 && !flip && !one && !over_whole && !inverse {
                 return rebuild_children(e);
             }
             if let (true, Some(i)) = (flip, difference) {
@@ -225,6 +227,10 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
             let mut constant = 1.0;
             let (mut over, mut under) = (Vec::new(), Vec::new());
             for (up, f) in factors {
+                let (up, f) = match negative_power(&f) {
+                    Some(g) => (!up, g),
+                    None => (up, f),
+                };
                 match f {
                     Expr::Const(c) if up => constant *= c,
                     Expr::Const(c) => constant /= c,
@@ -259,6 +265,21 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
             out
         }
         _ => rebuild_children(e),
+    }
+}
+
+/// `x^(-k)` as `x^k` (`x` for `k = 1`), for a whole `k`.
+fn negative_power(f: &Expr) -> Option<Expr> {
+    match f {
+        Expr::Binary(BinaryOp::Pow, x, k) => match **k {
+            Expr::Const(k) if k < 0.0 && k.fract() == 0.0 && k >= -6.0 => Some(if k == -1.0 {
+                (**x).clone()
+            } else {
+                Expr::binary(BinaryOp::Pow, (**x).clone(), Expr::Const(-k))
+            }),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

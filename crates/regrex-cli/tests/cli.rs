@@ -1027,6 +1027,29 @@ fn fit_writes_a_sixtieth_as_a_division() {
 }
 
 #[test]
+fn fit_writes_round_constants_and_divisions() {
+    // bmi rounded to 0.1 fits 10003 * weight * height^(-2); the report
+    // writes 10000 * weight / height^2, and leaves out the label counter.
+    let dir = std::env::temp_dir().join("regrex-fit-bmi");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bmi.csv");
+    let mut text = String::from("name,weight,height,bmi\n");
+    for i in 0..50u32 {
+        let (w, h) = (45.0 + f64::from((i * 37) % 65), 150 + (i * 53) % 50);
+        let b = w / (f64::from(h) / 100.0).powi(2);
+        text.push_str(&format!("p{i},{w},{h},{b:.1}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fit", path.to_str().unwrap(), "--target", "bmi"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("bmi = 10000 * weight / height^2"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("bmi from weight, height "), "{stdout}");
+}
+
+#[test]
 fn no_near_miss_restates_a_formula_found() {
     // `m2 = m3 * ratio23` holds (ratio23 rounded to 4 decimals); `m3 = (m2 +
     // 0.001) / ratio23`, the same relation worse, is no near miss.

@@ -43,9 +43,21 @@ pub fn fit_column(
     }
     // Categories are never inputs either: their codes are arbitrary.
     let mut input_cols: Vec<usize> = if inputs.is_empty() {
-        (0..table.columns.len())
+        let all: Vec<usize> = (0..table.columns.len())
             .filter(|&c| c != t && !table.is_category(c))
-            .collect()
+            .collect();
+        // A number read from inside a text column (`name#num` of `p17`) is
+        // most often a label's counter: leave it out unless named.
+        let own: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|&c| loaded.header_position(&table.names[c]).is_some())
+            .collect();
+        if own.is_empty() {
+            all
+        } else {
+            own
+        }
     } else {
         inputs
             .iter()
@@ -107,7 +119,7 @@ pub fn fit_column(
     config.stop = stop.clone();
     let mut found = search(&x, &y, &config).map_err(|e| e.to_string())?;
     for c in &mut found {
-        c.expr = with_whole_reciprocals(&c.expr, &x, &y);
+        c.expr = regrex_core::simplify::merge_like_terms(&with_whole_reciprocals(&c.expr, &x, &y));
     }
     if stop.is_stopped() && !allow_partial {
         // A cancelled search returns what it had found so far, which for a
@@ -158,8 +170,22 @@ fn with_whole_reciprocals(e: &regrex_core::Expr, x: &[Vec<f64>], y: &[f64]) -> r
     let mut error = sse(&out);
     for c in values {
         let r = (1.0 / c).round();
-        let exact = 1.0 / r;
-        if c.abs() >= 1.0 / 3.0 || r.abs() > 1e5 || exact == c || ((exact - c) / c).abs() > 1e-4 {
+        let reciprocal = 1.0 / r;
+        // `10003` fitted to a rounded column as `10000`: one or two
+        // significant digits, within 0.1%.
+        let mut round = [1, 2].into_iter().map(|digits| {
+            let scale = 10f64.powi(c.abs().log10().floor() as i32 + 1 - digits);
+            (c / scale).round() * scale
+        });
+        let exact = if c.abs() < 1.0 / 3.0 && r.abs() <= 1e5 && ((reciprocal - c) / c).abs() <= 1e-4
+        {
+            reciprocal
+        } else if let Some(v) = round.find(|v| *v != 0.0 && ((v - c) / c).abs() <= 1e-3) {
+            v
+        } else {
+            continue;
+        };
+        if exact == c || !c.is_finite() || c == 0.0 {
             continue;
         }
         let candidate = replace(&out, c, exact);
