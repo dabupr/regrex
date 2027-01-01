@@ -1095,6 +1095,31 @@ fn fill_leaves_a_row_with_extra_cells_as_it_is() {
 }
 
 #[test]
+fn names_after_a_comma_and_a_space_are_read() {
+    // `--ignore "invoice, vat"` kept vat (read as " vat") (#525).
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/invoices.csv",
+        "--ignore",
+        "invoice, vat",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["ignored_columns"],
+        serde_json::json!(["invoice", "vat"])
+    );
+    assert!(
+        !report["columns"]
+            .as_array()
+            .unwrap()
+            .contains(&"vat".into()),
+        "{report}"
+    );
+}
+
+#[test]
 fn no_near_miss_restates_a_formula_found() {
     // `m2 = m3 * ratio23` holds (ratio23 rounded to 4 decimals); `m3 = (m2 +
     // 0.001) / ratio23`, the same relation worse, is no near miss.

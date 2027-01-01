@@ -106,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exported code (Excel, SQL, Python) writes one over a count as the report does, `=ROUND(C2 * D2 * E2 / 365, 2)`, not `0.0027397260273972603 * C2 * D2 * E2` ([#519](https://github.com/dabupr/regrex/issues/519)).
 - The tables of a database or a JSON file are called tables in the reports (`Read the table orders`, `Tables: customers, orders (read)`), not sheets ([#522](https://github.com/dabupr/regrex/issues/522)).
 - Python reads one column name given as text (`ignore="id"`, `inputs="qty"`) as that name, not letter by letter ([#523](https://github.com/dabupr/regrex/issues/523)).
+- The CLI reads `--ignore "item, qty"`, `--columns` and `--inputs` without the spaces after the commas, where ` qty` was kept and matched no column ([#525](https://github.com/dabupr/regrex/issues/525)).
 - MCP `check_units` says when the dimension matches but the units differ in size (`d = v * t` with km, km/h and min: `scale` 1/60, and what to multiply by), or when the formula adds km and m; `units` may be given as text, `"m: kg, v: m/s"` ([#492](https://github.com/dabupr/regrex/issues/492)).
 - Python `evaluate(formula, data)` works too, and an unknown name in the formula lists the columns ([#491](https://github.com/dabupr/regrex/issues/491)).
 - No near miss restates a formula found over the same columns (`m3 = (m2 + 0.001) / ratio23` next to `ratio23 = m2 / m3`) ([#489](https://github.com/dabupr/regrex/issues/489)).
