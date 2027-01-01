@@ -6758,6 +6758,38 @@ mod tests {
     }
 
     #[test]
+    fn a_sum_of_two_terms_on_sixty_rows() {
+        // x = v0 * t + 0.5 * a * t^2 to cents, on 60 rows (#494).
+        let mut seed = 31u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let (t, v0, a) = (1.0 + next(40), next(200) / 10.0, (10.0 + next(190)) / 100.0);
+            let x = ((v0 * t + 0.5 * a * t * t) * 100.0).round() / 100.0;
+            for (col, v) in columns.iter_mut().zip([t, v0, a, x]) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["t", "v0", "a", "x"].map(String::from).to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(1), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(
+            found.iter().any(|d| d.matched == 60 && d.inputs.len() == 3),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
     fn a_weighted_grade_is_found_besides_an_average() {
         // avg = (hw + midterm + final) / 3 blurs the search of grade =
         // 0.2 * hw + 0.3 * midterm + 0.5 * final (#482).
