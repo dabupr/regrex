@@ -432,3 +432,11 @@ test("a Feather file compressed as pandas writes it (LZ4 or zstd) opens", async 
     await expect(page.locator("#preview tbody tr").first()).toContainText(/north|south|east/);
   }
 });
+
+test("a GeoJSON file opens with its properties and coordinates as columns", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#file")).toHaveAttribute("accept", /\.geojson/);
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/towns.geojson", import.meta.url)));
+  await expect(page.locator("#file-summary")).toContainText("30 rows");
+  await expect(page.locator("#preview thead")).toContainText("density");
+});
