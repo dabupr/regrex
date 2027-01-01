@@ -99,6 +99,8 @@ pub struct Loaded {
     /// columns (`Sales,,Costs,`) and the second the columns (`Q1,Q2,Q1,Q2`),
     /// joined in the names (`Sales Q1`).
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`), as they were asked for.
+    pub ignored: Vec<String>,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -1124,6 +1126,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         sheet_origin: (0, 0),
         file_columns,
         second_header_line,
+        ignored: Vec::new(),
         formulas_without_values: Vec::new(),
     }
 }

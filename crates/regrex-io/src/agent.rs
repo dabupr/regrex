@@ -61,6 +61,10 @@ pub struct AgentReport {
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`, `ignore`); absent when
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_columns: Vec<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -363,6 +367,7 @@ impl AgentReport {
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
             second_header_line: loaded.second_header_line,
+            ignored_columns: loaded.ignored.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: out_columns,
@@ -435,6 +440,15 @@ pub(crate) fn agent_columns(
     let requested = |name: &str| columns.is_empty() || columns.iter().any(|c| c == name);
     let mut out_columns = Vec::with_capacity(loaded.header.len());
     for (i, header) in loaded.header.iter().enumerate() {
+        // A column ignored on request is left out of the list.
+        let bare = regrex_core::units::split_header(header).0;
+        if loaded
+            .ignored
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(header) || n.eq_ignore_ascii_case(&bare))
+        {
+            continue;
+        }
         // Text read as categories is still text for the agent.
         let numeric = table
             .names

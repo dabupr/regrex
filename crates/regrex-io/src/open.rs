@@ -208,6 +208,20 @@ pub fn open_any(
         let index = column_index(&loaded.table, name)?;
         loaded.table.remove_column(index);
     }
+    // An ignored column is no category, free text or column read as
+    // numbers in the report: it is ignored, and said so.
+    if !ignore.is_empty() {
+        let is_ignored = |column: &str| {
+            let bare = column.split('#').next().unwrap_or(column);
+            ignore
+                .iter()
+                .any(|i| i.eq_ignore_ascii_case(column) || i.eq_ignore_ascii_case(bare))
+        };
+        loaded.skipped.retain(|c| !is_ignored(c));
+        loaded.categories.retain(|c| !is_ignored(c));
+        loaded.converted.retain(|(c, _)| !is_ignored(c));
+        loaded.ignored = ignore.to_vec();
+    }
     if loaded.rows.is_empty() && !loaded.header.is_empty() {
         return Err("the file has column names but no rows of data".into());
     }

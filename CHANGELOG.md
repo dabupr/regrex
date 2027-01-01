@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Columns left out with `--ignore` are said to be ignored (`Ignored: order_id, paid`, `ignored_columns` in the JSON) and no longer listed as categories, free text, columns read as numbers, or among `describe`'s columns; the count of numeric columns no longer takes an ignored category off twice ([#425](https://github.com/dabupr/regrex/issues/425)).
 - `regrex scan a.csv b.csv` says that regrex reads one file at a time and points to a loop and to `--with`, instead of only `unexpected argument` ([#410](https://github.com/dabupr/regrex/issues/410)).
 - A formula can name a column with spaces in it, as Regrex writes it (`tip = 0.15 * total bill`) or in quotes (`"total bill"`, `` `Sales Q1` ``), in `check --formula`, MCP `check_formula`, Python `check` and saved reports ([#406](https://github.com/dabupr/regrex/issues/406)).
 - JSON written by pandas with `orient="split"` (`{"columns": [...], "data": [[...]]}`) or `orient="index"` (an object of rows) is read as its table ([#402](https://github.com/dabupr/regrex/issues/402)).

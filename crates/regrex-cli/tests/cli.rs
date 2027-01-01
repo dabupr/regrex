@@ -1290,3 +1290,31 @@ fn two_files_get_a_hint_to_read_one_at_a_time() {
     assert!(stderr.contains("regrex describe"), "{stderr}");
     assert!(stderr.contains("--with"), "{stderr}");
 }
+
+#[test]
+fn ignored_columns_are_said_to_be_ignored_and_nothing_else() {
+    let mut csv = String::from("order_id,qty,price,total,paid\n");
+    for i in 0..30 {
+        let (q, p) = (1 + i % 7, 2.5 + f64::from(i));
+        let paid = if i % 3 == 0 { "no" } else { "yes" };
+        csv.push_str(&format!("A-{i:03},{q},{p},{},{paid}\n", f64::from(q) * p));
+    }
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["scan", "-", "--ignore", "order_id,paid"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("3 numeric columns"), "{stdout}");
+    assert!(stdout.contains("Ignored: order_id, paid"), "{stdout}");
+    for other in ["categories", "Skipped", "Read as numbers"] {
+        assert!(!stdout.contains(other), "{other}: {stdout}");
+    }
+    let (ok, stdout, _) = regrex_with_input(
+        &["scan", "-", "--ignore", "order_id,paid", "--json"],
+        csv.as_bytes(),
+    );
+    assert!(ok);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["ignored_columns"],
+        serde_json::json!(["order_id", "paid"])
+    );
+}

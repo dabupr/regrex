@@ -44,6 +44,10 @@ pub struct Description {
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`, `ignore`); absent when
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_columns: Vec<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +88,7 @@ impl Description {
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
             second_header_line: loaded.second_header_line,
+            ignored_columns: loaded.ignored.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
@@ -130,6 +135,9 @@ impl Description {
                 s,
                 "Last row left out: a summary of the rows above (totals or averages)"
             );
+        }
+        if !self.ignored_columns.is_empty() {
+            let _ = writeln!(s, "Ignored: {}", self.ignored_columns.join(", "));
         }
         if self.second_header_line {
             let _ = writeln!(s, "Header on two lines: the names join them");
