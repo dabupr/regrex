@@ -21,6 +21,7 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <noscript><p class="noscript">Regrex runs in your browser, so it needs JavaScript. Turn JavaScript on for this site to use it.</p></noscript>
     <header class="top">
       <div class="wrap top-inner">
         <a class="brand" href="./"><span class="logo" aria-hidden="true">f(x)</span> Regrex</a>
@@ -36,7 +37,7 @@
           other columns, with which formula, and which rows break the rule.
         </p>
         <label id="drop" class="drop" tabindex="0">
-          <input id="file" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db" hidden />
+          <input id="file" type="file" multiple accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db,.gz,.zip" hidden />
           <strong class="pointer-fine">Drop a data file here</strong>
           <span class="pointer-fine">or click to choose one</span>
           <strong class="pointer-coarse">Choose a data file</strong>
@@ -58,6 +59,7 @@
             <li><b>Parquet</b> <code>.parquet .pq</code></li>
             <li><b>Arrow / Feather</b> <code>.arrow .feather .arrows .ipc</code></li>
             <li><b>SQLite</b> <code>.sqlite .sqlite3 .db</code></li>
+            <li><strong>Compressed</strong> <code>.zip .gz</code> holding one of these</li>
           </ul>
         </div>
         <p class="alt">
@@ -123,6 +125,7 @@
         </div>
         <ul id="structure" class="structure" aria-label="How the table is laid out"></ul>
         <p class="hint muted">Untick columns that are not data, such as IDs or invoice numbers.</p>
+        <p id="wide-note" class="note" hidden></p>
         <div class="table-wrap"><table id="preview"></table></div>
         <button id="preview-more" type="button" class="link" hidden></button>
 
@@ -193,7 +196,7 @@
             coordinates, to find relations between the two. Or open a report saved with <b>Download JSON</b> and check its
             formulas on this file, without searching again.</p>
           <div class="join">
-            <input id="other-file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db" hidden />
+            <input id="other-file" type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.xlsb,.ods,.json,.ndjson,.jsonl,.parquet,.pq,.arrow,.feather,.arrows,.ipc,.sqlite,.sqlite3,.db,.gz,.zip" hidden />
             <button id="add-other" type="button">⇄ Match with a second file</button>
             <span id="joined" class="muted"></span>
             <button id="remove-other" type="button" class="link" hidden>Use this file alone</button>

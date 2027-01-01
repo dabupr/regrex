@@ -469,12 +469,14 @@ impl Writer<'_> {
 
     /// The first cell of the column at `position` that is not a plain
     /// number (`21 %`, `1,234.5`), if any: code reading the file sees text.
-    /// A spreadsheet reads `1.234,5` and `2,50` as numbers in the user's
-    /// language, so only other signs (`%`, `$`, brackets) count there.
+    /// A spreadsheet reads `1.234,5`, `2,50` and `21%` as numbers in the
+    /// user's language, so only other signs (`$`, brackets, `21 %`) count there.
     fn written_as_text(&self, position: usize) -> Option<&str> {
         let rows = &self.loaded.rows;
         let plain = |c: &str| match self.target {
+            // A spreadsheet reads `21%` as 0.21, as Regrex does.
             Target::Excel => {
+                let c = c.strip_suffix('%').unwrap_or(c);
                 c.chars()
                     .all(|ch| ch.is_ascii_digit() || "+-.,eE".contains(ch))
                     && !c.ends_with('-')
@@ -1000,6 +1002,19 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("rate is written as text, such as \"21 %\""));
+        // A spreadsheet reads 21% as 0.21, but not 21 % with a space.
+        let p = crate::load_bytes("p.csv", b"net,rate\n100,21%\n50,10%\n80,4%\n", None).unwrap();
+        let d = derived_on(&p, "net * rate");
+        let excel = &export(&p, std::slice::from_ref(&d), Target::Excel)[0];
+        assert!(
+            excel.code.as_deref().is_some_and(|c| c.contains("A2 * B2")),
+            "{excel:?}"
+        );
+        assert!(
+            export(&l, &[derived_on(&l, "net * rate")], Target::Excel)[0]
+                .code
+                .is_none()
+        );
         // A spreadsheet reads 2,5 as a number in a language with a decimal comma.
         let l =
             crate::load_bytes("c.csv", b"a;b;c\n1,5;2;3,5\n2,5;1;3,5\n0,5;4;4,5\n", None).unwrap();
