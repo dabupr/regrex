@@ -86,9 +86,10 @@ fn search_json(
         config.target_dim = Some(t.dim);
     }
     config.relative = regrex_core::spans_orders_of_magnitude(&target);
-    let found = py
+    let mut found = py
         .detach(|| search(&columns, &target, &config))
         .map_err(value_error)?;
+    regrex_io::fit::tidy_candidates(&mut found, &columns, &target);
     Ok(FitReport::new(&target_name, &names, target.len(), &found)
         .ranked_within_1pct(config.relative)
         .to_json())
@@ -169,6 +170,7 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         total_row_left_out: false,
         header_rows_left_out: 0,
         lines_below_data: 0,
+        rows_with_extra_cells: Vec::new(),
         sheet_origin: (0, 0),
         file_columns: Vec::new(),
         second_header_line: false,

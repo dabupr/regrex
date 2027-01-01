@@ -390,6 +390,17 @@ def test_fit_shape_finds_a_power_law():
 
 
 
+def test_fit_writes_round_constants():
+    # bmi rounded to 0.1 fits 10001 * w / h^2; written as 10000 (#509).
+    data = {
+        "w": [50, 60, 70, 80, 90, 55, 65],
+        "h": [160, 170, 175, 180, 190, 150, 200],
+        "bmi": [19.5, 20.8, 22.9, 24.7, 24.9, 24.4, 16.3],
+    }
+    result = regrex.fit(data, "bmi")
+    assert result["candidates"][0]["formula"] == "10000 * w / h^2"
+
+
 def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
     gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
     report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])

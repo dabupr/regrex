@@ -118,9 +118,7 @@ pub fn fit_column(
     config.local_search = true;
     config.stop = stop.clone();
     let mut found = search(&x, &y, &config).map_err(|e| e.to_string())?;
-    for c in &mut found {
-        c.expr = regrex_core::simplify::merge_like_terms(&with_whole_reciprocals(&c.expr, &x, &y));
-    }
+    tidy_candidates(&mut found, &x, &y);
     if stop.is_stopped() && !allow_partial {
         // A cancelled search returns what it had found so far, which for a
         // fit would look like a finished answer. Say so instead.
@@ -131,6 +129,45 @@ pub fn fit_column(
         crate::report::FitReport::new(&table.names[t], &names, rows.len(), &found)
             .ranked_within_1pct(config.relative),
     )
+}
+
+/// Writes each candidate's constants as the round numbers that fit as
+/// well (`10000`, one sixtieth) and its formula in its plainest form
+/// (`weight / height^2`), and measures it again on `x` and `y`. Every fit
+/// (`regrex fit`, MCP `fit_values`, Python `fit`, the web) goes through it,
+/// so they write the same formula.
+pub fn tidy_candidates(found: &mut [regrex_core::Candidate], x: &[Vec<f64>], y: &[f64]) {
+    let n = y.len();
+    if n == 0 {
+        return;
+    }
+    let mean = y.iter().sum::<f64>() / n as f64;
+    let variance = y.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n as f64;
+    for c in found {
+        let expr = regrex_core::simplify::merge_like_terms(&with_whole_reciprocals(&c.expr, x, y));
+        if expr == c.expr {
+            continue;
+        }
+        let pred = expr.eval(x, &[], n);
+        let errors: Vec<f64> = pred.iter().zip(y).map(|(p, t)| p - t).collect();
+        if errors.iter().any(|e| !e.is_finite()) {
+            continue;
+        }
+        let mse = errors.iter().map(|e| e * e).sum::<f64>() / n as f64;
+        c.expr = expr;
+        c.mse = mse;
+        if variance > 0.0 {
+            c.nmse = mse / variance;
+            c.r2 = 1.0 - c.nmse;
+        }
+        c.max_abs_error = errors.iter().fold(0.0, |m, e| e.abs().max(m));
+        c.within_1pct = pred
+            .iter()
+            .zip(y)
+            .filter(|(p, t)| (*p - *t).abs() <= 0.01 * t.abs())
+            .count() as f64
+            / n as f64;
+    }
 }
 
 /// `e` with each constant within 1e-4 of one over a whole number

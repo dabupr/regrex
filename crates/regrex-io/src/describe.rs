@@ -40,6 +40,11 @@ pub struct Description {
     /// when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_below_data: usize,
+    /// Rows (counted from 1) with more cells than the header has names,
+    /// most often a comma inside a value that is not quoted; the extra
+    /// cells are left out. Absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows_with_extra_cells: Vec<usize>,
     /// Whether the header takes two lines, joined in the column names
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -95,6 +100,7 @@ impl Description {
             total_row_left_out: loaded.total_row_left_out,
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
+            rows_with_extra_cells: loaded.rows_with_extra_cells.clone(),
             second_header_line: loaded.second_header_line,
             ignored_columns: loaded.ignored.clone(),
             sheet_read: loaded.sheet_read.clone(),
@@ -163,6 +169,20 @@ impl Description {
                 s,
                 "Notes below the data left out: {}",
                 self.lines_below_data
+            );
+        }
+        if let Some(first) = self.rows_with_extra_cells.first() {
+            let n = self.rows_with_extra_cells.len();
+            let rows = if n == 1 {
+                format!("row {first} has")
+            } else if n >= 100 {
+                format!("100 or more rows (row {first} first) have")
+            } else {
+                format!("{n} rows (row {first} first) have")
+            };
+            let _ = writeln!(
+                s,
+                "Warning: {rows} more cells than there are column names; the extra cells are left out. A comma inside a value (1,234.50) needs the value in quotes, or the cells after it move"
             );
         }
         if self.header_rows_left_out > 0 {

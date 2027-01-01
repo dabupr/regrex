@@ -88,6 +88,11 @@ pub struct Loaded {
     /// Notes below the data (`Source: ...`, `* provisional`) that were
     /// left out (see [`notes_below`]).
     pub lines_below_data: usize,
+    /// Rows, counted from 1 as in the reports, with more cells than the
+    /// header has names, the extra ones not empty: most often a comma
+    /// inside a value that is not quoted (`$8,169.69`), which moves the
+    /// cells after it. The extra cells are left out. At most 100.
+    pub rows_with_extra_cells: Vec<usize>,
     /// Where a sheet's cells start, counted from 0: `(1, 1)` when the first
     /// cell with a value is B2, `(0, 0)` for other files. The header is
     /// `lines_above_header` rows below it.
@@ -1233,6 +1238,13 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         Some(rows) => (rows, true),
         None => (rows, false),
     };
+    let rows_with_extra_cells: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.iter().skip(header.len()).any(|c| !c.trim().is_empty()))
+        .map(|(i, _)| i + 1)
+        .take(100)
+        .collect();
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let mut non_empty = 0;
@@ -1307,6 +1319,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         total_row_left_out,
         header_rows_left_out,
         lines_below_data,
+        rows_with_extra_cells,
         sheet_origin: (0, 0),
         file_columns,
         second_header_line,
@@ -1727,6 +1740,15 @@ mod tests {
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
         assert!(!loaded.second_header_line);
         assert_eq!(loaded.rows.len(), 3);
+    }
+
+    #[test]
+    fn rows_with_extra_cells_are_named() {
+        // An unquoted thousands comma moves the cells after it (#510); a
+        // trailing empty cell is no warning.
+        let text = "item,qty,total\ni1,2,$8.00\ni2,3,$8,169.69\ni3,4,$10.00,\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.rows_with_extra_cells, vec![2]);
     }
 
     #[test]

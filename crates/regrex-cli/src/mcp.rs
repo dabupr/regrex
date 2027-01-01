@@ -1104,7 +1104,8 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
     // cancelled fit_values kept the single worker busy and every call
     // queued behind it waited for a result nobody wanted any more.
     config.stop = call.stop.clone();
-    let found = search(&columns, &target, &config).map_err(|e| e.to_string())?;
+    let mut found = search(&columns, &target, &config).map_err(|e| e.to_string())?;
+    regrex_io::fit::tidy_candidates(&mut found, &columns, &target);
     if call.stop.is_stopped() {
         return Err("cancelled".to_string().into());
     }
@@ -1505,6 +1506,24 @@ mod tests {
             r["structuredContent"]["candidates"][0]["formula"],
             "4.905 * t^2"
         );
+    }
+
+    #[test]
+    fn fit_values_writes_round_constants() {
+        // bmi rounded to 0.1 fits 10001 * w / h^2; written as 10000 (#509).
+        let r = call(
+            "fit_values",
+            json!({
+                "inputs": {
+                    "w": [50, 60, 70, 80, 90, 55, 65],
+                    "h": [160, 170, 175, 180, 190, 150, 200],
+                },
+                "target": [19.5, 20.8, 22.9, 24.7, 24.9, 24.4, 16.3],
+            }),
+        );
+        let best = &r["structuredContent"]["candidates"][0];
+        assert_eq!(best["formula"], "10000 * w / h^2");
+        assert!(best["max_abs_error"].as_f64().unwrap() <= 0.0500001);
     }
 
     #[test]

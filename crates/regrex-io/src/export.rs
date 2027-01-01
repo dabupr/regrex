@@ -863,6 +863,7 @@ mod tests {
             total_row_left_out: false,
             header_rows_left_out: 0,
             lines_below_data: 0,
+            rows_with_extra_cells: Vec::new(),
             sheet_origin: (0, 0),
             file_columns: Vec::new(),
             second_header_line: false,
