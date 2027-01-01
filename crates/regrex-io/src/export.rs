@@ -362,7 +362,7 @@ impl Writer<'_> {
                 "a date and time: format the Excel cells as date and time",
             ),
             TIMES_NOTE => (
-                format!("pd.to_timedelta({code}, unit=\"min\")"),
+                format!("pd.to_timedelta({code}, unit=\"min\").round(\"ms\")"),
                 format!("{code} / 1440"),
                 "a time: format the Excel cells as times",
             ),
@@ -699,7 +699,7 @@ impl Writer<'_> {
                     )));
                 }
                 Ok(format!(
-                    "(pd.to_timedelta(df[{}].astype(str).str.strip().str.replace(r\"^(\\d+:\\d\\d)$\", r\"\\1:00\", regex=True)) / pd.Timedelta(minutes=1))",
+                    "(pd.to_timedelta(df[{}].astype(str).str.strip().str.replace(r\"^(\\d+:\\d\\d)$\", r\"\\1:00\", regex=True).str.replace(r\"^(\\d+:\\d\\d\\.\\d+)$\", r\"0:\\1\", regex=True)) / pd.Timedelta(minutes=1))",
                     py_string(header)
                 ))
             }
@@ -1066,8 +1066,19 @@ fn iso_date(cell: &str) -> bool {
 }
 
 /// Whether `cell` is a time or duration written `8:15`, `08:15:30` or
-/// `125:00:10.5`: hours, then minutes and maybe seconds of two digits.
+/// `125:00:10.5`: hours, then minutes and maybe seconds of two digits; or a
+/// lap time, `1:24.857`: minutes, then seconds with a fraction.
 fn plain_time(cell: &str) -> bool {
+    if let Some((minutes, seconds)) = cell.split_once(':').filter(|(_, s)| !s.contains(':')) {
+        if let Some((whole, fraction)) = seconds.split_once('.') {
+            return (1..=3).contains(&minutes.len())
+                && minutes.bytes().all(|c| c.is_ascii_digit())
+                && whole.len() == 2
+                && whole.bytes().all(|c| c.is_ascii_digit())
+                && !fraction.is_empty()
+                && fraction.bytes().all(|c| c.is_ascii_digit());
+        }
+    }
     let mut parts = cell.split(':');
     let hours = parts.next().unwrap_or("");
     let two = |p: &str| p.len() == 2 && p.bytes().all(|c| c.is_ascii_digit());
@@ -1322,6 +1333,7 @@ mod tests {
         )
         .contains("import pandas as pd"));
         assert!(plain_time("125:00:10.5") && !plain_time("8:15 PM") && !plain_time("8:5"));
+        assert!(plain_time("1:24.857") && !plain_time("1:24."));
     }
 
     #[test]

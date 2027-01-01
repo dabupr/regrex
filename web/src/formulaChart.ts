@@ -7,7 +7,7 @@
 // engine thins the rows of that window again, so detail comes back. Hovering
 // (or the arrow keys) shows a row; the legend hides and shows groups.
 
-import { asRead, ticksAs } from "./charts";
+import { asRead, axisLabels, ticksAs } from "./charts";
 import type { ChartData, ChartItem, ChartMeta, Derived } from "./types";
 
 type Window = [number, number, number, number];
@@ -15,7 +15,7 @@ type Window = [number, number, number, number];
 export type ChartSource = (item: ChartItem, view?: string, window?: Window) => Promise<ChartData>;
 
 const STRIDE = 6;
-const M = { left: 58, right: 14, top: 12, bottom: 42 };
+const MARGIN = { left: 58, right: 14, top: 12, bottom: 42 };
 
 /** The parts of a derived column the engine needs to draw it. */
 export function chartItem(d: Derived): ChartItem {
@@ -144,6 +144,13 @@ export async function formulaChart(
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     const [x0, x1, y0, y1] = domain(meta);
+    const font = getComputedStyle(root).fontFamily || "sans-serif";
+    ctx.font = `11px ${font}`;
+    // The labels of the y axis, as wide as they need (00:02:45).
+    const yTicks = ticksAs(y0, y1, 5, yRead);
+    const yLabels = axisLabels(yTicks, yRead);
+    const widest = Math.max(0, ...yLabels.map((l) => ctx.measureText(l).width));
+    const M = { ...MARGIN, left: Math.max(MARGIN.left, Math.ceil(widest) + 28) };
     const pw = width - M.left - M.right, ph = height - M.top - M.bottom;
     const sx = (v: number) => M.left + ((v - x0) / (x1 - x0 || 1)) * pw;
     const sy = (v: number) => M.top + ph - ((v - y0) / (y1 - y0 || 1)) * ph;
@@ -153,7 +160,6 @@ export async function formulaChart(
       ix: (p: number) => x0 + ((p - M.left) / pw) * (x1 - x0),
       iy: (p: number) => y0 + ((M.top + ph - p) / ph) * (y1 - y0),
     };
-    const font = getComputedStyle(root).fontFamily || "sans-serif";
     // Grid and ticks.
     ctx.strokeStyle = css("--border");
     ctx.lineWidth = 1;
@@ -161,25 +167,27 @@ export async function formulaChart(
     ctx.font = `11px ${font}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (const t of ticksAs(y0, y1, 5, yRead)) {
+    yTicks.forEach((t, i) => {
       const y = Math.round(sy(t)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(M.left, y);
       ctx.lineTo(width - M.right, y);
       ctx.stroke();
-      ctx.fillText(asRead(t, yRead), M.left - 6, y);
-    }
+      ctx.fillText(yLabels[i], M.left - 6, y);
+    });
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     const xr = xRead();
-    for (const t of ticksAs(x0, x1, Math.max(3, Math.floor(pw / (xr ? 110 : 80))), xr)) {
+    const xTicks = ticksAs(x0, x1, Math.max(3, Math.floor(pw / (xr ? 110 : 80))), xr);
+    const xLabels = axisLabels(xTicks, xr);
+    xTicks.forEach((t, i) => {
       const x = Math.round(sx(t)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, M.top);
       ctx.lineTo(x, M.top + ph);
       ctx.stroke();
-      ctx.fillText(asRead(t, xr), x, M.top + ph + 6);
-    }
+      ctx.fillText(xLabels[i], x, M.top + ph + 6);
+    });
     ctx.font = `12px ${font}`;
     ctx.fillText(meta.x_label, M.left + pw / 2, height - 16);
     ctx.save();

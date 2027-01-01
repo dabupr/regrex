@@ -571,8 +571,15 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
         .all(|v| ((v * 60.0) - (v * 60.0).round()).abs() < 1e-6)
     {
         2
+    } else if values
+        .iter()
+        .flatten()
+        .all(|v| ((v * 60_000.0) - (v * 60_000.0).round()).abs() < 1e-6)
+    {
+        // Milliseconds: a thousandth of a second is 0.0000167 minutes.
+        5
     } else {
-        4
+        6
     };
     Some(Reading {
         values,
