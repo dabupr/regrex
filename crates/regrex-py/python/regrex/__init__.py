@@ -54,6 +54,7 @@ __all__ = [
     "fill_file",
     "ScanReport",
     "Description",
+    "SheetFormula",
     "Structure",
     "Role",
     "TextRelation",
@@ -132,6 +133,14 @@ class Quick(TypedDict):
     dropped: List[str]
 
 
+class SheetFormula(TypedDict):
+    """A workbook column with a formula but no saved value: ``column`` and
+    its ``formula``, in column names when it only uses its own row."""
+
+    column: str
+    formula: str
+
+
 class _ScanReport(TypedDict):
 
     schema_version: int
@@ -168,6 +177,11 @@ class ScanReport(_ScanReport, total=False):
     sheets: List[str]
     #: Lines (or sheet rows) above the header that were left out.
     lines_above_header: int
+    total_row_left_out: bool
+    header_rows_left_out: int
+    lines_below_data: int
+    second_header_line: bool
+    formulas_without_values: "list[SheetFormula]"
 
 
 class _Description(TypedDict):
@@ -197,6 +211,11 @@ class Description(_Description, total=False):
     #: Lines (or sheet rows) above the header that were left out: a title,
     #: a date, blank lines.
     lines_above_header: int
+    total_row_left_out: bool
+    header_rows_left_out: int
+    lines_below_data: int
+    second_header_line: bool
+    formulas_without_values: "list[SheetFormula]"
 
 
 def _float(value: Any) -> float:
@@ -212,6 +231,9 @@ def _values(column: Any) -> "list[float]":
     """The values of one column as floats, with NaN for missing or text
     cells. NumPy arrays, pandas Series and polars Series of numbers are
     converted in one step instead of cell by cell."""
+    if getattr(getattr(column, "dtype", None), "tz", None) is not None:
+        # pandas dates with a time zone, as UTC like a file's `+01:00`.
+        column = column.dt.tz_convert("UTC").dt.tz_localize(None)
     to_numpy = getattr(column, "to_numpy", None)
     if to_numpy is not None:
         try:
@@ -221,7 +243,27 @@ def _values(column: Any) -> "list[float]":
     dtype = getattr(column, "dtype", None)
     if dtype is not None and getattr(dtype, "kind", "O") in "biuf":
         return column.astype("float64").tolist()
+    if dtype is not None and getattr(dtype, "kind", "O") == "M":
+        # Dates as scan reads them: days since 1970-01-01, or minutes since
+        # then when any of them has a time.
+        missing = column != column
+        minutes = column.astype("datetime64[m]").astype("int64").astype("float64")
+        minutes[missing] = float("nan")
+        filled = minutes[~missing]
+        if filled.size and (filled % 1440 == 0).all():
+            minutes = minutes / 1440
+        return minutes.tolist()
     return [_float(v) for v in column]
+
+
+def _is_missing(v: Any) -> bool:
+    """Whether a cell is empty: None, NaN, pandas' NA or NaT."""
+    if v is None:
+        return True
+    try:
+        return bool(v != v)
+    except Exception:  # pd.NA compares to nothing
+        return True
 
 
 def _columns(data: Any) -> "dict[str, list[float]]":
@@ -257,11 +299,20 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
         # pandas and polars DataFrames
         out = {}
         for name in data.columns:
-            values = _values(data[name])
-            # Skip text columns: keep columns where most values are numbers.
-            numeric = sum(1 for v in values if not math.isnan(v))
-            if values and numeric >= 0.9 * len(values):
-                out[str(name)] = values
+            column = data[name]
+            values = _values(column)
+            if not values:
+                continue
+            # A column of numbers is kept with its empty cells (NaN); a column
+            # of objects only when most of its filled cells are numbers, so
+            # text columns are left out.
+            kind = getattr(getattr(column, "dtype", None), "kind", "O")
+            if kind not in "biufM":
+                filled = sum(1 for v in column if not _is_missing(v))
+                numeric = sum(1 for v in values if not math.isnan(v))
+                if not filled or numeric < 0.9 * filled:
+                    continue
+            out[str(name)] = values
         return out
     if isinstance(data, Mapping):
         return {str(k): _values(vs) for k, vs in data.items()}

@@ -72,7 +72,7 @@ fn parse(
     params: Option<&mut Vec<String>>,
 ) -> Result<Expr, ParseError> {
     let normalized = text.replace('²', "^2").replace('³', "^3");
-    let tokens = tokenize(&normalized)?;
+    let tokens = with_spaced_names(tokenize(&normalized)?, &normalized, variables);
     let mut p = Parser {
         tokens,
         pos: 0,
@@ -109,6 +109,64 @@ impl fmt::Display for Token {
             Token::Close => write!(f, "\")\""),
         }
     }
+}
+
+/// `tokens` with the words of a column name that has spaces in it
+/// (`total bill`, `Sales 2024`) joined into that one name, the longest one
+/// that fits first.
+fn with_spaced_names(
+    tokens: Vec<(Token, usize)>,
+    text: &str,
+    variables: &[&str],
+) -> Vec<(Token, usize)> {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let spaced: Vec<String> = variables
+        .iter()
+        .filter(|v| v.contains(char::is_whitespace))
+        .map(|v| squash(v))
+        .collect();
+    if spaced.is_empty() {
+        return tokens;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let word = |t: &Token| matches!(t, Token::Name(_) | Token::Number(_));
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let (token, start) = &tokens[i];
+        if !matches!(token, Token::Name(_)) {
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        }
+        // The longest run of words from here that is a column's name.
+        let mut found = None;
+        let mut j = i + 1;
+        while j < tokens.len() && word(&tokens[j].0) {
+            let end = tokens.get(j + 1).map_or(chars.len(), |t| t.1);
+            let words = squash(&chars[*start..end].iter().collect::<String>());
+            if let Some(name) = spaced.iter().find(|v| **v == words) {
+                found = Some((j, name.clone()));
+            }
+            j += 1;
+        }
+        match found {
+            Some((last, name)) => {
+                // The variable as it is written, which may have two spaces.
+                let name = variables
+                    .iter()
+                    .find(|v| squash(v) == name)
+                    .map_or(name, |v| v.to_string());
+                out.push((Token::Name(name), *start));
+                i = last + 1;
+            }
+            None => {
+                out.push(tokens[i].clone());
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn tokenize(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
@@ -156,6 +214,21 @@ fn tokenize(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
                 i += 1;
             }
             out.push((Token::Name(chars[start..i].iter().collect()), start));
+            continue;
+        }
+        // A name in quotes or backticks, as any text: `"Sales (Q1)"`.
+        if c == '"' || c == '`' {
+            let Some(len) = chars[i + 1..].iter().position(|&q| q == c) else {
+                return Err(ParseError {
+                    message: format!("{c} is not closed"),
+                    position: start,
+                });
+            };
+            out.push((
+                Token::Name(chars[i + 1..i + 1 + len].iter().collect()),
+                start,
+            ));
+            i += len + 2;
             continue;
         }
         if c == '/' && chars.get(i + 1) == Some(&'/') {
@@ -407,6 +480,21 @@ mod tests {
         );
         assert_eq!(e.eval_row(&[2.0, 5.0], &[]), 4.0);
         assert!(parse_expr("max(a)", &["a"]).is_err());
+    }
+
+    #[test]
+    fn names_with_spaces() {
+        let vars = ["Sales Q1", "Costs Q1", "total bill", "tip", "Sales 2024"];
+        let e = |t: &str| parse_expr(t, &vars).unwrap();
+        let row = [100.0, 60.0, 20.0, 3.0, 7.0];
+        assert_eq!(e("0.6 * Sales Q1").eval_row(&row, &[]), 60.0);
+        assert_eq!(e("tip / total bill").eval_row(&row, &[]), 0.15);
+        assert_eq!(e("2 * Sales 2024").eval_row(&row, &[]), 14.0);
+        assert_eq!(e("`Costs Q1` + \"Sales Q1\"").eval_row(&row, &[]), 160.0);
+        assert_eq!(e("Sales  Q1 - 1").eval_row(&row, &[]), 99.0);
+        // A word alone is no column.
+        assert!(parse_expr("0.6 * Sales", &vars).is_err());
+        assert!(parse_expr("`Sales Q1", &vars).is_err());
     }
 
     #[test]

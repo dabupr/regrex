@@ -529,7 +529,20 @@ fn tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Val
                 "structuredContent": result,
             }),
         ),
-        Err(ToolError::Unknown) => error(id, -32602, &format!("unknown tool: {name}")),
+        Err(ToolError::Unknown) => {
+            // A model that guessed a name (`scan_table`) learns the right one.
+            let names: Vec<String> = tools()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect();
+            error(
+                id,
+                -32602,
+                &format!("unknown tool: {name}; the tools are {}", names.join(", ")),
+            )
+        }
         // Tool failures are reported to the model, which can fix its call.
         Err(ToolError::Failed(message)) => success(
             id,
@@ -1329,6 +1342,11 @@ mod tests {
         );
         let r = request(1, "tools/call", json!({ "name": "nope", "arguments": {} }));
         assert_eq!(r["error"]["code"], -32602);
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("the tools are ") && message.contains("scan_dataset"),
+            "{message}"
+        );
     }
 
     #[test]

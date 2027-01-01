@@ -4,6 +4,7 @@ import { Engine } from "./engine";
 import { groups, loadChoice, saveChoice, suggestions } from "./columns";
 import { colorize, columnColor, columnName, setColumns } from "./colors";
 import { EXAMPLES, type Example } from "./examples";
+import { zipEntries } from "./zip";
 import { columnarFormat, readColumnar } from "./formats";
 import type {
   DatasetInfo,
@@ -84,6 +85,7 @@ const ui = {
   settingsSummary: $("settings-summary"),
   settingsPanel: $<HTMLDetailsElement>("settings"),
   only: $<HTMLSelectElement>("only"),
+  wideNote: $("wide-note"),
   operators: $("operators"),
   reset: $<HTMLButtonElement>("reset"),
   advancedFields: $("advanced-fields"),
@@ -263,7 +265,7 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
     renderData();
   } catch (e) {
     const what = other ? `${name} with ${other.name}` : name;
-    showError(`Could not read ${what}: ${(e as Error).message}`);
+    showError(typeof WebAssembly === "undefined" ? NO_WASM : `Could not read ${what}: ${(e as Error).message}`);
   } finally {
     clearTimeout(busy);
     ui.reading.hidden = true;
@@ -287,6 +289,10 @@ function megabytes(bytes: number): string {
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 }
+
+/** Shown when the browser has WebAssembly turned off. */
+const NO_WASM =
+  "This browser has WebAssembly turned off (as in Lockdown Mode on an iPhone or a Mac), and Regrex needs it to run. Allow it for this site, or use another browser.";
 
 /** The page's own title, shown again on the start page. */
 const START_TITLE = document.title;
@@ -495,6 +501,22 @@ function syncColumnBoxes() {
   }
   const n = state.info.columns.length;
   ui.columnsSummary.textContent = `(${n - state.ignored.size} of ${n})`;
+  renderWideNote();
+}
+
+/** Ticked columns above which a full search takes minutes. */
+const WIDE_SEARCH = 150;
+
+/** On a wide file, how to make the search quicker, before it starts. */
+function renderWideNote() {
+  if (!state) return;
+  const ticked = state.info.columns.length - state.ignored.size;
+  const slow = ticked > WIDE_SEARCH && settings.profile !== "fast" && !ui.only.value;
+  ui.wideNote.hidden = !slow;
+  if (slow)
+    ui.wideNote.textContent =
+      `With ${ticked.toLocaleString()} columns, the search can take several minutes. To make it quicker, untick the ` +
+      "columns that are not data under Columns to scan, or in Search settings choose Fast or explain only one column.";
 }
 
 /** The "Columns to scan" panel: filter, tick or untick all, suggestions, groups by prefix. */
@@ -597,6 +619,7 @@ function updateSettings(change: Partial<Settings>) {
   if (change.advanced) userAdvanced = null;
   saveSettings(userAdvanced ? { ...settings, advanced: userAdvanced } : settings);
   renderSettings();
+  renderWideNote();
 }
 
 function applyExampleAdvanced(advanced: Partial<Settings["advanced"]> | undefined) {
@@ -645,13 +668,15 @@ async function checkOwnFormula() {
 
 /**
  * A formula written as in a spreadsheet, in the engine's terms: a leading =,
- * × and ÷, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
+ * × and ÷, Python's **, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
  * Regrex finds by itself.
  */
 function fromSpreadsheet(text: string, columns: string[]): string {
   const column = new Set(columns);
   let t = text.trim().replace(/^=/, "").trim();
   t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
+  // Python's power, x ** 2, is x ^ 2.
+  t = t.replace(/\*\*/g, "^");
   // 21% with nothing after it is a percentage; 7 % 3 stays a remainder.
   t = t.replace(/(\d+(?:\.\d+)?)\s*%(?=\s*(?:$|[),+\-*/^]))/g, (_, n: string) => String(Number(n) / 100));
   for (const x of ["x", "X"]) {
@@ -1213,7 +1238,21 @@ let scanStop: ((why?: "user" | "replaced") => void) | undefined;
 /** Whether the rows that break a formula are few enough to be mistakes. */
 function fewExceptions(d: Derived): boolean {
   const wrong = wrongRows(d).length;
-  return wrong > 0 && wrong <= MISTAKE_SHARE * d.checked_rows;
+  return wrong > 0 && wrong <= MISTAKE_SHARE * d.checked_rows && !offByLastDigit(d);
+}
+
+/**
+ * Whether most rows that break the formula miss by one in the last digit
+ * written: an input rounded in the file (a depth to one decimal), not
+ * thousands of typing mistakes.
+ */
+function offByLastDigit(d: Derived): boolean {
+  const decimals = state?.info.columns.find((c) => c.name === d.column)?.decimals;
+  if (decimals == null) return false;
+  const step = 10 ** -decimals;
+  const shown = d.exceptions.filter((x) => x.expected !== null && Number.isFinite(x.expected));
+  const near = shown.filter((x) => Math.abs(x.actual - (x.expected as number)) <= 1.5 * step + 1e-9).length;
+  return shown.length >= 10 && near >= 0.8 * shown.length;
 }
 
 /** The column's formulas after the main one. */
@@ -1270,15 +1309,16 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
     }
   }
   // A wrong cell breaks its own formula and the formulas that use it. Its
-  // own line comes first; the others only say that they need no fix.
+  // own line comes first; the others say that fixing it mends them.
   for (const [row, list] of reasons) {
     if (!list.some((r) => r.blamed)) continue;
     const formulas = new Map(derived.map((d) => [d.column, d.formula]));
+    const wrong = list.find((r) => r.blamed)!.column;
     reasons.set(row, [
       ...list.filter((r) => r.blamed),
       ...list
         .filter((r) => !r.blamed)
-        .map((r) => ({ ...r, text: `It also breaks ${r.column} = ${formulas.get(r.column)}, so ${r.column} needs no fix.` })),
+        .map((r) => ({ ...r, text: `Fixing ${wrong} also mends ${r.column} = ${formulas.get(r.column)}, which uses it.` })),
     ]);
   }
   const rows = [...reasons.keys()].sort((a, b) => a - b);
@@ -1402,7 +1442,10 @@ function partialNote(d: Derived, exceptions: number): HTMLElement {
   const share = (100 * exceptions) / Math.max(1, d.checked_rows);
   const pct = share < 0.1 ? "less than 0.1%" : `${share < 10 ? share.toFixed(1) : Math.round(share)}%`;
   const rows = exceptions === 1 ? "1 row does" : `${exceptions.toLocaleString()} rows (${pct}) do`;
-  const why = fewExceptions(d)
+  const why = offByLastDigit(d)
+    ? "Most miss by one in the last digit, so the formula probably holds before rounding: an input is rounded " +
+      "in the file. They are not listed as suspicious rows."
+    : fewExceptions(d)
     ? "So few that they are probably typing or copy mistakes: each one is listed below" +
       // A formula of your own is not in the search's Suspicious rows.
       (state?.derived.some((f) => f.column === d.column && f.formula === d.formula)
@@ -1722,7 +1765,13 @@ function copyMenu(d: Derived): HTMLElement | null {
     }
     return button;
   });
-  const reason = EXPORT_TARGETS.map(([t]) => ex[t]).find((x) => x && !x.code)?.note;
+  // Why some languages can't be copied, naming them when others can.
+  const off = EXPORT_TARGETS.filter(([t]) => ex[t] && !ex[t]!.code);
+  const note = off.map(([t]) => ex[t]!.note).find(Boolean);
+  const reason =
+    note && off.length < EXPORT_TARGETS.length
+      ? `${off.map(([, label]) => label).join(" and ")}: ${note.replace(/^not exportable: /, "")}`
+      : note;
   return el(
     "div",
     { class: "copy-as" },
@@ -2105,8 +2154,49 @@ async function readFile(file: File, second?: File) {
     }
   }
   applyExampleAdvanced(undefined);
-  const other = second && { name: second.name, bytes: await second.arrayBuffer() };
-  await openFile(file.name, await file.arrayBuffer(), undefined, other);
+  try {
+    const first = await unpacked(file.name, await file.arrayBuffer());
+    const other = second && (await unpacked(second.name, await second.arrayBuffer()));
+    if (isReport(first.name, first.bytes)) {
+      showError(
+        `${first.name} is a report saved by Regrex, not a table. To check its formulas on a file, open the file, ` +
+          "then under Two files or a saved report choose Check the formulas of a saved report.",
+      );
+      return;
+    }
+    await openFile(first.name, first.bytes, undefined, other);
+  } catch (e) {
+    showError(`Could not open ${file.name}: ${(e as Error).message}.`);
+  }
+}
+
+/** Whether a JSON file is a report written by Download JSON or `regrex scan --json`. */
+function isReport(name: string, bytes: ArrayBuffer): boolean {
+  if (!name.toLowerCase().endsWith(".json") || bytes.byteLength > 50_000_000) return false;
+  const start = new TextDecoder().decode(bytes.slice(0, 200)).trimStart();
+  if (!start.startsWith("{") || !start.includes('"schema_version"')) return false;
+  try {
+    const json = JSON.parse(new TextDecoder().decode(bytes));
+    return Array.isArray(json.derived) && "schema_version" in json;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A file as it is, or for a ZIP archive the data file inside it (the
+ * largest, when there are several).
+ */
+async function unpacked(name: string, bytes: ArrayBuffer): Promise<{ name: string; bytes: ArrayBuffer }> {
+  if (!name.toLowerCase().endsWith(".zip")) return { name, bytes };
+  const entries = zipEntries(bytes);
+  const data = entries.filter((e) => !unsupportedExtension(e.name) && !e.name.toLowerCase().endsWith(".zip"));
+  if (!data.length) {
+    const has = entries.slice(0, 5).map((e) => e.name.split("/").pop()).join(", ");
+    throw new Error(entries.length ? `it holds no data file, only ${has}${entries.length > 5 ? "…" : ""}` : "it is empty");
+  }
+  const chosen = data.reduce((a, b) => (b.size > a.size ? b : a));
+  return { name: chosen.name.split("/").pop()!, bytes: await chosen.read() };
 }
 
 /** Files dropped on the page: one is opened, two are opened together, their rows matched. */
@@ -2250,7 +2340,12 @@ async function openUrl(link: string) {
   }
   // A link without an extension, such as an export URL, is read as CSV.
   if (ext) name = name.replace(/\.[^.]+$/, ".csv");
-  await openFile(name, bytes);
+  try {
+    const file = await unpacked(name, bytes);
+    await openFile(file.name, file.bytes);
+  } catch (e) {
+    showError(`Could not open ${name}: ${(e as Error).message}.`);
+  }
 }
 
 /**
@@ -2320,6 +2415,19 @@ ui.another.addEventListener("click", () => {
   if (history.state?.view === "data") history.back();
   else showStart();
 });
+// "See them" and other links within the results scroll there without a new
+// history entry, which Back would read as leaving the file (and the popstate
+// of a #fragment would show the start page). Focus goes with them.
+document.addEventListener("click", (e) => {
+  const link = (e.target as Element | null)?.closest?.('a[href^="#"]');
+  const target = link && document.getElementById(link.getAttribute("href")!.slice(1));
+  if (!target) return;
+  e.preventDefault();
+  if (target instanceof HTMLDetailsElement) target.open = true;
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.scrollIntoView({ block: "start" });
+  target.focus({ preventScroll: true });
+});
 window.addEventListener("popstate", () => {
   if (history.state?.view === "data" && state) {
     ui.start.hidden = true;
@@ -2334,6 +2442,7 @@ for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="sou
   radio.addEventListener("change", () => updateSettings({ source: radio.value as Source }));
 }
 ui.domain.addEventListener("change", () => updateSettings({ domain: ui.domain.value }));
+ui.only.addEventListener("change", renderWideNote);
 void engine.domains().then((domains) => {
   ui.domain.append(...domains.map((d) => el("option", { value: d.id, title: d.description }, d.name)));
   // A saved domain that no longer exists falls back to every domain.
@@ -2394,3 +2503,6 @@ ui.suspiciousMore.addEventListener("click", () => {
 // A link such as …/regrex/?url=https://…/data.csv opens that file.
 const linkedFile = new URLSearchParams(location.search).get("url");
 if (linkedFile) void openUrl(linkedFile);
+
+// Without WebAssembly the engine cannot start: say so before a file is chosen.
+if (typeof WebAssembly === "undefined") showError(NO_WASM);

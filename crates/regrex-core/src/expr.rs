@@ -342,13 +342,21 @@ impl Expr {
         ExprDisplay {
             expr: self,
             names: Some(names),
+            digits: 6,
         }
     }
 }
 
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_expr(f, self, None)
+        write_expr(
+            f,
+            self,
+            &Ctx {
+                names: None,
+                digits: 6,
+            },
+        )
     }
 }
 
@@ -356,12 +364,38 @@ impl fmt::Display for Expr {
 pub struct ExprDisplay<'a> {
     expr: &'a Expr,
     names: Option<&'a [String]>,
+    /// Significant digits of the constants (6 unless set).
+    digits: usize,
+}
+
+impl ExprDisplay<'_> {
+    /// Writes the constants with `digits` significant digits instead of 6,
+    /// for a formula whose text must give back the same values (a constant
+    /// such as 1/60 times dates of 29 million minutes).
+    pub fn with_digits(mut self, digits: usize) -> Self {
+        self.digits = digits.clamp(1, 17);
+        self
+    }
 }
 
 impl fmt::Display for ExprDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_expr(f, self.expr, self.names)
+        write_expr(
+            f,
+            self.expr,
+            &Ctx {
+                names: self.names,
+                digits: self.digits,
+            },
+        )
     }
+}
+
+/// What [`write_expr`] writes with: the column names and the digits of
+/// constants.
+struct Ctx<'a> {
+    names: Option<&'a [String]>,
+    digits: usize,
 }
 
 /// `e` with its leading negative constant made positive, for terms like
@@ -389,12 +423,7 @@ fn binding(e: &Expr) -> u8 {
     }
 }
 
-fn write_operand(
-    f: &mut fmt::Formatter<'_>,
-    e: &Expr,
-    names: Option<&[String]>,
-    min: u8,
-) -> fmt::Result {
+fn write_operand(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>, min: u8) -> fmt::Result {
     if binding(e) < min {
         write!(f, "(")?;
         write_expr(f, e, names)?;
@@ -404,15 +433,15 @@ fn write_operand(
     }
 }
 
-fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: Option<&[String]>) -> fmt::Result {
+fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Result {
     match e {
-        Expr::Var(i) => match names.and_then(|n| n.get(*i)) {
+        Expr::Var(i) => match names.names.and_then(|n| n.get(*i)) {
             Some(name) => write!(f, "{name}"),
             None => write!(f, "x{i}"),
         },
         Expr::Const(c) => match crate::constants::symbolic(*c) {
             Some((text, _)) => write!(f, "{text}"),
-            None => write!(f, "{}", format_number(*c)),
+            None => write!(f, "{}", format_number_digits(*c, names.digits)),
         },
         Expr::Param(i) => write!(f, "c{i}"),
         Expr::Unary(UnaryOp::Neg, a) => {
@@ -532,6 +561,11 @@ fn constant_complexity_of(c: f64) -> usize {
 /// Formats a number compactly: integers without decimals, others with up to
 /// 6 significant digits, and `π` / `e` by name.
 pub fn format_number(c: f64) -> String {
+    format_number_digits(c, 6)
+}
+
+/// [`format_number`] with `digits` significant digits.
+pub fn format_number_digits(c: f64, digits: usize) -> String {
     if c == std::f64::consts::PI {
         return "π".to_string();
     }
@@ -546,9 +580,9 @@ pub fn format_number(c: f64) -> String {
     }
     let magnitude = c.abs().log10().floor() as i32;
     if !(-4..=14).contains(&magnitude) {
-        return format!("{c:.5e}");
+        return format!("{c:.*e}", digits.saturating_sub(1));
     }
-    let decimals = (5 - magnitude).clamp(0, 12) as usize;
+    let decimals = (digits as i32 - 1 - magnitude).clamp(0, 17) as usize;
     let s = format!("{c:.decimals$}");
     if !s.contains('.') {
         // 437029.8 rounds to 437030: its zeros are digits, not padding.

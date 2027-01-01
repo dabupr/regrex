@@ -199,7 +199,10 @@ pub fn render_joined(
             out.push_str("    return df\n");
         }
         Target::Excel => {
-            out.push_str("Formulas for row 2; fill them down.\n");
+            out.push_str(&format!(
+                "Formulas for row {}; fill them down.\n",
+                first_row(exported)
+            ));
             for e in exported {
                 match &e.code {
                     Some(code) => out.push_str(&format!("{}: ={code}", e.column)),
@@ -228,6 +231,12 @@ impl Writer<'_> {
     fn derived(&self, d: &DerivedColumn) -> Result<(String, Option<String>), String> {
         if d.steps {
             return Err("it links each row to the previous one".into());
+        }
+        // A date or a time computed as a number would be days or minutes
+        // since 1970, which no spreadsheet or database reads as a date.
+        let target = &self.table.names[d.target];
+        if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == target) {
+            return Err(format!("{target} is read from text ({how})"));
         }
         let mut notes = Vec::new();
         let mut code = match &d.regime {
@@ -455,18 +464,31 @@ impl Writer<'_> {
         Ok(match self.target {
             Target::Sql => sql_name(header),
             Target::Python => format!("df[{}]", py_string(header)),
-            Target::Excel => format!("{}2", column_letters(position)),
+            Target::Excel => format!(
+                "{}{}",
+                column_letters(
+                    self.loaded
+                        .file_columns
+                        .get(position)
+                        .copied()
+                        .unwrap_or(position)
+                        + self.loaded.sheet_origin.1
+                ),
+                excel_row(self.loaded)
+            ),
         })
     }
 
     /// The first cell of the column at `position` that is not a plain
     /// number (`21 %`, `1,234.5`), if any: code reading the file sees text.
-    /// A spreadsheet reads `1.234,5` and `2,50` as numbers in the user's
-    /// language, so only other signs (`%`, `$`, brackets) count there.
+    /// A spreadsheet reads `1.234,5`, `2,50` and `21%` as numbers in the
+    /// user's language, so only other signs (`$`, brackets, `21 %`) count there.
     fn written_as_text(&self, position: usize) -> Option<&str> {
         let rows = &self.loaded.rows;
         let plain = |c: &str| match self.target {
+            // A spreadsheet reads `21%` as 0.21, as Regrex does.
             Target::Excel => {
+                let c = c.strip_suffix('%').unwrap_or(c);
                 c.chars()
                     .all(|ch| ch.is_ascii_digit() || "+-.,eE".contains(ch))
                     && !c.ends_with('-')
@@ -757,6 +779,36 @@ fn excel_string(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
+/// The sheet row of the first row of data: 2, below the header, plus the
+/// title lines above the header and the empty rows the sheet starts with.
+fn excel_row(loaded: &Loaded) -> usize {
+    loaded.sheet_origin.0 + loaded.lines_above_header + 2 + usize::from(loaded.second_header_line)
+}
+
+/// The row the Excel formulas of `exported` are written for: the number of
+/// their first cell reference (`D4` is row 4), else 2.
+fn first_row(exported: &[Exported]) -> usize {
+    exported
+        .iter()
+        .filter_map(|e| e.code.as_deref())
+        .find_map(|code| {
+            let bytes = code.as_bytes();
+            (1..bytes.len()).find_map(|i| {
+                let starts = bytes[i - 1].is_ascii_uppercase()
+                    && bytes[i].is_ascii_digit()
+                    && (i < 2
+                        || !bytes[i - 2].is_ascii_alphanumeric()
+                        || bytes[i - 2].is_ascii_uppercase());
+                starts.then(|| {
+                    let digits: String =
+                        code[i..].chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse().ok()
+                })?
+            })
+        })
+        .unwrap_or(2)
+}
+
 /// Spreadsheet letters of the column at `position` (0 is `A`, 26 is `AA`).
 fn column_letters(position: usize) -> String {
     let mut n = position + 1;
@@ -791,6 +843,13 @@ mod tests {
             sheets: Vec::new(),
             converted: Vec::new(),
             lines_above_header: 0,
+            total_row_left_out: false,
+            header_rows_left_out: 0,
+            lines_below_data: 0,
+            sheet_origin: (0, 0),
+            file_columns: Vec::new(),
+            second_header_line: false,
+            formulas_without_values: Vec::new(),
         }
     }
 
@@ -955,6 +1014,19 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("rate is written as text, such as \"21 %\""));
+        // A spreadsheet reads 21% as 0.21, but not 21 % with a space.
+        let p = crate::load_bytes("p.csv", b"net,rate\n100,21%\n50,10%\n80,4%\n", None).unwrap();
+        let d = derived_on(&p, "net * rate");
+        let excel = &export(&p, std::slice::from_ref(&d), Target::Excel)[0];
+        assert!(
+            excel.code.as_deref().is_some_and(|c| c.contains("A2 * B2")),
+            "{excel:?}"
+        );
+        assert!(
+            export(&l, &[derived_on(&l, "net * rate")], Target::Excel)[0]
+                .code
+                .is_none()
+        );
         // A spreadsheet reads 2,5 as a number in a language with a decimal comma.
         let l =
             crate::load_bytes("c.csv", b"a;b;c\n1,5;2;3,5\n2,5;1;3,5\n0,5;4;4,5\n", None).unwrap();
