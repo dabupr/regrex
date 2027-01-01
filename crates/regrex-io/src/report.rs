@@ -792,13 +792,61 @@ pub struct WhenJson {
     pub column: String,
     /// The formula on the rows where it is 1.
     pub formula: String,
+    /// The formula on the rows where it is 0, when it is not 0 (`price`
+    /// for `final = price * (1 - 0.1 * member)`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub otherwise: Option<String>,
 }
 
 impl WhenJson {
     /// `-124 when brake_on = 1, else 0`.
     pub fn text(&self) -> String {
-        format!("{} when {} = 1, else 0", self.formula, self.column)
+        let otherwise = self.otherwise.as_deref().unwrap_or("0");
+        format!(
+            "{} when {} = 1, else {otherwise}",
+            self.formula, self.column
+        )
     }
+}
+
+/// `e` with column `var` set to `value`, its constant parts worked out and
+/// `x * 1`, `x + 0` and the like taken away.
+fn with_value(e: &Expr, var: usize, value: f64) -> Expr {
+    fn fold(e: &Expr, var: usize, value: f64) -> Expr {
+        match e {
+            Expr::Var(c) if *c == var => Expr::Const(value),
+            Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => e.clone(),
+            Expr::Unary(op, a) => match fold(a, var, value) {
+                Expr::Const(c) => Expr::Const(op.apply(c)),
+                a => Expr::unary(*op, a),
+            },
+            Expr::Binary(op, a, b) => {
+                let (a, b) = (fold(a, var, value), fold(b, var, value));
+                match (op, &a, &b) {
+                    (_, Expr::Const(x), Expr::Const(y)) => Expr::Const(op.apply(*x, *y)),
+                    (BinaryOp::Mul, Expr::Const(z), _) | (BinaryOp::Mul, _, Expr::Const(z))
+                        if *z == 0.0 =>
+                    {
+                        Expr::Const(0.0)
+                    }
+                    (BinaryOp::Mul, Expr::Const(one), x) | (BinaryOp::Mul, x, Expr::Const(one))
+                        if *one == 1.0 =>
+                    {
+                        x.clone()
+                    }
+                    (BinaryOp::Add, Expr::Const(z), x)
+                    | (BinaryOp::Add | BinaryOp::Sub, x, Expr::Const(z))
+                        if *z == 0.0 =>
+                    {
+                        x.clone()
+                    }
+                    (BinaryOp::Div, x, Expr::Const(one)) if *one == 1.0 => x.clone(),
+                    _ => Expr::binary(*op, a, b),
+                }
+            }
+        }
+    }
+    regrex_core::simplify::merge_like_terms(&fold(e, var, value))
 }
 
 /// [`DerivedJson::when`] of `d`: its formula is a column holding only 0
@@ -826,11 +874,35 @@ fn when_flag(table: &Table, d: &DerivedColumn) -> Option<WhenJson> {
         .copied()
         .filter(|&c| is_flag(c))
         .find_map(|flag| {
-            let rest = factor_out(&d.formula, flag)?;
+            let Some(rest) = factor_out(&d.formula, flag) else {
+                // Else the formula for each value of the flag, when both
+                // read simpler: `final = -0.1 * price * (member - 10)` is
+                // `0.9 * price` when member = 1, else `price`.
+                // From the formula as written, whose constants are rounded
+                // the way a person reads them (`0.1`, not `0.099997`).
+                let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+                let written = regrex_core::parse::parse_expr(&d.formula_text, &names)
+                    .unwrap_or_else(|_| d.formula.clone());
+                let (one, zero) = (
+                    with_value(&written, flag, 1.0),
+                    with_value(&written, flag, 0.0),
+                );
+                let size = d.formula.complexity();
+                return (one.complexity() < size
+                    && zero.complexity() < size
+                    && one.has_vars()
+                    && one.to_string() != zero.to_string())
+                .then(|| WhenJson {
+                    column: table.names[flag].clone(),
+                    formula: one.display_with(&table.names).to_string(),
+                    otherwise: Some(zero.display_with(&table.names).to_string()),
+                });
+            };
             // `flag` alone is a copy, not a condition.
             (!rest.vars().contains(&flag) && !matches!(rest, Expr::Const(1.0))).then(|| WhenJson {
                 column: table.names[flag].clone(),
                 formula: rest.display_with(&table.names).to_string(),
+                otherwise: None,
             })
         })
 }

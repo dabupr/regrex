@@ -1010,6 +1010,34 @@ fn fill_solves_a_formula_for_an_input_with_empty_cells() {
 }
 
 #[test]
+fn a_formula_with_a_yes_no_column_is_said_per_case() {
+    let dir = std::env::temp_dir().join("regrex-when-otherwise");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("members.csv");
+    let mut text = String::from("id,member,price,final\n");
+    for i in 0..60u32 {
+        let member = i % 3 == 0;
+        let price = f64::from(10 + (i * 37) % 97);
+        let final_price = if member { price * 0.9 } else { price };
+        let flag = if member { "TRUE" } else { "FALSE" };
+        text.push_str(&format!("{i},{flag},{price:.2},{final_price:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--json"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let when = report["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|d| d.get("when"))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(when["column"], "member");
+    assert_eq!(when["formula"], "0.9 * price");
+    assert_eq!(when["otherwise"], "price");
+}
+
+#[test]
 fn fill_writes_a_csv_like_the_file() {
     let dir = std::env::temp_dir().join("regrex-fill-style");
     std::fs::create_dir_all(&dir).unwrap();
