@@ -227,10 +227,20 @@ class Description(_Description, total=False):
 
 def _table(data: Any) -> Any:
     """``data`` as a table this module reads: a polars LazyFrame is
-    collected, and a Series (pandas or polars) becomes a one-column frame."""
+    collected, a PyArrow Table or RecordBatch and a DuckDB relation become
+    a pandas frame (or columns of values without pandas), and a Series
+    (pandas or polars) becomes a one-column frame."""
     kind = type(data).__name__
+    module = type(data).__module__
     if kind == "LazyFrame" and hasattr(data, "collect"):
         return data.collect()
+    if module.startswith("pyarrow") and kind in ("Table", "RecordBatch"):
+        try:
+            return _table(data.to_pandas())
+        except ImportError:
+            return data.to_pydict()
+    if module.startswith("duckdb") and hasattr(data, "df"):
+        return _table(data.df())
     if kind == "Series" and hasattr(data, "to_frame"):
         data = data.to_frame()
         kind = "DataFrame"
@@ -292,6 +302,13 @@ def _values(column: Any) -> "list[float]":
     dtype = getattr(column, "dtype", None)
     if dtype is not None and getattr(dtype, "kind", "O") in "biuf":
         return column.astype("float64").tolist()
+    if dtype is not None and getattr(dtype, "kind", "O") == "m":
+        # Durations (pandas Timedelta, numpy timedelta64) in minutes, as
+        # scan reads `0:15:00` or `1h 25m` in a file.
+        missing = column != column
+        minutes = column.astype("timedelta64[ns]").astype("int64").astype("float64") / 6e10
+        minutes[missing] = float("nan")
+        return minutes.tolist()
     if dtype is not None and getattr(dtype, "kind", "O") == "M":
         # Dates as scan reads them: days since 1970-01-01, or minutes since
         # then when any of them has a time.
@@ -356,7 +373,7 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
             # of objects only when most of its filled cells are numbers, so
             # text columns are left out.
             kind = getattr(getattr(column, "dtype", None), "kind", "O")
-            if kind not in "biufM":
+            if kind not in "biufmM":
                 filled = sum(1 for v in column if not _is_missing(v))
                 numeric = sum(1 for v in values if not math.isnan(v))
                 if not filled or numeric < 0.9 * filled:
@@ -380,6 +397,16 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
     )
 
 
+def _names(names: Any) -> "list[str]":
+    """Column names given as a list, or as one name: ``ignore="id"`` is
+    ``["id"]``, not the letters ``i`` and ``d``."""
+    if names is None:
+        return []
+    if isinstance(names, str):
+        return [names]
+    return [str(n) for n in names]
+
+
 def _path(path: Any) -> str:
     """A path given as text or a ``Path``, with a leading ``~`` read as the
     home folder."""
@@ -392,6 +419,15 @@ def _cell_text(v: Any) -> str:
         return ""
     if isinstance(v, float):
         return "" if math.isnan(v) else repr(v)
+    total_seconds = getattr(v, "total_seconds", None)
+    if total_seconds is not None and not hasattr(v, "year"):
+        # A duration (pandas Timedelta, datetime.timedelta) as `h:mm:ss`,
+        # hours past 24 included, to the second, which scan reads as
+        # minutes.
+        seconds = total_seconds()
+        sign = "-" if seconds < 0 else ""
+        whole = int(round(abs(seconds)))
+        return f"{sign}{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
     isoformat = getattr(v, "isoformat", None)
     if isoformat is not None:
         return isoformat(sep=" ") if hasattr(v, "hour") else isoformat()
@@ -495,7 +531,7 @@ def _options(
         "max_formulas": max_formulas,
         "max_inputs": max_inputs,
         "max_params": max_params,
-        "operators": None if operators is None else list(operators),
+        "operators": None if operators is None else _names(operators),
         "library_only": library_only,
         "domain": domain,
     }
@@ -625,6 +661,7 @@ def scan(
     ``max_formulas`` change it further.
     """
     data = _table(data)
+    ignore = _names(ignore)
     options = dict(
         depth=depth,
         min_match=min_match,
@@ -735,7 +772,7 @@ def scan_file(
     report = _native.scan_file_json(
         _path(path),
         sheet,
-        list(ignore),
+        _names(ignore),
         None if with_ is None else _path(with_),
         quick,
         sample,
@@ -788,9 +825,9 @@ def fit_file(
     out = _native.fit_file_json(
         _path(path),
         target,
-        list(inputs or ()),
+        _names(inputs),
         sheet,
-        list(ignore),
+        _names(ignore),
         None if with_ is None else _path(with_),
         max_size,
         results,
@@ -826,8 +863,8 @@ def fit(
         header,
         rows,
         target,
-        list(inputs or ()),
-        list(ignore),
+        _names(inputs),
+        _names(ignore),
         max_size,
         results,
         time_limit,
@@ -904,7 +941,7 @@ def fill_file(
     elif report is not None:
         text = json.dumps(report)
     out = _native.fill_file_json(
-        _path(path), text, sheet, list(ignore), overwrite, min_confidence
+        _path(path), text, sheet, _names(ignore), overwrite, min_confidence
     )
     return json.loads(out)
 
