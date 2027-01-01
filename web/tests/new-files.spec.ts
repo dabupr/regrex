@@ -440,3 +440,15 @@ test("a GeoJSON file opens with its properties and coordinates as columns", asyn
   await expect(page.locator("#file-summary")).toContainText("30 rows");
   await expect(page.locator("#preview thead")).toContainText("density");
 });
+
+test("a Markdown table pasted in is read without its rule line", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 10 }, (_, i) => `| ${i + 2} | ${(i % 4) + 1} | ${(i + 2) * ((i % 4) + 1)} |`);
+  const markdown = ["| price | quantity | total |", "|------:|---------:|------:|", ...rows].join("\n");
+  await page.evaluate((text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+  }, markdown);
+  await expect(page.locator("#file-summary")).toHaveText("10 rows, 3 numeric columns");
+});
