@@ -547,7 +547,9 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
         // (#495).
         // `x / a / b` as `x / (a * b)` for columns and their powers (#481).
         Expr::Binary(BinaryOp::Div, a, b)
-            if matches!(&**a, Expr::Binary(BinaryOp::Div, _, d) if plain_factor(d))
+            if matches!(&**a, Expr::Binary(BinaryOp::Div, x, d)
+                    if plain_factor(d)
+                        && !matches!(&**x, Expr::Binary(BinaryOp::IntDiv | BinaryOp::Mod, _, _)))
                 && plain_factor(b) =>
         {
             let Expr::Binary(BinaryOp::Div, x, d) = &**a else {
