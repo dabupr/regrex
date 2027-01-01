@@ -84,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A plain sum, difference, product or quotient is no longer named after a library formula it matches only with a variable fixed or a constant changed (#437): `c = a + b` was labelled "Law of cosines with γ = 3.14159".
 - `describe` and `scan` no longer report "Rows grouped by price" when the groups hold fewer than two rows on average (#443): with 26 prices in 30 rows, any order holds within each group. On the test tables, trains.csv (grouped by arrival), volcano (by V11 and V29), police_killings (by age and tract) and school_earnings (by Men) are no longer grouped; their formulas are the same, and columns that were group keys now get trends.
 - A column of dates with a few bare times among them (a stock export whose first row, today's, has `11:34` instead of a date) is read as dates, the times left out, instead of as text: plotly's tesla-stock-price. Half dates and half times still can't be compared and stay text.
 - Splitting long formulas is faster, with the same results: the model that tells whether a column can be split solves its systems of equations four rows at a time, each sum still added in the same order. The NBA Elo table (126,000 rows) scans in 13 s instead of 15 s.
