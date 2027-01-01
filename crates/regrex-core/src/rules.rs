@@ -292,6 +292,11 @@ impl Ctx<'_> {
 
     /// Keeps `rule` if it holds on enough rows.
     fn accept(&self, rule: Rule) -> Option<Rule> {
+        self.accept_from(rule, MIN_ROWS_TWO)
+    }
+
+    /// [`Ctx::accept`] with the rows a rule on two columns needs.
+    fn accept_from(&self, rule: Rule, min_rows_two: usize) -> Option<Rule> {
         let mut counts = vec![0usize; self.k];
         for (r, y) in self.y.iter().enumerate() {
             if let Some(c) = y {
@@ -306,7 +311,7 @@ impl Ctx<'_> {
         if two && !rule.wrong.is_empty() {
             return None;
         }
-        let min_rows = if two { MIN_ROWS_TWO } else { MIN_ROWS };
+        let min_rows = if two { min_rows_two } else { MIN_ROWS };
         (rule.checked >= min_rows
             && rarest >= MIN_CLASS
             && rule.wrong.len() <= self.allowed(rule.checked, rarest))
@@ -762,7 +767,9 @@ impl Ctx<'_> {
                 }
             }
         }
-        self.accept(best?)
+        // `a > b` has nothing to tune, unlike two thresholds: it needs
+        // no more rows than a rule on one column (#486).
+        self.accept_from(best?, MIN_ROWS)
     }
 
     /// Whether the sign of `d` goes with the flag on nearly all of a few
@@ -1155,6 +1162,32 @@ mod tests {
             .iter()
             .map(|r| format!("{} = {}", t.names[r.column], r.text))
             .collect()
+    }
+
+    #[test]
+    fn a_flag_set_by_comparing_two_columns_on_a_few_rows() {
+        // reorder = 1 when demand > stock, on 60 rows (#486).
+        let mut seed = 4u64;
+        let (mut demand, mut stock) = (vec![], vec![]);
+        for _ in 0..60 {
+            demand.push((1.0 + 200.0 * lcg(&mut seed)).round() + 0.5);
+            stock.push((500.0 * lcg(&mut seed)).round());
+        }
+        let reorder: Vec<f64> = demand
+            .iter()
+            .zip(&stock)
+            .map(|(d, s)| f64::from(u8::from(d > s)))
+            .collect();
+        let t = table(
+            &["demand", "stock", "reorder"],
+            vec![demand, stock, reorder],
+            vec![None, None, None],
+        );
+        assert!(
+            texts(&t).contains(&"reorder = 1 when demand >= stock, else 0".to_string()),
+            "{:?}",
+            texts(&t)
+        );
     }
 
     #[test]
