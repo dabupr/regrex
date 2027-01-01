@@ -1064,6 +1064,75 @@ fn fit_writes_round_constants_and_divisions() {
 }
 
 #[test]
+fn fill_says_how_to_fill_a_doubtful_formula() {
+    let dir = std::env::temp_dir().join("regrex-fill-doubtful");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("small.csv");
+    std::fs::write(&path, "a,b,c\n1.5,2,3\n2.5,3,\n4,1.5,6\n3,3,9\n2,2.5,5\n").unwrap();
+    let (ok, _, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("(a minimum confidence of doubtful fills it)"),
+        "{stderr}"
+    );
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--min-confidence",
+        "doubtful",
+    ]);
+    assert!(ok, "{stderr}");
+    // Nothing in c is rounded: 2.5 * 3 is 7.5, not 8 (#556).
+    assert!(stdout.contains("2.5,3,7.5"), "{stdout}");
+}
+
+#[test]
+fn fitted_constants_are_rounded_together() {
+    // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
+    // match that row, where the fit gave -0.10003 and 9.997 (#552).
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/member_discount.csv"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("paid = -0.1 * price * (member - 10)   60/60 rows"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("that is: 0.9 * price when member = 1, else price"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_relation_is_shown_in_its_well_known_form() {
+    // `w = bmi * h^2` is simpler to write, but `bmi = w / h^2` is the body
+    // mass index (#549).
+    let dir = std::env::temp_dir().join("regrex-shown-bmi");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bmi.csv");
+    let mut text = String::from("w,h,bmi\n");
+    for (w, h) in [
+        (50.0, 1.6),
+        (62.0, 1.72),
+        (71.0, 1.75),
+        (83.0, 1.81),
+        (95.0, 1.9),
+        (58.0, 1.66),
+        (77.0, 1.7),
+    ] {
+        text.push_str(&format!("{w},{h},{}\n", w / (h * h)));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("bmi = w / h^2"), "{stdout}");
+    assert!(
+        stdout.contains("known formula: Body mass index"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("also: w = bmi * h^2"), "{stdout}");
+}
+
+#[test]
 fn fill_leaves_a_row_with_extra_cells_as_it_is() {
     // Row 3 has an unquoted thousands comma: its cells moved, so fill
     // leaves it as read, and the flag column still lines up (#510).
@@ -1644,4 +1713,55 @@ fn too_few_rows_are_said_to_be_too_few() {
         .as_str()
         .unwrap()
         .contains("fewer than 4 rows"));
+}
+
+#[test]
+fn an_order_table_gives_the_discounted_total_and_no_fitted_quantity() {
+    // #563: Qty of 1 to 9 is checked within ±0.5, where a fitted
+    // `Qty = 1.04 * (Discount + Total / Unit price)` also holds; the total
+    // solved for Qty is shown instead.
+    let dir = std::env::temp_dir().join("regrex-orders-563");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let mut text = String::from("Item,Qty,Unit price,Discount,Total\n");
+    for i in 0..30u32 {
+        let qty = 1 + (i * 5) % 9;
+        let price = 2.5 + f64::from((i * 41) % 113) * 0.49;
+        let discount = [0.0, 0.05, 0.1][((i * 7) % 3) as usize];
+        let total = (f64::from(qty) * price * (1.0 - discount) * 100.0).round() / 100.0;
+        text.push_str(&format!("i{i},{qty},{price:.2},{discount},{total:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("Total = Qty * Unit price * (1 - Discount)"),
+        "{scan}"
+    );
+    assert!(!scan.contains("1.04"), "{scan}");
+}
+
+#[test]
+fn a_grade_sheet_gives_its_weighted_final_mark() {
+    // #566: marks of 40 to 100, final written with one decimal.
+    let dir = std::env::temp_dir().join("regrex-grades-566");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("grades.csv");
+    let mut text = String::from("Exam,Homework,Project,Final\n");
+    for i in 0..40u32 {
+        let (e, h, p) = (
+            40 + (i * 37) % 61,
+            40 + (i * 53) % 61,
+            40 + (i * 29 + 11) % 61,
+        );
+        let f = (0.5 * f64::from(e) + 0.2 * f64::from(h) + 0.3 * f64::from(p)) * 10.0;
+        text.push_str(&format!("{e},{h},{p},{:.1}\n", f.round() / 10.0));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("Final = 0.5 * Exam + 0.2 * Homework + 0.3 * Project   40/40 rows"),
+        "{scan}"
+    );
 }

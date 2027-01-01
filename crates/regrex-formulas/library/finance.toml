@@ -13,10 +13,10 @@ description = "Prices, taxes, discounts, margins, interest, loans, investment re
 id = "line_total"
 name = "Line total (price × quantity)"
 expr = "p * q"
-output = { symbol = "total", name = "line total", unit = "currency", aliases = ["total", "amount", "subtotal", "import"] }
+output = { symbol = "total", name = "line total", unit = "currency", aliases = ["total", "amount", "subtotal", "import", "importe", "importo", "montant", "betrag", "valor"] }
 variables = [
-  { symbol = "p", name = "unit price", unit = "currency", aliases = ["price", "unit_price", "preu"] },
-  { symbol = "q", name = "quantity", unit = "1", aliases = ["quantity", "qty", "units", "quantitat"] },
+  { symbol = "p", name = "unit price", unit = "currency", aliases = ["price", "unit_price", "preu", "precio", "precio_unitario", "prix", "prezzo", "preis", "preço"] },
+  { symbol = "q", name = "quantity", unit = "1", aliases = ["quantity", "qty", "units", "quantitat", "cantidad", "unidades", "quantité", "quantità", "menge", "quantidade"] },
 ]
 tags = ["sales"]
 source = { title = "Invoice (Wikipedia)", url = "https://en.wikipedia.org/wiki/Invoice" }
@@ -55,7 +55,7 @@ name = "Tax amount"
 expr = "p * t"
 output = { symbol = "tax", name = "tax amount", unit = "currency", aliases = ["vat_amount", "tax"] }
 variables = [
-  { symbol = "p", name = "net amount", unit = "currency" },
+  { symbol = "p", name = "net amount", unit = "currency", aliases = ["net", "price"] },
   { symbol = "t", name = "tax rate", unit = "1" },
 ]
 tags = ["sales", "tax"]

@@ -175,8 +175,14 @@ pub fn profile(table: &Table) -> Profile {
             // is a flag.
             Role::Flag
         } else if col.category || is_code(&table.columns[i], col.distinct) {
-            if col.distinct * 2 > col.present {
+            if col.distinct * 2 > col.present
+                && (col.category || looks_like_ids(&table.columns[i], col.distinct))
+            {
                 Role::Identifier
+            } else if col.distinct * 2 > col.present {
+                // A spread of whole numbers on a small table (weights in
+                // whole kilos) is measured (#551).
+                Role::Measurement
             } else if col.distinct <= MAX_REGIME_VALUES
                 && col.mean_run.is_none_or(|r| r >= MIN_REGIME_RUN)
             {
@@ -216,6 +222,19 @@ fn key(v: f64) -> u64 {
 /// Whether a numeric column looks like a code: few different whole numbers.
 fn is_code(x: &[f64], distinct: usize) -> bool {
     distinct <= MAX_CODE_VALUES && whole_numbers(x)
+}
+
+/// Whether whole numbers with few repeats look like identifiers: nearly
+/// consecutive (`1, 2, 3, 5, 6`), or codes of five digits or more
+/// (`10234, 10871`), not a spread of measured values (`50, 62, 71`).
+fn looks_like_ids(x: &[f64], distinct: usize) -> bool {
+    let (lo, hi) = x
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    hi - lo < 2.0 * distinct as f64 || lo.abs().min(hi.abs()) >= 10_000.0
 }
 
 /// Whether every value is a whole number.
@@ -831,6 +850,28 @@ mod tests {
         let rows = p.sorted_rows(&t).unwrap();
         assert_eq!(rows[200], 399, "the second track starts at its lowest pk");
         assert!(p.columns[2].mean_run.unwrap() >= 20.0);
+    }
+
+    #[test]
+    fn whole_kilos_on_a_small_table_are_measured() {
+        // Weights in whole kilos are no identifier; a row number and codes
+        // of five digits are (#551).
+        let t = Table {
+            names: ["w", "n", "code"].map(String::from).to_vec(),
+            columns: vec![
+                vec![50.0, 62.0, 71.0, 83.0, 95.0, 58.0, 77.0],
+                vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+                vec![
+                    10234.0, 10871.0, 12002.0, 19913.0, 15550.0, 11111.0, 17070.0,
+                ],
+            ],
+            ..Table::default()
+        };
+        let roles: Vec<Role> = profile(&t).columns.iter().map(|c| c.role).collect();
+        assert_eq!(
+            roles,
+            [Role::Measurement, Role::Identifier, Role::Identifier]
+        );
     }
 
     #[test]

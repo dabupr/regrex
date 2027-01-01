@@ -452,3 +452,10 @@ test("a Markdown table pasted in is read without its rule line", async ({ page }
   }, markdown);
   await expect(page.locator("#file-summary")).toHaveText("10 rows, 3 numeric columns");
 });
+
+test("the file summary warns about rows with more cells than column names", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 12 }, (_, i) => (i === 4 ? `${i + 1},$1,234.50,3` : `${i + 1},${(i + 1) * 3},2`)).join("\n");
+  await open(page, "amounts.csv", `id,amount,qty\n${rows}\n`);
+  await expect(page.locator("#file-summary")).toContainText("1 row has more cells than there are column names (row 5)");
+});

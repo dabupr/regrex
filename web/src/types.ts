@@ -27,6 +27,7 @@ export interface DatasetInfo {
   header_rows_left_out: number;
   lines_below_data: number;
   second_header_line: boolean;
+  rows_with_extra_cells: number[];
   formulas_without_values: { column: string; formula: string }[];
   /** Text columns read as categories: they decide which formula applies. */
   categories: string[];

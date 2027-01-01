@@ -1628,7 +1628,7 @@ fn tighter_constants(
     let mut constants = Vec::new();
     collect_constants(formula, &mut constants);
     let mut best: Option<(Expr, Vec<usize>)> = None;
-    for c in constants {
+    for &c in &constants {
         if c == 0.0 || c.fract() == 0.0 || (2.0 * c).fract() == 0.0 {
             continue;
         }
@@ -1644,6 +1644,33 @@ fn tighter_constants(
             let to_beat = best.as_ref().map_or(matched.len(), |b| b.1.len());
             if m.len() > to_beat {
                 best = Some((candidate, m));
+            }
+        }
+    }
+    // Constants that were made together are rounded together: `-0.10003 *
+    // price * (member - 9.997)` is `-0.1 * price * (member - 10)`, which
+    // neither constant gives alone (#552).
+    if constants.len() >= 2 {
+        for digits in 1..=8 {
+            let mut candidate = formula.clone();
+            for &c in &constants {
+                if c == 0.0 || c.fract() == 0.0 || (2.0 * c).fract() == 0.0 {
+                    continue;
+                }
+                let scale = 10f64.powi(digits - 1 - c.abs().log10().floor() as i32);
+                let rounded = (c * scale).round() / scale;
+                if rounded != 0.0 {
+                    candidate = replace_constant(&candidate, c, rounded);
+                }
+            }
+            if candidate == *formula {
+                continue;
+            }
+            let m = matching_rows(&candidate, table, rows, y, &tolerance);
+            let to_beat = best.as_ref().map_or(matched.len(), |b| b.1.len());
+            if m.len() > to_beat {
+                best = Some((candidate, m));
+                break;
             }
         }
     }
@@ -1880,6 +1907,18 @@ fn explain_column_inner(
             }
         }
     }
+    // An average weighted by a column of weights (`gpa = (cr1 * g1 + cr2 *
+    // g2 + cr3 * g3) / credits`).
+    if short(matched.len()) && !stopped() {
+        if let Some((avg, avg_rows)) = weighted_average(table, target, &rows, config, skip) {
+            if more(avg_rows.len(), &avg, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &avg, &rows, avg_rows.len())
+            {
+                formula = avg;
+                matched = avg_rows;
+            }
+        }
+    }
     // A quotient of two such sums (`(u + v) / (1 + u * v / c^2)`).
     if short(matched.len()) && !stopped() {
         if let Some((quotient, quotient_rows)) =
@@ -1945,6 +1984,24 @@ fn explain_column_inner(
             {
                 formula = pick;
                 matched = pick_rows;
+            }
+        }
+    }
+    // A formula held at 0 where it would go below (`over = max(speed -
+    // limit, 0)`): searched on the rows above 0, the chance test on them.
+    if short(matched.len()) && !stopped() {
+        if let Some((clipped, clipped_rows, above)) =
+            clipped_at_zero(table, &candidates_cols, target, &rows, config)
+        {
+            let held = clipped_rows
+                .iter()
+                .filter(|r| above.binary_search(r).is_ok())
+                .count();
+            if more(clipped_rows.len(), &clipped, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &clipped, &above, held)
+            {
+                formula = clipped;
+                matched = clipped_rows;
             }
         }
     }
@@ -3954,6 +4011,76 @@ fn larger_or_smaller(
     best
 }
 
+/// Shares of the rows at 0 between which [`clipped_at_zero`] looks.
+const CLIPPED_ZEROS: (f64, f64) = (0.1, 0.8);
+/// Rows above 0 [`clipped_at_zero`] needs to search on.
+const CLIPPED_MIN_ROWS: usize = 12;
+
+/// `max(f, 0)` for a column that is never below 0 and is 0 on a fair share
+/// of the rows (`over = max(speed - limit, 0)`, `order_qty = max(2 *
+/// reorder_point - stock, 0)`, #543): `f` is searched on the rows above 0,
+/// and must go to 0 or below on the others. Returns the formula, the rows
+/// it matches and the rows above 0.
+fn clipped_at_zero(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    if cols.is_empty() || rows.iter().any(|&r| y[r] < -tolerance(r)) {
+        return None;
+    }
+    let (zero, above): (Vec<usize>, Vec<usize>) =
+        rows.iter().partition(|&&r| y[r].abs() <= tolerance(r));
+    let share = zero.len() as f64 / rows.len().max(1) as f64;
+    if share < CLIPPED_ZEROS.0 || share > CLIPPED_ZEROS.1 || above.len() < CLIPPED_MIN_ROWS {
+        return None;
+    }
+    let sample = spread(&above, config.subset_rows);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for f in search_rows(table, cols, target, &sample, config) {
+        if f.num_params() > 0 || !f.has_vars() {
+            continue;
+        }
+        let e = Expr::binary(
+            BinaryOp::Max,
+            crate::solve::weighted_sum(&f)
+                .unwrap_or_else(|| minus_first(&crate::simplify::canonicalize(&f))),
+            Expr::Const(0.0),
+        );
+        let m = matching_rows(&e, table, rows, y, &tolerance);
+        if (m.len() as f64) >= config.min_match * rows.len() as f64
+            && best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len())
+        {
+            best = Some((e, m));
+        }
+    }
+    best.map(|(e, m)| (e, m, above))
+}
+
+/// `c - x` for `-x + c`: `max(18 - temp_c, 0)`.
+fn minus_first(e: &Expr) -> Expr {
+    use crate::expr::UnaryOp;
+    let negated = |t: &Expr| match t {
+        Expr::Unary(UnaryOp::Neg, x) => Some((**x).clone()),
+        Expr::Binary(BinaryOp::Mul, k, x) if matches!(**k, Expr::Const(k) if k == -1.0) => {
+            Some((**x).clone())
+        }
+        _ => None,
+    };
+    if let Expr::Binary(BinaryOp::Add, a, b) = e {
+        for (p, q) in [(a, b), (b, a)] {
+            if let (Some(x), false) = (negated(p), negated(q).is_some()) {
+                return Expr::binary(BinaryOp::Sub, (**q).clone(), x);
+            }
+        }
+    }
+    e.clone()
+}
+
 /// Rows [`compounding`] tries each shape on before all of them.
 const COMPOUNDING_SAMPLE: usize = 8;
 
@@ -4124,6 +4251,91 @@ fn sum_of_columns(
     let tolerance = row_tolerance(table, target, config);
     let m = matching_rows(&sum, table, rows, y, &tolerance);
     (!m.is_empty()).then_some((sum, m))
+}
+
+/// Columns whose products in pairs [`weighted_average`] tries.
+const WEIGHTED_COLUMNS: usize = 10;
+
+/// The target as a sum of products of pairs of columns over another
+/// column, each product once: an average weighted by credits,
+/// `gpa = (cr1 * g1 + cr2 * g2 + cr3 * g3) / credits` (#544). `target * d`
+/// is fitted on the products at once, for each candidate `d`; the weights
+/// must come out as 1 or 0.
+fn weighted_average(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    skip: &[bool],
+) -> Option<(Expr, Vec<usize>)> {
+    if table.is_timestamp(target) {
+        return None;
+    }
+    let cols: Vec<usize> = ranked_inputs(table, target, skip)
+        .into_iter()
+        .filter(|&c| !table.is_timestamp(c))
+        .take(WEIGHTED_COLUMNS)
+        .collect();
+    if cols.len() < 5 {
+        return None;
+    }
+    let y = &table.columns[target];
+    let usable: Vec<usize> = rows
+        .iter()
+        .copied()
+        .filter(|&r| cols.iter().all(|&c| table.columns[c][r].is_finite()))
+        .collect();
+    let fit = spread(&usable, SUM_FIT_ROWS);
+    let tolerance = row_tolerance(table, target, config);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for &d in &cols {
+        let others: Vec<usize> = cols.iter().copied().filter(|&c| c != d).collect();
+        let pairs: Vec<(usize, usize)> = others
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| others[i + 1..].iter().map(move |&b| (a, b)))
+            .collect();
+        if fit.len() < 2 * pairs.len() + 10 {
+            continue;
+        }
+        let col = |c: usize, r: usize| table.columns[c][r];
+        let a: Vec<Vec<f64>> = pairs
+            .iter()
+            .map(|&(p, q)| fit.iter().map(|&r| col(p, r) * col(q, r)).collect())
+            .collect();
+        let b: Vec<f64> = fit.iter().map(|&r| y[r] * col(d, r)).collect();
+        let Some(weights) = crate::sums::least_squares(&a, &b) else {
+            continue;
+        };
+        let mut terms = Vec::new();
+        let mut ok = true;
+        for (&(p, q), &w) in pairs.iter().zip(&weights) {
+            let r = w.round();
+            if (w - r).abs() > 0.02 || !(r == 0.0 || r == 1.0) {
+                ok = false;
+                break;
+            }
+            if r == 1.0 {
+                terms.push((p.min(q), p.max(q)));
+            }
+        }
+        if !ok || terms.len() < 2 {
+            continue;
+        }
+        // In the table's order: `cr1 * g1 + cr2 * g2 + cr3 * g3`.
+        terms.sort_unstable();
+        let sum = terms
+            .into_iter()
+            .map(|(p, q)| Expr::binary(BinaryOp::Mul, Expr::Var(p), Expr::Var(q)))
+            .reduce(|a, b| Expr::binary(BinaryOp::Add, a, b))
+            .expect("two terms");
+        let e = Expr::binary(BinaryOp::Div, sum, Expr::Var(d));
+        let m = matching_rows(&e, table, rows, y, &tolerance);
+        if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+            best = Some((e, m));
+        }
+    }
+    best.filter(|(_, m)| !m.is_empty())
 }
 
 /// Values the target of [`longer_plain`] takes at least: a column of a
@@ -7889,6 +8101,93 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         let diag = found.iter().find(|d| d.target == 4).expect("diag");
         assert_eq!(diag.formula_text, "sqrt(width^2 + length^2)");
+    }
+
+    #[test]
+    fn quantities_held_at_zero() {
+        // order_qty = max(2 * reorder_point - stock, 0) (#543).
+        let mut seed = 43u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 3];
+        for i in 0..80 {
+            let stock = next(201);
+            let point = [20.0, 50.0, 80.0][i % 3];
+            for (col, v) in columns
+                .iter_mut()
+                .zip([stock, point, (2.0 * point - stock).max(0.0)])
+            {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["stock", "reorder_point", "order_qty"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0); 3],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let q = found.iter().find(|d| d.target == 2).expect("order_qty");
+        assert_eq!(q.formula_text, "max(2 * reorder_point - stock, 0)");
+        assert_eq!(q.matched, 80);
+    }
+
+    #[test]
+    fn an_average_weighted_by_credits() {
+        // gpa = (cr1 * g1 + cr2 * g2 + cr3 * g3) / credits (#544).
+        let mut seed = 44u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut columns = vec![vec![]; 8];
+        for _ in 0..60 {
+            let c: Vec<f64> = (0..3)
+                .map(|_| [3.0, 4.0, 6.0][(next() * 3.0) as usize])
+                .collect();
+            let g: Vec<f64> = (0..3)
+                .map(|_| (50.0 + 50.0 * next()).round() / 10.0)
+                .collect();
+            let credits: f64 = c.iter().sum();
+            let gpa = (c.iter().zip(&g).map(|(a, b)| a * b).sum::<f64>() / credits * 100.0).round()
+                / 100.0;
+            let row = [c[0], g[0], c[1], g[1], c[2], g[2], credits, gpa];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["cr1", "g1", "cr2", "g2", "cr3", "g3", "credits", "gpa"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![
+                Some(0),
+                Some(1),
+                Some(0),
+                Some(1),
+                Some(0),
+                Some(1),
+                Some(0),
+                Some(2),
+            ],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let gpa = found.iter().find(|d| d.target == 7).expect("gpa");
+        assert_eq!(
+            gpa.formula_text,
+            "(cr1 * g1 + cr2 * g2 + cr3 * g3) / credits"
+        );
+        assert_eq!(gpa.matched, 60);
     }
 
     #[test]

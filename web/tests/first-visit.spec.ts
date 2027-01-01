@@ -45,6 +45,9 @@ test("the confidence badge explains itself on a click, and the guide explains th
   await expect(guide).toContainText("sure, likely, doubtful");
   await expect(guide).toContainText("Known formula");
   await expect(guide).toContainText("Suspicious rows");
+  // What the cards show under a formula is explained too.
+  await expect(guide).toContainText("Other forms");
+  await expect(guide).toContainText("Second formula");
 });
 
 test("an example opened from low on the start page shows the file from the top", async ({ page }) => {
