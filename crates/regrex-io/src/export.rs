@@ -246,11 +246,20 @@ impl Writer<'_> {
         if d.steps {
             return Err("it links each row to the previous one".into());
         }
-        // A date or a time computed as a number would be days or minutes
-        // since 1970, which no spreadsheet or database reads as a date.
+        // A date or a time computed as a number is days or minutes since
+        // 1970 (or since midnight): it is turned back into a date or a time
+        // at the end, where the language can (see `as_written`).
         let target = &self.table.names[d.target];
-        if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == target) {
-            return Err(format!("{target} is read from text ({how})"));
+        let target_how = self
+            .loaded
+            .converted
+            .iter()
+            .find(|(c, _)| c == target)
+            .map(|(_, how)| how.as_str());
+        if let Some(how) = target_how {
+            if self.as_written("x", how).is_none() {
+                return Err(format!("{target} is read from text ({how})"));
+            }
         }
         let mut notes = Vec::new();
         let mut code = match &d.regime {
@@ -307,8 +316,49 @@ impl Writer<'_> {
         if d.within.is_some() {
             notes.push("an approximate relation".into());
         }
+        if let Some(how) = target_how {
+            let (written, note) = self
+                .as_written(&code, how)
+                .expect("checked above")
+                .map_err(|why| format!("{target} {why}"))?;
+            code = written;
+            notes.push(note.into());
+        }
         let note = (!notes.is_empty()).then(|| notes.join("; "));
         Ok((code, note))
+    }
+
+    /// `code`, the minutes or days a date or time column was read as, turned
+    /// back into a date or a time, with a note on how it comes out. `None`
+    /// for columns read from text in another way; an error in SQL, where
+    /// each database counts dates and times in its own way.
+    fn as_written(&self, code: &str, how: &str) -> Option<Result<(String, &'static str), String>> {
+        use crate::cells::{DATES_NOTE, DATE_TIMES_NOTE, TIMES_NOTE};
+        let (python, excel, note) = match how {
+            DATES_NOTE => (
+                format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"D\")"),
+                format!("DATE(1970, 1, 1) + {code}"),
+                "a date: format the Excel cells as dates",
+            ),
+            DATE_TIMES_NOTE => (
+                format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"min\")"),
+                format!("DATE(1970, 1, 1) + {code} / 1440"),
+                "a date and time: format the Excel cells as date and time",
+            ),
+            TIMES_NOTE => (
+                format!("pd.to_timedelta({code}, unit=\"min\")"),
+                format!("{code} / 1440"),
+                "a time: format the Excel cells as times",
+            ),
+            _ => return None,
+        };
+        Some(match self.target {
+            Target::Sql => {
+                Err("holds dates or times, which each database counts in its own way".into())
+            }
+            Target::Python => Ok((python, note)),
+            Target::Excel => Ok((excel, note)),
+        })
     }
 
     fn expr(&self, e: &Expr) -> Code {
@@ -1212,6 +1262,26 @@ mod tests {
         )
         .contains("import pandas as pd"));
         assert!(plain_time("125:00:10.5") && !plain_time("8:15 PM") && !plain_time("8:5"));
+    }
+
+    #[test]
+    fn date_and_time_columns_computed_by_a_formula_are_written_back() {
+        let csv =
+            b"start,minutes,end\n07:02,114,08:56\n09:10,30,09:40\n09:05,75,10:20\n11:00,60,12:00\n";
+        let l = crate::load_bytes("t.csv", csv, None).unwrap();
+        let d = derived_on(&l, "start + minutes");
+        let code = |t| export(&l, std::slice::from_ref(&d), t)[0].clone();
+        let excel = code(Target::Excel);
+        assert_eq!(
+            excel.code.as_deref(),
+            Some("ROUND((A2 * 1440) + B2, 0) / 1440")
+        );
+        assert!(excel.note.unwrap().contains("as times"));
+        assert!(code(Target::Python)
+            .code
+            .unwrap()
+            .starts_with("pd.to_timedelta("));
+        assert!(code(Target::Sql).code.is_none());
     }
 
     #[test]
