@@ -1852,7 +1852,8 @@ function chartToggle(d: Derived): HTMLElement {
     if (!details.open || body.childElementCount > 0) return;
     body.append(el("p", { class: "muted" }, "Drawing…"));
     try {
-      body.replaceChildren(await formulaChart(d, (item, view, window) => engine.chart(item, view, window)));
+      const readAs = (column: string) => state?.info.columns.find((c) => c.name === column)?.read_as ?? null;
+      body.replaceChildren(await formulaChart(d, (item, view, window) => engine.chart(item, view, window), readAs));
     } catch (e) {
       body.replaceChildren(el("p", { class: "muted" }, `No chart for this formula: ${(e as Error).message}`));
     }

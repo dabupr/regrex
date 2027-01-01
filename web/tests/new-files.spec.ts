@@ -465,3 +465,17 @@ test("rows with extra cells are listed as rows 2 and 5", async ({ page }) => {
   await open(page, "extra.csv", "id,amount,qty\n1,3,2\n2,$1,234.50,3\n3,9,2\n4,12,2\n5,$2,000.00,1\n6,18,2\n7,21,2\n8,24,2\n");
   await expect(page.locator("#file-summary")).toContainText("2 rows have more cells than there are column names (rows 2 and 5)");
 });
+
+test("charts of time and date columns show times and dates, not minutes or days", async ({ page }) => {
+  await page.goto("./");
+  const rows = ["07:00,4,11:00", "08:15,6,14:15", "09:30,5.5,15:00", "06:45,8,14:45", "10:00,7.25,17:15", "11:30,4,15:30", "12:00,6,18:00", "06:00,5.5,11:30"];
+  await open(page, "shifts.csv", `Start,Hours,End\n${rows.join("\n")}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const end = page.locator('article[data-column="End"]');
+  await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
+  await end.getByText("Chart: file against formula").click();
+  await end.locator(".fchart-canvas").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(end.locator(".fchart-tip")).toContainText(/In the file: \d\d:\d\d/);
+  await expect(end.locator(".fchart-tip")).toContainText(/Formula gives: \d\d:\d\d/);
+});

@@ -7,7 +7,7 @@
 // engine thins the rows of that window again, so detail comes back. Hovering
 // (or the arrow keys) shows a row; the legend hides and shows groups.
 
-import { short, ticks } from "./charts";
+import { asRead, ticksAs } from "./charts";
 import type { ChartData, ChartItem, ChartMeta, Derived } from "./types";
 
 type Window = [number, number, number, number];
@@ -52,7 +52,15 @@ function el<K extends keyof HTMLElementTagNameMap>(
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /** Builds the chart of `d`; resolves once the first view is drawn. */
-export async function formulaChart(d: Derived, source: ChartSource): Promise<HTMLElement> {
+export async function formulaChart(
+  d: Derived,
+  source: ChartSource,
+  readAs: (column: string) => string | null = () => null,
+): Promise<HTMLElement> {
+  // Dates and times are drawn as the file writes them (08:15, 2024-03-01),
+  // not as the minutes or days they were read as.
+  const yRead = readAs(d.column);
+  const xRead = () => (data.meta.view === "formula" ? yRead : readAs(data.meta.along_label ?? ""));
   const expected = new Map((d.exceptions ?? []).map((x) => [x.row, x.expected]));
   const item = chartItem(d);
   let data = await source(item);
@@ -153,23 +161,24 @@ export async function formulaChart(d: Derived, source: ChartSource): Promise<HTM
     ctx.font = `11px ${font}`;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (const t of ticks(y0, y1, 5)) {
+    for (const t of ticksAs(y0, y1, 5, yRead)) {
       const y = Math.round(sy(t)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(M.left, y);
       ctx.lineTo(width - M.right, y);
       ctx.stroke();
-      ctx.fillText(short(t), M.left - 6, y);
+      ctx.fillText(asRead(t, yRead), M.left - 6, y);
     }
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    for (const t of ticks(x0, x1, Math.max(3, Math.floor(pw / 80)))) {
+    const xr = xRead();
+    for (const t of ticksAs(x0, x1, Math.max(3, Math.floor(pw / (xr ? 110 : 80))), xr)) {
       const x = Math.round(sx(t)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, M.top);
       ctx.lineTo(x, M.top + ph);
       ctx.stroke();
-      ctx.fillText(short(t), x, M.top + ph + 6);
+      ctx.fillText(asRead(t, xr), x, M.top + ph + 6);
     }
     ctx.font = `12px ${font}`;
     ctx.fillText(meta.x_label, M.left + pw / 2, height - 16);
@@ -373,15 +382,15 @@ export async function formulaChart(d: Derived, source: ChartSource): Promise<HTM
     tip.replaceChildren(
       el("strong", {}, `Row ${row.toLocaleString()}`),
       el("br"),
-      `In the file: ${short(y)}`,
+      `In the file: ${asRead(y, yRead)}`,
       el("br"),
-      meta.view === "formula" ? `Formula gives: ${short(x)}` : `${meta.x_label}: ${short(x)}`,
+      meta.view === "formula" ? `Formula gives: ${asRead(x, yRead)}` : `${meta.x_label}: ${asRead(x, xRead())}`,
     );
     if (meta.groups.length > 1 && group) tip.append(el("br"), el("span", { class: "muted" }, group.label));
     // Along the rows, the formula's value is not on the chart: for a row that
     // breaks the formula, say what it gives.
     const gives = meta.view !== "formula" && broken === 1 ? expected.get(row) : undefined;
-    if (gives !== undefined && gives !== null) tip.append(el("br"), `Formula gives: ${short(gives)}`);
+    if (gives !== undefined && gives !== null) tip.append(el("br"), `Formula gives: ${asRead(gives, yRead)}`);
     if (broken === 1) tip.append(el("br"), el("span", { class: "fchart-bad" }, "Breaks the formula"));
     if (c > 1) tip.append(el("br"), el("span", { class: "muted" }, `and ${count(c - 1, "nearby row")} like it`));
     tip.hidden = false;

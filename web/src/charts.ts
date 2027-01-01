@@ -30,6 +30,53 @@ export function short(x: number | null): string {
   return String(Number(x.toPrecision(a >= 1000 ? 6 : 4)));
 }
 
+/** How a column of dates or times was read as numbers (its `read_as`). */
+const TIMES = "times as minutes";
+const DATES = "dates as days since 1970-01-01";
+const DATE_TIMES = "dates and times as minutes since 1970-01-01";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * `x` written as the file writes the column: `08:15` for times read as
+ * minutes, `2024-03-01` for dates read as days since 1970, and a date with
+ * its time for both. Other columns as [`short`].
+ */
+export function asRead(x: number | null, readAs: string | null | undefined): string {
+  if (x === null || !Number.isFinite(x)) return "–";
+  if (readAs === TIMES) {
+    const m = Math.round(Math.abs(x));
+    return `${x < 0 ? "-" : ""}${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  }
+  if (readAs === DATES || readAs === DATE_TIMES) {
+    const ms = readAs === DATES ? Math.round(x) * 86_400_000 : Math.round(x) * 60_000;
+    const iso = new Date(ms).toISOString();
+    if (readAs === DATES) return iso.slice(0, 10);
+    return iso.slice(11, 16) === "00:00" ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
+  }
+  return short(x);
+}
+
+/**
+ * [`ticks`] for a column read as `readAs`: whole quarters, hours or days for
+ * times, and whole days, weeks, months (30 days) or years for dates, so the
+ * labels read as round times and dates.
+ */
+export function ticksAs(lo: number, hi: number, count: number, readAs: string | null | undefined): number[] {
+  const minutes = readAs === TIMES || readAs === DATE_TIMES;
+  if (!minutes && readAs !== DATES) return ticks(lo, hi, count);
+  if (!(hi > lo)) return [lo];
+  const steps = minutes
+    ? [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 43200, 525600]
+    : [1, 2, 7, 14, 30, 91, 182, 365, 730, 1826, 3652];
+  const raw = (hi - lo) / count;
+  const step = steps.find((s) => s >= raw);
+  if (step === undefined) return ticks(lo, hi, count);
+  const out: number[] = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(t);
+  return out;
+}
+
 /** About `count` round tick values covering [lo, hi]. */
 export function ticks(lo: number, hi: number, count: number): number[] {
   if (!(hi > lo)) return [lo];
