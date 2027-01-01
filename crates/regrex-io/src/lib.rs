@@ -1591,7 +1591,10 @@ mod tests {
             Some((1234567.0, 0))
         );
         assert_eq!(parse_number_with("12'34", false), None);
-        assert_eq!(parse_number_with("₹21,73,815.00", false), Some((2173815.0, 2)));
+        assert_eq!(
+            parse_number_with("₹21,73,815.00", false),
+            Some((2173815.0, 2))
+        );
         assert_eq!(parse_number_with("1 234,500", false), Some((1234.5, 3)));
         assert_eq!(parse_number_with("12 34", false), None);
         assert_eq!(parse_number_with("123.45-", false), Some((-123.45, 2)));

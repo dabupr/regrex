@@ -118,6 +118,35 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         }
     }
 
+    // Counts shortened with K, M and B, as dashboards and social media
+    // write them: `1.2K`, `3.4M`, `800`. Only when the cells mix them (some
+    // bare, or two letters), so that a column of `300K` stays kelvins.
+    let shortened: Vec<Option<(f64, Option<char>)>> = cells
+        .iter()
+        .map(|s| {
+            if is_missing(s) {
+                None
+            } else {
+                parse_shortened(s)
+            }
+        })
+        .collect();
+    let letters: std::collections::BTreeSet<Option<char>> =
+        shortened.iter().flatten().map(|(_, l)| *l).collect();
+    if letters.len() >= 2
+        && letters.iter().any(Option::is_some)
+        && reads_enough(&|s| parse_shortened(s).is_some())
+    {
+        return Some(Reading {
+            values: shortened.iter().map(|p| p.map(|(v, _)| v)).collect(),
+            // `1.2K` is rounded to hundreds: no number of decimals says so.
+            decimals: None,
+            unit_text: None,
+            note: "counts with K, M, B as thousands, millions, billions".into(),
+            timestamp: false,
+        });
+    }
+
     // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
     // as minutes. Only when some cell has two parts, so that a column of
     // `45m` alone stays metres.
@@ -174,6 +203,29 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
     None
+}
+
+/// A count shortened with a letter: `1.2K` is 1200, `3.4M` 3 400 000,
+/// `2B` (or `2bn`) 2 000 000 000, and a bare `800` is 800. The letter, if
+/// any, comes back too.
+fn parse_shortened(s: &str) -> Option<(f64, Option<char>)> {
+    let s = s.trim();
+    let (number, letter, scale) = if let Some(n) = s.strip_suffix("bn") {
+        (n, Some('B'), 1e9)
+    } else {
+        match s.chars().last()? {
+            'K' | 'k' => (&s[..s.len() - 1], Some('K'), 1e3),
+            'M' => (&s[..s.len() - 1], Some('M'), 1e6),
+            'B' => (&s[..s.len() - 1], Some('B'), 1e9),
+            _ => (s, None, 1.0),
+        }
+    };
+    let number = number.trim_end();
+    if !number.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+        return None;
+    }
+    let value: f64 = number.parse().ok()?;
+    value.is_finite().then_some((value * scale, letter))
 }
 
 /// A duration written in parts, `1h 25m`, `1 h 20 min`, `3d 4h`,
@@ -659,6 +711,23 @@ mod tests {
         assert_eq!(read(&["5 km", "3 m"]), None);
         assert_eq!(read(&["Barcelona", "Vic"]), None);
         assert_eq!(read(&["R2 Sud", "R1"]), None);
+    }
+
+    #[test]
+    fn shortened_counts() {
+        let r = read(&["1.2K", "3.4K", "12K", "2.5M", "800"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![
+                Some(1200.0),
+                Some(3400.0),
+                Some(12000.0),
+                Some(2_500_000.0),
+                Some(800.0)
+            ]
+        );
+        // All in K: kelvins, a unit.
+        assert_eq!(read(&["300K", "273K"]).unwrap().note, "numbers in K");
     }
 
     #[test]
