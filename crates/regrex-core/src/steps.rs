@@ -711,6 +711,101 @@ fn count_so_far(
     Some(derived(target, text, vec![c], rows, failed))
 }
 
+/// `target` is the rank of another column's value among all rows (1 for
+/// the largest or for the smallest, ties sharing a rank, either skipping
+/// the ranks after a tie, `1, 2, 2, 4`, or not, `1, 2, 2, 3`), as in a
+/// leaderboard (#431). Needs no order of the rows.
+pub(crate) fn rank(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    profile: &Profile,
+    skip: &[bool],
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let role = profile.columns.get(target)?.role;
+    if table.is_category(target)
+        || profile.columns[target].distinct < 3
+        // A rank without ties has one value per row, like an identifier.
+        || matches!(role, Role::GroupKey | Role::Order)
+        || table.decimals.get(target).copied().flatten() != Some(0)
+    {
+        return None;
+    }
+    let present: Vec<usize> = (0..table.n_rows()).filter(|&r| t[r].is_finite()).collect();
+    if present.len() < MIN_STRETCH || present.iter().any(|&r| t[r] < 1.0) {
+        return None;
+    }
+    let mut best: Option<(usize, &'static str, Vec<usize>, Vec<usize>)> = None;
+    for c in (0..table.columns.len()).filter(|&c| {
+        c != target
+            && !skip.get(c).copied().unwrap_or(false)
+            && !table.is_category(c)
+            && profile.columns[c].distinct >= 3
+    }) {
+        let x = &table.columns[c];
+        let rows: Vec<usize> = present
+            .iter()
+            .copied()
+            .filter(|&r| x[r].is_finite())
+            .collect();
+        if rows.len() < MIN_STRETCH {
+            continue;
+        }
+        for largest_first in [true, false] {
+            let mut sorted = rows.clone();
+            sorted.sort_by(|&a, &b| {
+                let o = x[a].total_cmp(&x[b]);
+                if largest_first {
+                    o.reverse()
+                } else {
+                    o
+                }
+            });
+            let (mut competition, mut dense) =
+                (vec![0.0; table.n_rows()], vec![0.0; table.n_rows()]);
+            let mut level = 0.0;
+            for (i, &r) in sorted.iter().enumerate() {
+                if i == 0 || x[r] != x[sorted[i - 1]] {
+                    level += 1.0;
+                    competition[r] = (i + 1) as f64;
+                } else {
+                    competition[r] = competition[sorted[i - 1]];
+                }
+                dense[r] = level;
+            }
+            let ties = level < sorted.len() as f64;
+            for (ranks, kind) in [(&competition, "rank"), (&dense, "dense rank")] {
+                if kind == "dense rank" && !ties {
+                    continue;
+                }
+                let (held, failed): (Vec<usize>, Vec<usize>) =
+                    rows.iter().partition(|&&r| t[r] == ranks[r]);
+                if (held.len() as f64) < config.min_match * rows.len() as f64 {
+                    continue;
+                }
+                let text = match (kind, largest_first) {
+                    ("rank", true) => "rank of {x}, largest first",
+                    ("rank", false) => "rank of {x}, smallest first",
+                    (_, true) => "dense rank of {x}, largest first",
+                    (_, false) => "dense rank of {x}, smallest first",
+                };
+                if best.as_ref().is_none_or(|b| held.len() > b.2.len()) {
+                    best = Some((c, text, held, failed));
+                }
+            }
+        }
+    }
+    let (c, text, rows, failed) = best?;
+    Some(derived(
+        target,
+        text.replace("{x}", &table.names[c]),
+        vec![c],
+        rows,
+        failed,
+    ))
+}
+
 /// `target = k * d(other)/d(order)` on stretches where the target is
 /// constant or linear in the order: a gradient from heights along a
 /// chainage, a speed from positions over time.
@@ -1246,6 +1341,28 @@ mod tests {
         let d = explain(&t, "game").expect("game");
         assert_eq!(d.formula_text, "count of rows so far with the same team");
         assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn a_rank_with_ties() {
+        // place = rank of points, largest first, ties sharing a place and
+        // the next place skipped (#431).
+        let mut seed = 3u64;
+        let points: Vec<f64> = (0..40).map(|_| 10.0 * lcg(&mut seed, 30)).collect();
+        let place: Vec<f64> = points
+            .iter()
+            .map(|p| 1.0 + points.iter().filter(|q| *q > p).count() as f64)
+            .collect();
+        let id: Vec<f64> = (1..=40).map(f64::from).collect();
+        let t = table(
+            &["id", "points", "place"],
+            vec![id, points, place],
+            vec![Some(0); 3],
+        );
+        let profile = crate::profile::profile(&t);
+        let d = rank(&t, 2, &ScanConfig::default(), &profile, &[]).expect("place");
+        assert_eq!(d.formula_text, "rank of points, largest first");
+        assert_eq!(d.matched, 40);
     }
 
     #[test]

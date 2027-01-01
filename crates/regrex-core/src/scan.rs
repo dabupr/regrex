@@ -574,11 +574,24 @@ pub fn explain_column_in(
             }
             found => found,
         };
-        found.or_else(|| go_on().then(steps).flatten()).or_else(|| {
-            go_on()
-                .then(|| crate::regime::explain_by_regime(table, target, config, profile, &skip))
-                .flatten()
-        })
+        // A rank among all rows (a leaderboard position).
+        let rank = || crate::steps::rank(table, target, config, profile, &skip);
+        let found = match found {
+            Some(d) if !explained_well(Some(&d)) && go_on() => {
+                Some(rank().filter(|s| explained_well(Some(s))).unwrap_or(d))
+            }
+            found => found,
+        };
+        found
+            .or_else(|| go_on().then(steps).flatten())
+            .or_else(|| go_on().then(rank).flatten())
+            .or_else(|| {
+                go_on()
+                    .then(|| {
+                        crate::regime::explain_by_regime(table, target, config, profile, &skip)
+                    })
+                    .flatten()
+            })
     };
     let found = explain(config);
     match config.deeper() {
@@ -695,6 +708,10 @@ pub fn explain_column_detailed_in(
         {
             if let Some(s) = crate::steps::explain_by_steps(table, target, config, profile, &skip)
                 .filter(|s| explained_well(Some(s)))
+                .or_else(|| {
+                    crate::steps::rank(table, target, config, profile, &skip)
+                        .filter(|s| explained_well(Some(s)))
+                })
             {
                 e.found = Some(s);
                 e.near_misses.clear();
@@ -702,6 +719,7 @@ pub fn explain_column_detailed_in(
         }
         if e.found.is_none() && !config.search.stop.is_stopped() {
             e.found = crate::steps::explain_by_steps(table, target, config, profile, &skip)
+                .or_else(|| crate::steps::rank(table, target, config, profile, &skip))
                 .or_else(|| {
                     crate::regime::explain_by_regime(table, target, config, profile, &skip)
                 });
