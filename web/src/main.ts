@@ -1,4 +1,4 @@
-import { dependencyGraph } from "./charts";
+import { asRead, dependencyGraph } from "./charts";
 import { formulaChart } from "./formulaChart";
 import { Engine } from "./engine";
 import { groups, loadChoice, saveChoice, suggestions } from "./columns";
@@ -93,6 +93,7 @@ const ui = {
   stop: $<HTMLButtonElement>("stop"),
   ownForm: $<HTMLFormElement>("own-form"),
   ownColumn: $<HTMLSelectElement>("own-column"),
+  ownUnits: $<HTMLElement>("own-units"),
   ownFormula: $<HTMLInputElement>("own-formula"),
   ownError: $("own-error"),
   ownResult: $("own-result"),
@@ -352,7 +353,7 @@ function renderData() {
     info.lines_below_data ? `${many(info.lines_below_data, "note")} below the data ${was(info.lines_below_data)} left out` : "",
     info.rows_with_extra_cells.length
       ? `${many(info.rows_with_extra_cells.length, "row")} ${info.rows_with_extra_cells.length === 1 ? "has" : "have"} more cells than there are column names ` +
-        `(row ${info.rows_with_extra_cells.slice(0, 3).join(", ")}${info.rows_with_extra_cells.length > 3 ? "…" : ""}): ` +
+        `(${rowList(info.rows_with_extra_cells)}): ` +
         "a comma inside a value that is not in quotes moves the cells after it, so check those rows"
       : "",
   ].filter(Boolean);
@@ -618,6 +619,18 @@ function renderColumnChoices() {
   const all = state.info.columns.map((c) => c.name);
   ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, shownName(c))));
   if (all.includes(own)) ui.ownColumn.value = own;
+  // Times and dates are numbers of minutes or days in a formula: say so, or
+  // "Start + Hours / 24", as in a spreadsheet, looks wrong for no reason.
+  const of = (test: (how: string) => boolean) =>
+    state!.info.columns.filter((c) => c.read_as && test(c.read_as)).map((c) => c.name);
+  const times = of((how) => how.includes("minutes"));
+  const dates = of((how) => how.startsWith("dates as days"));
+  const parts = [
+    times.length ? `${andList(times)} ${times.length === 1 ? "counts" : "count"} in minutes (8 hours is 480)` : "",
+    dates.length ? `${andList(dates)} ${dates.length === 1 ? "counts" : "count"} in days` : "",
+  ].filter(Boolean);
+  ui.ownUnits.hidden = parts.length === 0;
+  ui.ownUnits.textContent = parts.length ? `In formulas, ${parts.join(", and ")}.` : "";
 }
 
 function renderSettings() {
@@ -1330,7 +1343,7 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
       const why = x
         ? x.diagnosis?.kind === "other_cell"
           ? `${d.column}: ${x.diagnosis.description}`
-          : `${d.column} is ${fmt(x.actual)}, the formula gives ${fmt(toDecimals(x.expected, d))}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
+          : `${d.column} is ${fmtIn(x.actual, d.column)}, the formula gives ${fmtIn(toDecimals(x.expected, d), d.column)}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
         : `${d.column} breaks ${d.column} = ${d.formula}`;
       const blamed = x?.diagnosis?.kind !== "other_cell";
       reasons.set(row, [...(reasons.get(row) ?? []), { column: d.column, text: why, blamed }]);
@@ -1714,8 +1727,8 @@ function derivedCard(d: Derived): HTMLElement {
         "tr",
         {},
         el("td", {}, String(x.row)),
-        el("td", {}, fmt(x.actual)),
-        el("td", {}, fmt(toDecimals(x.expected, d))),
+        el("td", {}, fmtIn(x.actual, d.column)),
+        el("td", {}, fmtIn(toDecimals(x.expected, d), d.column)),
         el("td", { class: "muted" }, x.diagnosis ? x.diagnosis.description : ""),
       ),
     );
@@ -1852,7 +1865,8 @@ function chartToggle(d: Derived): HTMLElement {
     if (!details.open || body.childElementCount > 0) return;
     body.append(el("p", { class: "muted" }, "Drawing…"));
     try {
-      body.replaceChildren(await formulaChart(d, (item, view, window) => engine.chart(item, view, window)));
+      const readAs = (column: string) => state?.info.columns.find((c) => c.name === column)?.read_as ?? null;
+      body.replaceChildren(await formulaChart(d, (item, view, window) => engine.chart(item, view, window), readAs));
     } catch (e) {
       body.replaceChildren(el("p", { class: "muted" }, `No chart for this formula: ${(e as Error).message}`));
     }
@@ -2060,6 +2074,13 @@ function highlight(rows: number[]) {
 function fmt(x: number | null): string {
   if (x === null || !Number.isFinite(x)) return "no value";
   return Number.isInteger(x) ? String(x) : String(Number(x.toPrecision(8)));
+}
+
+/** [`fmt`] for a value of `column`: dates and times as the file writes them (14:15, 2024-03-01). */
+function fmtIn(x: number | null, column: string): string {
+  const readAs = state?.info.columns.find((c) => c.name === column)?.read_as;
+  if (x === null || !Number.isFinite(x) || !/^(times as|dates)/.test(readAs ?? "")) return fmt(x);
+  return asRead(x, readAs);
 }
 
 const STATUS_TEXT: Record<Recheck["status"], string> = {
@@ -2544,3 +2565,15 @@ if (linkedFile) void openUrl(linkedFile);
 
 // Without WebAssembly the engine cannot start: say so before a file is chosen.
 if (typeof WebAssembly === "undefined") showError(NO_WASM);
+
+/** `row 5`, `rows 2 and 5`, `rows 2, 5 and 9` or `rows 2, 5, 9…`. */
+function rowList(rows: number[]): string {
+  if (rows.length === 1) return `row ${rows[0]}`;
+  if (rows.length > 3) return `rows ${rows.slice(0, 3).join(", ")}…`;
+  return `rows ${rows.slice(0, -1).join(", ")} and ${rows[rows.length - 1]}`;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function andList(items: string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}

@@ -146,8 +146,10 @@ fn helpful_errors() {
     // A near name, a folder and a web address each say what to do.
     let (ok, _, stderr) = regrex(&["scan", "tests/invoice.csv"]);
     assert!(!ok);
+    // Windows joins the folder and the name with a backslash.
     assert!(
-        stderr.contains("did you mean tests/invoices.csv?"),
+        stderr.contains("did you mean tests/invoices.csv?")
+            || stderr.contains("did you mean tests\\invoices.csv?"),
         "{stderr}"
     );
     let (ok, _, stderr) = regrex(&["scan", "tests"]);
