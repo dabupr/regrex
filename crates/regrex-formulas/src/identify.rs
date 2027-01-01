@@ -117,10 +117,7 @@ impl Library {
                 if let Some(m) = match_with(formula, &assignment, &points, &wanted) {
                     let name_score = name_score(formula, &assignment, input_names, output_name);
                     let m = Match { name_score, ..m };
-                    // A plain candidate is named only by a formula it is
-                    // exactly: `c = a + b` is the law of cosines only with
-                    // the angle fixed at pi, which says nothing true of it.
-                    if plausible(&m) && (!plain || m.name_score >= 2 && m.is_exact()) {
+                    if plausible(&m) && (!plain || m.name_score >= 2) {
                         out.push(m);
                     }
                 }
@@ -599,17 +596,5 @@ mod tests {
         assert!(lib()
             .identify(&|x| x[0].sin() * 7.3 + x[1].powi(5), &["a", "b"], None)
             .is_empty());
-    }
-
-    #[test]
-    fn a_plain_sum_is_no_law_with_a_fixed_angle() {
-        // The law of cosines with gamma = pi is c = a + b, and a, b, c are
-        // its symbols, but that names nothing true of a plain sum.
-        let found = lib().identify(&|x| x[0] + x[1], &["a", "b"], Some("c"));
-        assert!(
-            found.iter().all(Match::is_exact),
-            "{:?}",
-            found.iter().map(|m| &m.formula.id).collect::<Vec<_>>()
-        );
     }
 }

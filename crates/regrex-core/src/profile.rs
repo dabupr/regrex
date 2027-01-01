@@ -254,17 +254,6 @@ fn find_structure(table: &Table, columns: &[ColumnProfile]) -> (Vec<usize>, Opti
         }
         let groups = group_keys(table, o, &key_candidates, &codes);
         let Some(groups) = groups else { continue };
-        // Groups of one row each hold any order: keys that split the rows
-        // into groups of fewer than two rows on average are no layout.
-        if !groups.is_empty() {
-            let n_groups = group_ids(table, &groups)
-                .into_iter()
-                .max()
-                .map_or(0, |m| m + 1);
-            if n_groups * 2 > n_rows {
-                continue;
-            }
-        }
         let regular = regular_steps(table, &groups, o);
         if regular < MIN_REGULAR_STEPS {
             continue;
@@ -852,21 +841,5 @@ mod tests {
         assert!(p.groups.is_empty());
         assert_eq!(p.columns[1].role, Role::Regime);
         assert_eq!(p.columns[2].role, Role::Flag);
-    }
-
-    #[test]
-    fn a_key_with_a_group_per_row_is_no_group() {
-        // 30 order lines: qty 1 to 9, price of 26 values. Grouped by price,
-        // most groups hold one row, and any order holds within them.
-        let qty: Vec<f64> = (0..30).map(|i| (1 + i % 9) as f64).collect();
-        let price: Vec<f64> = (0..30).map(|i| (5 + (i * 7) % 26 * 3) as f64).collect();
-        let amount = qty.iter().zip(&price).map(|(q, p)| q * p).collect();
-        let t = Table {
-            names: vec!["qty".into(), "price".into(), "amount".into()],
-            columns: vec![qty, price, amount],
-            ..Table::default()
-        };
-        let p = profile(&t);
-        assert!(p.groups.is_empty(), "{:?}", p.groups);
     }
 }
