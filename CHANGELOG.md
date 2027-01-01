@@ -93,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A fit no longer keeps a scale outside a sum that has constants of its own: `total = subtotal * (1 - 0.01 * discount_pct)`, not `-0.272479 * subtotal * (0.0367 * discount_pct - 3.67)`, and a formula written twice after tidying is listed once.
+- A fit no longer keeps a scale outside a sum that has constants of its own: `total = subtotal * (1 - 0.01 * discount_pct)`, not `-0.272479 * subtotal * (0.0367 * discount_pct - 3.67)`, and the small shifts a fit on rounded values leaves (`0.01 * (subtotal - 0.02) * (100 - discount_pct) + 0.019`) are dropped when it fits as well without them; a formula written twice after tidying is listed once.
 
 - A column's share of another column's total is found: `Share % = 100 * Sales / total of Sales`, instead of `0.00965 * (Sales + exp(-Rank)) + 0.003`, and the total's column is no longer read back from its share ([#592](https://github.com/dabupr/regrex/issues/592)).
 

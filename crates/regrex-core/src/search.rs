@@ -363,6 +363,7 @@ fn finish(
     // `subtotal * (1 - 0.01 * discount_pct)`.
     let mut candidates: Vec<Candidate> = candidates
         .into_iter()
+        .map(|c| shifts_dropped(ctx, &c).unwrap_or(c))
         .map(|c| scale_folded(ctx, &c).unwrap_or(c))
         .collect();
     candidates.sort_by(|a, b| {
@@ -1182,6 +1183,44 @@ fn scale_folded(ctx: &Context<'_>, c: &Candidate) -> Option<Candidate> {
     let best = ctx.candidate(e).filter(as_good).unwrap_or(best);
     (best.complexity < c.complexity).then_some(best)
 }
+
+/// `c` without the small constants added to its terms or to itself
+/// (`0.01 * (subtotal - 0.02) * (100 - discount_pct) + 0.019`), which a
+/// fit on rounded values leaves: `None` when it has none or fits worse
+/// without them.
+fn shifts_dropped(ctx: &Context<'_>, c: &Candidate) -> Option<Candidate> {
+    let scale = ctx.target.iter().map(|y| y.abs()).fold(0.0, f64::max);
+    let small = |k: f64| k.abs() <= SMALL_SHIFT * scale;
+    fn strip(e: &Expr, small: &dyn Fn(f64) -> bool) -> Expr {
+        match e {
+            Expr::Binary(BinaryOp::Add | BinaryOp::Sub, x, k) if matches!(**k, Expr::Const(v) if small(v)) => {
+                strip(x, small)
+            }
+            Expr::Binary(BinaryOp::Add, k, x) if matches!(**k, Expr::Const(v) if small(v)) => {
+                strip(x, small)
+            }
+            Expr::Binary(op, a, b) => Expr::binary(*op, strip(a, small), strip(b, small)),
+            Expr::Unary(op, a) => Expr::unary(*op, strip(a, small)),
+            x => x.clone(),
+        }
+    }
+    let stripped = strip(&c.expr, &small);
+    if stripped == c.expr || matches!(stripped, Expr::Const(_)) {
+        return None;
+    }
+    ctx.candidate(stripped).filter(|n| {
+        n.nmse <= c.nmse * SHIFT_LOSS + 1e-15
+            && n.within_1pct >= c.within_1pct
+            && n.complexity < c.complexity
+    })
+}
+
+/// Constants below this share of the largest target value are shifts a
+/// fit may leave: see [`shifts_dropped`].
+const SMALL_SHIFT: f64 = 1e-4;
+/// How much worse, in mean squared error, a formula without its shifts
+/// may fit.
+const SHIFT_LOSS: f64 = 1.5;
 
 /// `s * e` with `s` multiplied into the terms of the first sum with a
 /// constant among the factors of `e`.

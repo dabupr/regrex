@@ -1876,3 +1876,30 @@ fn a_fit_folds_its_outer_scale_into_the_sum() {
         1
     );
 }
+
+#[test]
+fn a_fit_drops_the_small_shifts_rounding_left() {
+    // The fit gave `0.01 * (subtotal - 0.02) * (100 - discount_pct) +
+    // 0.019`: shifts of a cent or two fitted to the rounding.
+    let dir = std::env::temp_dir().join("regrex-fit-shifts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("invoice.csv");
+    let mut text = String::from("qty,price,discount_pct,subtotal,total\n");
+    for i in 0..100u32 {
+        let qty = 1 + (i * 7) % 20;
+        let price = f64::from(500 + (i * 397) % 4500) / 100.0;
+        let discount = [0, 5, 10, 15, 20][(i % 5) as usize];
+        let subtotal = (f64::from(qty) * price * 100.0).round() / 100.0;
+        let total = (subtotal * (1.0 - 0.01 * f64::from(discount)) * 100.0).round() / 100.0;
+        text.push_str(&format!(
+            "{qty},{price:.2},{discount},{subtotal:.2},{total:.2}\n"
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fit", path.to_str().unwrap(), "--target", "total"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("total = subtotal * (1 - 0.01 * discount_pct)"),
+        "{stdout}"
+    );
+}
