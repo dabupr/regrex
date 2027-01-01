@@ -1,4 +1,4 @@
-import { dependencyGraph } from "./charts";
+import { asRead, dependencyGraph } from "./charts";
 import { formulaChart } from "./formulaChart";
 import { Engine } from "./engine";
 import { groups, loadChoice, saveChoice, suggestions } from "./columns";
@@ -1714,8 +1714,8 @@ function derivedCard(d: Derived): HTMLElement {
         "tr",
         {},
         el("td", {}, String(x.row)),
-        el("td", {}, fmt(x.actual)),
-        el("td", {}, fmt(toDecimals(x.expected, d))),
+        el("td", {}, fmtIn(x.actual, d.column)),
+        el("td", {}, fmtIn(toDecimals(x.expected, d), d.column)),
         el("td", { class: "muted" }, x.diagnosis ? x.diagnosis.description : ""),
       ),
     );
@@ -2061,6 +2061,13 @@ function highlight(rows: number[]) {
 function fmt(x: number | null): string {
   if (x === null || !Number.isFinite(x)) return "no value";
   return Number.isInteger(x) ? String(x) : String(Number(x.toPrecision(8)));
+}
+
+/** [`fmt`] for a value of `column`: dates and times as the file writes them (14:15, 2024-03-01). */
+function fmtIn(x: number | null, column: string): string {
+  const readAs = state?.info.columns.find((c) => c.name === column)?.read_as;
+  if (x === null || !Number.isFinite(x) || !/^(times as|dates)/.test(readAs ?? "")) return fmt(x);
+  return asRead(x, readAs);
 }
 
 const STATUS_TEXT: Record<Recheck["status"], string> = {

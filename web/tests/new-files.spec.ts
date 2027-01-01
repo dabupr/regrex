@@ -479,3 +479,19 @@ test("charts of time and date columns show times and dates, not minutes or days"
   await expect(end.locator(".fchart-tip")).toContainText(/In the file: \d\d:\d\d/);
   await expect(end.locator(".fchart-tip")).toContainText(/Formula gives: \d\d:\d\d/);
 });
+
+test("rows that break a formula on a time column show times", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 20 }, (_, i) => {
+    const start = 360 + i * 17, hours = [4, 5.5, 6, 7.25, 8][i % 5];
+    const end = i === 6 ? 1439 : start + hours * 60;
+    const t = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    return `${t(start)},${hours},${t(end)}`;
+  });
+  await open(page, "shifts.csv", `Start,Hours,End\n${rows.join("\n")}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const end = page.locator('article[data-column="End"]');
+  await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
+  await end.getByText("1 row breaks the rule").click();
+  await expect(end.locator("tbody tr").first()).toContainText("23:59");
+});
