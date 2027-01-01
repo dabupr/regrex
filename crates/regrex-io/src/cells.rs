@@ -118,6 +118,34 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         }
     }
 
+    // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
+    // as minutes. Only when some cell has two parts, so that a column of
+    // `45m` alone stays metres.
+    if cells
+        .iter()
+        .any(|s| parse_duration(s).is_some_and(|(_, parts)| parts >= 2))
+        && reads_enough(&|s| parse_duration(s).is_some())
+    {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    parse_duration(s).map(|(m, _)| m)
+                }
+            })
+            .collect();
+        let whole = values.iter().flatten().all(|v| v.fract() == 0.0);
+        return Some(Reading {
+            values,
+            decimals: Some(if whole { 0 } else { 2 }),
+            unit_text: Some("min".to_string()),
+            note: "durations as minutes".into(),
+            timestamp: false,
+        });
+    }
+
     // Numbers followed by the same unit: `24.1 km`, `5 min`.
     // Only cells in the first unit found count, so one found after more
     // than a tenth of the cells failed can't be the column's.
@@ -146,6 +174,52 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
     None
+}
+
+/// A duration written in parts, `1h 25m`, `1 h 20 min`, `3d 4h`,
+/// `2h30m15s`: its minutes, and how many parts it has. Each unit once, from
+/// the largest to the smallest.
+fn parse_duration(s: &str) -> Option<(f64, usize)> {
+    let s = s.trim();
+    let (sign, s) = match s.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, s),
+    };
+    let mut rest = s.trim_start();
+    let (mut minutes, mut parts, mut last) = (0.0, 0, usize::MAX);
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if digits == 0 {
+            return None;
+        }
+        let number: f64 = rest[..digits].parse().ok()?;
+        rest = rest[digits..].trim_start();
+        let letters = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        let unit = rest[..letters].to_ascii_lowercase();
+        // Largest first: days, hours, minutes, seconds.
+        let (rank, per) = match unit.as_str() {
+            "d" | "day" | "days" => (0, 1440.0),
+            "h" | "hr" | "hrs" | "hour" | "hours" => (1, 60.0),
+            "m" | "min" | "mins" | "minute" | "minutes" => (2, 1.0),
+            "s" | "sec" | "secs" | "second" | "seconds" => (3, 1.0 / 60.0),
+            _ => return None,
+        };
+        if last != usize::MAX && rank <= last {
+            return None;
+        }
+        last = rank;
+        minutes += number * per;
+        parts += 1;
+        rest = rest[letters..]
+            .trim_start()
+            .trim_start_matches(',')
+            .trim_start();
+    }
+    (parts > 0).then_some((sign * minutes, parts))
 }
 
 fn parse_bool(s: &str) -> Option<f64> {
@@ -479,6 +553,21 @@ mod tests {
         assert_eq!(r.values[0], Some(days_from_civil(2026, 2, 1) as f64));
         let r = read(&["01/02/2026", "01/13/2026"]).unwrap();
         assert_eq!(r.values[0], Some(days_from_civil(2026, 1, 2) as f64));
+    }
+
+    #[test]
+    fn durations_in_parts() {
+        let r = read(&["1h 25m", "2h", "45m", "1 h 5 min", "NA"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![Some(85.0), Some(120.0), Some(45.0), Some(65.0), None]
+        );
+        assert_eq!(r.note, "durations as minutes");
+        assert_eq!(parse_duration("3d 4h"), Some((4560.0, 2)));
+        assert_eq!(parse_duration("2h30m30s"), Some((150.5, 3)));
+        assert_eq!(parse_duration("25m 1h"), None);
+        // One part only in every cell: metres, minutes or hours as a unit.
+        assert_eq!(read(&["45m", "12m"]).unwrap().note, "numbers in m");
     }
 
     #[test]
