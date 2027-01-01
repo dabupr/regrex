@@ -161,14 +161,10 @@ fn count_steps(
             .all(|&c| table.columns[c][a].is_finite() && table.columns[c][b].is_finite())
     };
     let stride = (steps.len() / SAMPLE_STEPS).max(1);
-    let (n, ok) = steps
-        .iter()
-        .step_by(stride)
-        .filter(|s| known(s))
-        .fold((0, 0), |(n, ok), &(a, b)| {
-            (n + 1, ok + holds(a, b) as usize)
-        });
     // A sample can be unlucky; ask a little less of it.
+    let (n, ok) = sample_steps(steps, stride, min_match - 0.05, |s| {
+        known(s).then(|| holds(s.0, s.1))
+    })?;
     if n < MIN_STRETCH || (ok as f64) < (min_match - 0.05) * n as f64 {
         return None;
     }
@@ -182,6 +178,32 @@ fn count_steps(
     }
     let checked = rows.len() + failed.len();
     ((rows.len() as f64) >= min_match * checked as f64).then_some((rows, failed))
+}
+
+/// How many of every `stride`-th step are known (`check` gives `Some`)
+/// and how many of those hold (`Some(true)`), or `None` as soon as so many
+/// fail that fewer than `need` of them can hold, whatever the rest give.
+fn sample_steps(
+    steps: &[(usize, usize)],
+    stride: usize,
+    need: f64,
+    mut check: impl FnMut(&(usize, usize)) -> Option<bool>,
+) -> Option<(usize, usize)> {
+    let sampled = steps.len().div_ceil(stride);
+    // At most `sampled` steps are known: more failures than a share
+    // `1 - need` of them rules out the share `need` holding.
+    let most_failed = (1.0 - need) * sampled as f64;
+    let (mut n, mut ok) = (0, 0);
+    for s in steps.iter().step_by(stride) {
+        if let Some(held) = check(s) {
+            n += 1;
+            ok += held as usize;
+            if (n - ok) as f64 > most_failed {
+                return None;
+            }
+        }
+    }
+    Some((n, ok))
 }
 
 /// Each step of `target` is the distance between consecutive points of
@@ -302,16 +324,13 @@ fn whole_distance_rows(
     // Most columns are ruled out on a sample of single steps first: each
     // step must be the distance to within the chainage's rounding.
     let stride = (steps.len() / SAMPLE_STEPS).max(1);
-    let (n, ok) = steps
-        .iter()
-        .step_by(stride)
-        .filter(|&&(a, b)| known(a) && known(b))
-        .fold((0, 0), |(n, ok), &(a, b)| {
+    let (n, ok) = sample_steps(steps, stride, config.min_match - 0.05, |&(a, b)| {
+        (known(a) && known(b)).then(|| {
             // Points that stay put prove nothing.
             let dt = (t[b] - t[a]).abs();
-            let near = dt >= 1.0 && (dt - step_distance(a, b)).abs() <= 1.0 + coords;
-            (n + 1, ok + near as usize)
-        });
+            dt >= 1.0 && (dt - step_distance(a, b)).abs() <= 1.0 + coords
+        })
+    })?;
     if n < MIN_STRETCH || (ok as f64) < (config.min_match - 0.05) * n as f64 {
         return None;
     }
