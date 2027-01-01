@@ -541,7 +541,15 @@ pub fn format_number_digits(c: f64, digits: usize) -> String {
     }
     let magnitude = c.abs().log10().floor() as i32;
     if !(-4..=14).contains(&magnitude) {
-        return format!("{c:.*e}", digits.saturating_sub(1));
+        // 2.61e-5, not 2.61000e-5: the zeros are padding.
+        let s = format!("{c:.*e}", digits.saturating_sub(1));
+        return match s.split_once('e') {
+            Some((mantissa, exponent)) if mantissa.contains('.') => {
+                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                format!("{mantissa}e{exponent}")
+            }
+            _ => s,
+        };
     }
     let decimals = (digits as i32 - 1 - magnitude).clamp(0, 17) as usize;
     let s = format!("{c:.decimals$}");
@@ -555,6 +563,13 @@ pub fn format_number_digits(c: f64, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exponents_without_padding_zeros() {
+        assert_eq!(format_number(2.61e-5), "2.61e-5");
+        assert_eq!(format_number(4.226_81e-6), "4.22681e-6");
+        assert_eq!(format_number(3e-7), "3e-7");
+    }
 
     fn v(i: usize) -> Expr {
         Expr::Var(i)

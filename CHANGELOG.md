@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Numbers written with an exponent lose their padding zeros (`2.61e-5`, not `2.61000e-5`), and a scan cut by `--time-limit` says how to search the columns it left.
 - GeoJSON: `.geojson` files are read, a row per feature with its properties as columns and `longitude` and `latitude` for points ([#474](https://github.com/dabupr/regrex/issues/474)).
 - A header cell with a line break (`"unit⏎price"`, as spreadsheets wrap a name) stays one cell instead of being taken for a title line, and the column is named `unit price`; exports still use the file's own name ([#472](https://github.com/dabupr/regrex/issues/472)).
 - Durations written in parts (`1h 25m`, `2h`, `45m`, `1 h 5 min`, `3d 4h`) are read as minutes, not as free text ([#471](https://github.com/dabupr/regrex/issues/471)).

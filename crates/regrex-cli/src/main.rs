@@ -679,7 +679,8 @@ fn partial_text(table: &Table, stopped: &[usize]) -> String {
     }
     let names: Vec<&str> = stopped.iter().map(|&c| table.names[c].as_str()).collect();
     format!(
-        "\nTime limit reached: not searched to the end: {}\n",
+        "\nTime limit reached: not searched to the end: {}\n\
+         They may still have a formula: give more time, or search some of them alone with --columns.\n",
         names.join(", ")
     )
 }
