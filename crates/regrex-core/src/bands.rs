@@ -116,24 +116,29 @@ fn banded(
     }
     let ys: Vec<f64> = points.iter().map(|p| p.1).collect();
     let coef = crate::sums::least_squares(&columns, &ys)?;
+    // `0 * x` and `1 * max(...)` are left out (#511).
     let build = |coef: &[f64]| {
-        let mut e = Expr::binary(BinaryOp::Mul, Expr::Const(coef[1]), Expr::Var(c));
+        let mut terms: Vec<Expr> = Vec::new();
+        if coef[1] != 0.0 {
+            terms.push(times(coef[1], Expr::Var(c)));
+        }
         for (&t, &k) in breaks.iter().zip(&coef[2..]) {
             let hinge = Expr::binary(
                 BinaryOp::Max,
                 Expr::binary(BinaryOp::Sub, Expr::Var(c), Expr::Const(t)),
                 Expr::Const(0.0),
             );
-            e = Expr::binary(
-                BinaryOp::Add,
-                e,
-                Expr::binary(BinaryOp::Mul, Expr::Const(k), hinge),
-            );
+            if k != 0.0 {
+                terms.push(times(k, hinge));
+            }
         }
         if coef[0] != 0.0 {
-            e = Expr::binary(BinaryOp::Add, e, Expr::Const(coef[0]));
+            terms.push(Expr::Const(coef[0]));
         }
-        e
+        terms
+            .into_iter()
+            .reduce(|a, b| Expr::binary(BinaryOp::Add, a, b))
+            .unwrap_or(Expr::Const(0.0))
     };
     // Each number as short as the points allow.
     let holds = |coef: &[f64]| {
@@ -144,6 +149,8 @@ fn banded(
             (e.eval_row(&row, &[]) - py).abs() <= t
         })
     };
+    let y_size = ys.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let x_size = points.iter().fold(0.0f64, |m, p| m.max(p.0.abs()));
     let mut coef = coef;
     if !holds(&coef) {
         return None;
@@ -151,9 +158,8 @@ fn banded(
     for i in 0..coef.len() {
         let original = coef[i];
         for digits in 0..6 {
-            let candidate = if i == 0
-                && original.abs() < 1e-6 * ys.iter().fold(0.0f64, |m, v| m.max(v.abs()))
-            {
+            let size = if i == 0 { 1.0 } else { x_size };
+            let candidate = if original.abs() * size < 1e-6 * y_size {
                 0.0
             } else {
                 round_significant(original, digits + 1)
@@ -166,6 +172,15 @@ fn banded(
         }
     }
     Some(build(&coef))
+}
+
+/// `k * e`, or `e` alone when `k` is 1.
+fn times(k: f64, e: Expr) -> Expr {
+    if k == 1.0 {
+        e
+    } else {
+        Expr::binary(BinaryOp::Mul, Expr::Const(k), e)
+    }
 }
 
 /// Least-squares line `(intercept, slope)` through the points.
@@ -237,6 +252,26 @@ mod tests {
             "0.1 * income + 0.1 * max(income - 20000, 0) + 0.15 * max(income - 60000, 0)"
         );
         assert_eq!(m.len(), 80);
+    }
+
+    #[test]
+    fn overtime_is_one_hinge_alone() {
+        // overtime = max(hours - 40, 0), not `0 * hours + 1 * max(...)`.
+        let hours: Vec<f64> = (0..60).map(|i| f64::from(20 + (i * 7) % 36)).collect();
+        let overtime: Vec<f64> = hours.iter().map(|h| (h - 40.0).max(0.0)).collect();
+        let table = Table {
+            names: vec!["hours".into(), "overtime".into()],
+            columns: vec![hours, overtime],
+            decimals: vec![Some(0), Some(0)],
+            ..Table::default()
+        };
+        let rows: Vec<usize> = (0..60).collect();
+        let (e, m) = bands(&table, &[0], 1, &rows, &ScanConfig::default()).expect("bands");
+        assert_eq!(
+            e.display_with(&table.names).to_string(),
+            "max(hours - 40, 0)"
+        );
+        assert_eq!(m.len(), 60);
     }
 
     #[test]

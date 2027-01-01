@@ -12,8 +12,8 @@ and check it on the new file, without searching again:
 $ regrex check examples/data/tax_change.csv --report invoices-report.json
 examples/data/tax_change.csv: 60 rows, formulas of invoices-report.json
 
-  missing_columns discount_pct = 100 - 100 * net / subtotal   (no numeric column "discount_pct")
   missing_columns subtotal = price * quantity   (no numeric column "subtotal")
+  missing_columns net = 0.01 * subtotal * (100 - discount_pct)   (no numeric column "subtotal", "discount_pct")
   worse           vat = 0.21 * net   60% of rows (was 98%)
       row 4: 3.09 instead of 6.49 (used 0.1 instead of 0.21)
       row 5: 6.72 instead of 14.11 (used 0.1 instead of 0.21)
@@ -52,15 +52,15 @@ The same formulas can repair a file. `examples/data/invoices_gaps.csv` is the in
 $ regrex fill examples/data/invoices_gaps.csv --report invoices-report.json --overwrite --json
 [
   {
-    "column": "discount_pct",
-    "formula": "100 - 100 * net / subtotal",
+    "column": "subtotal",
+    "formula": "price * quantity",
     "filled": 0,
     "breaks": 0,
     "replaced": 0
   },
   {
-    "column": "subtotal",
-    "formula": "price * quantity",
+    "column": "net",
+    "formula": "0.01 * subtotal * (100 - discount_pct)",
     "filled": 0,
     "breaks": 0,
     "replaced": 0
@@ -100,8 +100,8 @@ $ regrex fill examples/data/invoices_gaps.csv --report invoices-report.json --ov
 $ regrex check repaired.csv --report invoices-report.json
 repaired.csv: 60 rows, formulas of invoices-report.json
 
-  holds           discount_pct = 100 - 100 * net / subtotal   100% of rows (was 100%)
   holds           subtotal = price * quantity   100% of rows (was 100%)
+  holds           net = 0.01 * subtotal * (100 - discount_pct)   100% of rows (was 100%)
   holds           vat = 0.21 * net   98% of rows (was 98%)
       row 42: 29.97 instead of 62.94 (used 0.1 instead of 0.21)
   holds           total = net + vat   100% of rows (was 98%)

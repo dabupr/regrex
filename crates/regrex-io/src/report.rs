@@ -1048,7 +1048,8 @@ pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<Eq
                 .filter(|&j| same[j] == Some(i))
                 .map(|j| EquivalentJson {
                     column: table.names[derived[j].target].clone(),
-                    formula: derived[j].formula_text.clone(),
+                    formula: regrex_core::solved_form_text(table, &derived[i], &derived[j])
+                        .unwrap_or_else(|| derived[j].formula_text.clone()),
                 })
                 .collect();
             forms.extend(solved_forms(table, derived, i));
