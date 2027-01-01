@@ -443,9 +443,12 @@ function renderPreview(all: boolean) {
   ui.previewMore.onclick = () => renderPreview(!all);
   const numeric = new Set(info.columns.map((c) => c.name));
   const readAs = new Map(info.columns.map((c) => [c.name, c.read_as]));
+  // "net (EUR)" in the file is the numeric column net.
+  const byHeader = new Map(info.columns.filter((c) => c.header).map((c) => [c.header!, c.name]));
   const role = roles();
   const head = el("tr", {}, el("th", { class: "text" }, "#"));
-  for (const col of shown) {
+  for (const header of shown) {
+    const col = byHeader.get(header) ?? header;
     if (!numeric.has(col)) {
       const kind = info.categories.includes(col) ? `text, ${role.get(col) ?? "category"}` : "text, skipped";
       head.append(el("th", { class: "text colhead", style: `--col: ${columnColor(col)}` }, col, el("span", { class: "kind" }, kind)));
@@ -454,14 +457,16 @@ function renderPreview(all: boolean) {
     const as = readAs.get(col);
     const r = role.get(col);
     const kind = as ?? (r && r !== "measurement" ? `number, ${r}` : "number");
-    head.append(el("th", { class: "colhead", style: `--col: ${columnColor(col)}` }, el("label", {}, columnBox(col), col), el("span", { class: "kind" }, kind)));
+    head.append(el("th", { class: "colhead", style: `--col: ${columnColor(col)}` }, el("label", {}, columnBox(col), header), el("span", { class: "kind" }, kind)));
   }
   const rows = info.preview.map((cells, i) =>
     el(
       "tr",
       { "data-row": String(i + 1) },
       el("td", { class: "rownum" }, String(i + 1)),
-      ...shown.map((col) => el("td", numeric.has(col) ? {} : { class: "text" }, cells[info.header.indexOf(col)] ?? "")),
+      ...shown.map((header) =>
+        el("td", numeric.has(byHeader.get(header) ?? header) ? {} : { class: "text" }, cells[info.header.indexOf(header)] ?? ""),
+      ),
     ),
   );
   ui.preview.replaceChildren(el("thead", {}, head), el("tbody", {}, ...rows));

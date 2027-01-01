@@ -363,3 +363,12 @@ test("a saved report with spaces and brackets in column names is checked again",
   await expect(page.locator(".rechecked > li").first()).toContainText("line total = unit price * qty (pcs)");
   await expect(page.locator(".rechecked > li").first()).not.toContainText("cannot read");
 });
+
+test("a column with its unit in the header is shown as a number to tick, not as skipped text", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 20 }, (_, i) => `${i + 1},${(i * 7) % 9 + 1},${(i + 1) * ((i * 7) % 9 + 1)}`).join("\n");
+  await open(page, "lines.csv", `Order no,Qty,Line total (€)\n${rows}\n`);
+  const head = page.locator("#preview thead th").filter({ hasText: "Line total (€)" });
+  await expect(head).not.toContainText("skipped");
+  await expect(head.getByRole("checkbox")).toBeChecked();
+});

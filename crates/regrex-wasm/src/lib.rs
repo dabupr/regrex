@@ -138,6 +138,10 @@ struct ColumnInfo<'a> {
     /// Whether every present value is larger than the one before (as in a
     /// row number or an ID).
     increasing: bool,
+    /// Its header in the file when that is not `name`: `net (EUR)` for
+    /// `net`, read with its unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    header: Option<&'a str>,
 }
 
 /// Different values counted in [`ColumnInfo::distinct`]: enough to tell
@@ -448,6 +452,11 @@ impl Dataset {
                         .map(|(_, how)| how.as_str()),
                     distinct: distinct(values, MAX_DISTINCT),
                     increasing: increasing(values),
+                    header: self
+                        .loaded
+                        .header_position(name)
+                        .map(|i| self.loaded.header[i].as_str())
+                        .filter(|h| h != name),
                 })
                 .collect(),
             skipped: &self.loaded.skipped,
