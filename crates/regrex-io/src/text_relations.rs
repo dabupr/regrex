@@ -198,6 +198,9 @@ const PART_SLACK: f64 = 10.0;
 const MAX_CHARACTERS: usize = 12;
 /// Segments of a code looked at.
 const MAX_SEGMENTS: usize = 10;
+/// Characters other than digits a code may have and still be compared as
+/// its number (`L1`, `No. 7`, `#12`).
+const MAX_NUMBER_LABEL: usize = 4;
 
 /// A piece of a code: a character at a position, the first characters,
 /// or a segment between separators.
@@ -234,8 +237,13 @@ impl Part {
 }
 
 /// The number written in `s`: all of it, or its only run of digits
-/// (`L1` → 1, `01` → 1); `None` when it has none or several.
+/// (`L1` → 1, `01` → 1, `No. 7` → 7); `None` when it has none or several,
+/// or when the digits are a detail of a longer text (`Thor (Earth-616)`),
+/// which many different texts share.
 fn number_in(s: &str) -> Option<u64> {
+    if s.chars().filter(|c| !c.is_ascii_digit()).count() > MAX_NUMBER_LABEL {
+        return None;
+    }
     let mut runs = s
         .split(|c: char| !c.is_ascii_digit())
         .filter(|r| !r.is_empty());
@@ -817,6 +825,41 @@ mod tests {
             found.contains(&"line = character 1 of lock, as numbers".to_string()),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn a_number_inside_a_long_text_is_not_compared() {
+        // Many names end in the same universe, `(Earth-616)`: the 616 of a
+        // name and of a link are the same on most rows, without one being
+        // a part of the other.
+        let rows: Vec<Vec<String>> = (0..400)
+            .map(|i| {
+                let earth = if i % 10 == 0 { 1610 } else { 616 };
+                // Words without digits, repeating at other rates: neither
+                // column sets the other.
+                let word = |k: usize| -> String {
+                    [k % 26, k / 26 % 26]
+                        .iter()
+                        .map(|&c| char::from(b'a' + c as u8))
+                        .collect()
+                };
+                let name = format!("Hero {} (Earth-{earth})", word(i % 53));
+                let slug = format!("/Hero_{}_(Earth-{earth})", word(i % 71 + 100));
+                vec![name, slug]
+            })
+            .collect();
+        let refs: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        let slices: Vec<&[&str]> = refs.iter().map(Vec::as_slice).collect();
+        let mut l = loaded(&["name", "urlslug"], &slices);
+        l.categories = vec!["name".into(), "urlslug".into()];
+        let found: Vec<String> = text_relations(&l)
+            .iter()
+            .map(|r| format!("{} = {}", r.column, r.formula))
+            .collect();
+        assert!(!found.iter().any(|f| f.contains("as numbers")), "{found:?}");
     }
 
     #[test]
