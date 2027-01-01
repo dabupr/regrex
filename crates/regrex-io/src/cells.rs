@@ -84,7 +84,8 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
     }
 
     // Times, dates, both. Day-first (15/10/2026) unless the cells say
-    // otherwise.
+    // otherwise. Seasons (`2011-12`, `2012-13`) look like months but are
+    // two years.
     let stamps = |day_first: bool| -> Vec<Option<Stamp>> {
         cells
             .iter()
@@ -104,8 +105,9 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
             .count()
     };
     // Counted in full only when one of the two reads enough of the cells.
-    let either = reads_enough(&|s| parse_stamp(s, true).is_some())
-        || reads_enough(&|s| parse_stamp(s, false).is_some());
+    let either = !seasons(cells)
+        && (reads_enough(&|s| parse_stamp(s, true).is_some())
+            || reads_enough(&|s| parse_stamp(s, false).is_some()));
     let (by_day, by_month) = if either {
         (read(true), read(false))
     } else {
@@ -362,6 +364,25 @@ fn parse_clock(s: &str) -> Option<f64> {
     Some(sign * (hours * 60.0 + minutes + seconds / 60.0))
 }
 
+/// Whether every cell is a season written as two years, the second one
+/// shortened (`2011-12`, `1999/00`): not a month.
+fn seasons(cells: &[&str]) -> bool {
+    let mut any = false;
+    for s in cells.iter().filter(|s| !is_missing(s)) {
+        let Some((a, b)) = s.trim().split_once(['-', '/']) else {
+            return false;
+        };
+        let (Ok(y), Ok(next)) = (a.parse::<u32>(), b.parse::<u32>()) else {
+            return false;
+        };
+        if a.len() != 4 || b.len() != 2 || next != (y + 1) % 100 {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
@@ -389,6 +410,22 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
         .split(['-', '/', '.', ' ', ','])
         .filter(|p| !p.is_empty())
         .collect();
+    if parts.len() == 2 {
+        // A month: `1958-03`, `2020/11`, `Mar 1958`, `March 2020`, read as
+        // its first day.
+        let (y, m) = if let Some(m) = month_name(parts[0]) {
+            (parts[1], m)
+        } else if parts[0].len() == 4 && parts[1].len() == 2 && !s.contains([' ', ',', '.']) {
+            (parts[0], number(parts[1])?)
+        } else {
+            return None;
+        };
+        let y = (y.len() == 4).then(|| number(y)).flatten()?;
+        if !(1..=12).contains(&m) || !(1000..=9999).contains(&y) {
+            return None;
+        }
+        return Some(days_from_civil(y, m, 1));
+    }
     if parts.len() != 3 {
         return None;
     }
@@ -469,6 +506,24 @@ mod tests {
         assert_eq!(r.values[0], Some(days_from_civil(2026, 2, 1) as f64));
         let r = read(&["01/02/2026", "01/13/2026"]).unwrap();
         assert_eq!(r.values[0], Some(days_from_civil(2026, 1, 2) as f64));
+    }
+
+    #[test]
+    fn months_are_read_as_their_first_day_and_seasons_are_not() {
+        let r = read(&["1958-03", "1958-04", "2020/11"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![
+                Some(days_from_civil(1958, 3, 1) as f64),
+                Some(days_from_civil(1958, 4, 1) as f64),
+                Some(days_from_civil(2020, 11, 1) as f64),
+            ]
+        );
+        let r = read(&["Mar 1958", "April 1958"]).unwrap();
+        assert_eq!(r.values[1], Some(days_from_civil(1958, 4, 1) as f64));
+        // Two years, the second shortened: seasons, not December 2011.
+        assert!(read(&["2010-11", "2011-12", "2012-13"]).is_none_or(|r| !r.timestamp));
+        assert!(read(&["2011-12", "2011-11"]).is_some_and(|r| r.timestamp));
     }
 
     #[test]

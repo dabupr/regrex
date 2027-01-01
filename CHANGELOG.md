@@ -92,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Months written as `1958-03`, `2020/11`, `Mar 1958` or `March 2020` are read as dates (their first day) instead of text, so monthly series are put in order of them; seasons (`2010-11`, `2011-12`) stay text ([#539](https://github.com/dabupr/regrex/issues/539)).
+
 - A long constant fitted on a sample is written with fewer digits when that matches at least as many rows: Our World in Data's CO₂ table gives `cement_co2_per_capita = 1000000 * cement_co2 / population` instead of `1000162 * …`, on more rows. Not for whole-number columns, where half a unit lets a much shorter constant through ([#535](https://github.com/dabupr/regrex/issues/535)).
 - A sum of two columns is found when both parts rank below columns that look like the total: `raptor_total = raptor_offense + raptor_defense` in FiveThirtyEight's RAPTOR ratings (before, only a trend), `Women = Total - Men` in recent-grads. A column is also taken as an input when it follows what one of the inputs already taken leaves ([#536](https://github.com/dabupr/regrex/issues/536)).
 
