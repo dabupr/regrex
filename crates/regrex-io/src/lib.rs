@@ -806,6 +806,11 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
         Some(rest) => (rest.trim(), true),
         None => (s, false),
     };
+    // Per mille: `3.6 ‰` is 0.0036.
+    let (s, per_mille) = match s.strip_suffix('\u{2030}') {
+        Some(rest) if !percent => (rest.trim(), true),
+        _ => (s, false),
+    };
     // A minus sign before the currency sign: -$12.50.
     let (s, minus) = match s.strip_prefix('-') {
         Some(rest) if rest.starts_with(|c: char| "€$£¥".contains(c)) => (rest, true),
@@ -859,9 +864,17 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
             .count() as u32,
         None => 0,
     };
+    // `5.048E+03` is written to the unit, `4.63e-03` to 5 decimals.
+    if let Some(e) = normalized.find(['e', 'E']) {
+        let exponent: i32 = normalized[e + 1..].parse().ok()?;
+        decimals = (decimals as i32 - exponent).clamp(0, 30) as u32;
+    }
     let value = if percent {
         decimals += 2;
         value / 100.0
+    } else if per_mille {
+        decimals += 3;
+        value / 1000.0
     } else {
         value
     };
@@ -1444,6 +1457,10 @@ mod tests {
     #[test]
     fn negative_amounts_in_brackets_or_before_a_currency_sign() {
         assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        assert_eq!(parse_number_with("3.6 \u{2030}", false), Some((0.0036, 4)));
+        // Scientific notation: written to the unit, or to 5 decimals.
+        assert_eq!(parse_number_with("5.048E+03", false), Some((5048.0, 0)));
+        assert_eq!(parse_number_with("4.63e-03", false), Some((0.00463, 5)));
         // The typeset minus sign (U+2212).
         assert_eq!(parse_number_with("\u{2212}5%", false), Some((-0.05, 2)));
         assert_eq!(parse_number_with("\u{2212}12.5", false), Some((-12.5, 1)));

@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Numbers in scientific notation get the decimals they are written to (`5.048E+03` to the unit, `4.63e-03` to 5 decimals), so their rounding is allowed for; `‰` is read as a thousandth ([#475](https://github.com/dabupr/regrex/issues/475)).
+- Columns named by a single letter no longer give a plain formula a law's name (`b = c / a` as "Bandwidth from the gain-bandwidth product") ([#476](https://github.com/dabupr/regrex/issues/476)).
 - MCP `check_units` takes a formula with its column (`v = d / t`), the unit given for `v` being the one expected; and a confidence reason says `holds on 99.9% of 5000 rows`, not `100%`, when some rows break.
 - Numbers written with an exponent lose their padding zeros (`2.61e-5`, not `2.61000e-5`), and a scan cut by `--time-limit` says how to search the columns it left.
 - GeoJSON: `.geojson` files are read, a row per feature with its properties as columns and `longitude` and `latitude` for points ([#474](https://github.com/dabupr/regrex/issues/474)).
