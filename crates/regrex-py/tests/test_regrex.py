@@ -420,6 +420,16 @@ def test_a_pandas_index_of_dates_is_a_column():
     assert list(model.feature_names_in_) == ["visits"]
 
 
+def test_durations_of_whole_days_are_days():
+    pd = pytest.importorskip("pandas")
+    # end - start of two dates is days, not 1440 * days (#591).
+    start = pd.date_range("2024-01-01", periods=30, freq="3D")
+    days = [i % 7 + 1 for i in range(30)]
+    df = pd.DataFrame({"days": days, "dur": [pd.Timedelta(days=d) for d in days]})
+    found = {d["column"]: d["formula"] for d in regrex.scan(df)["derived"]}
+    assert found.get("dur") == "days", found
+
+
 def test_pandas_durations_are_minutes():
     # A Timedelta column was left out (#513).
     pd = pytest.importorskip("pandas")

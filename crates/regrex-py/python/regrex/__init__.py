@@ -326,6 +326,10 @@ def _values(column: Any) -> "list[float]":
         missing = column != column
         minutes = column.astype("timedelta64[ns]").astype("int64").astype("float64") / 6e10
         minutes[missing] = float("nan")
+        filled = minutes[~missing]
+        if filled.size and (filled % 1440 == 0).all():
+            # Whole days are days, as `7 days` in a file (#591).
+            minutes = minutes / 1440
         return minutes.tolist()
     if dtype is not None and getattr(dtype, "kind", "O") == "M":
         # Dates as scan reads them: days since 1970-01-01, or minutes since
@@ -431,6 +435,27 @@ def _path(path: Any) -> str:
     return os.path.expanduser(os.fspath(path))
 
 
+def _is_duration(v: Any) -> bool:
+    return getattr(v, "total_seconds", None) is not None and not hasattr(v, "year")
+
+
+def _column_texts(cells: "list[Any]") -> "list[str]":
+    """A column's cells as a file would hold them. Dates stored as midnight
+    timestamps are dates, and durations of whole days are days (`7 days`,
+    not `168:00:00`, which reads as minutes) (#591)."""
+    filled = [v for v in cells if not _is_missing(v)]
+    if filled and all(_is_duration(v) for v in filled):
+        if all(v.total_seconds() % 86400 == 0 for v in filled):
+            return [
+                "" if _is_missing(v) else f"{int(v.total_seconds() // 86400)} days"
+                for v in cells
+            ]
+    texts = [_cell_text(v) for v in cells]
+    if texts and any(texts) and all(t == "" or t.endswith(" 00:00:00") for t in texts):
+        texts = [t[:-9] for t in texts]
+    return texts
+
+
 def _cell_text(v: Any) -> str:
     """A cell as a CSV file would hold it: empty when missing."""
     if v is None or type(v).__name__ in ("NAType", "NaTType"):
@@ -471,11 +496,7 @@ def _text_rows(data: Any, ignore: Sequence[str], units: Optional[Mapping[str, st
         column = data[n]
         to_list = getattr(column, "to_list", None)
         cells = to_list() if to_list is not None else list(column)
-        texts = [_cell_text(v) for v in cells]
-        # Dates stored as midnight timestamps are dates, as a file has them.
-        if texts and all(t == "" or t.endswith(" 00:00:00") for t in texts) and any(texts):
-            texts = [t[:-9] for t in texts]
-        values.append(texts)
+        values.append(_column_texts(cells))
     units = units or {}
     header = [f"{n} ({units[n]})" if n in units else n for n in names]
     rows = [list(r) for r in zip(*values)]
@@ -505,10 +526,7 @@ def _all_text(data: Any):
     for column in columns:
         to_list = getattr(column, "to_list", None) or getattr(column, "tolist", None)
         cells = to_list() if to_list is not None else list(column)
-        texts = [_cell_text(v) for v in cells]
-        if texts and any(texts) and all(t == "" or t.endswith(" 00:00:00") for t in texts):
-            texts = [t[:-9] for t in texts]
-        values.append(texts)
+        values.append(_column_texts(cells))
     lengths = {len(v) for v in values}
     if len(lengths) > 1:
         raise ValueError(
