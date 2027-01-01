@@ -227,10 +227,20 @@ class Description(_Description, total=False):
 
 def _table(data: Any) -> Any:
     """``data`` as a table this module reads: a polars LazyFrame is
-    collected, and a Series (pandas or polars) becomes a one-column frame."""
+    collected, a PyArrow Table or RecordBatch and a DuckDB relation become
+    a pandas frame (or columns of values without pandas), and a Series
+    (pandas or polars) becomes a one-column frame."""
     kind = type(data).__name__
+    module = type(data).__module__
     if kind == "LazyFrame" and hasattr(data, "collect"):
         return data.collect()
+    if module.startswith("pyarrow") and kind in ("Table", "RecordBatch"):
+        try:
+            return _table(data.to_pandas())
+        except ImportError:
+            return data.to_pydict()
+    if module.startswith("duckdb") and hasattr(data, "df"):
+        return _table(data.df())
     if kind == "Series" and hasattr(data, "to_frame"):
         data = data.to_frame()
         kind = "DataFrame"

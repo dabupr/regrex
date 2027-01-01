@@ -411,6 +411,20 @@ def test_pandas_durations_are_minutes():
     assert {"column": "dur", "read_as": "times as minutes"} in report["converted_columns"]
 
 
+def test_arrow_tables_and_duckdb_relations():
+    # Both failed with "Index must either be string or integer" (#517).
+    pa = pytest.importorskip("pyarrow")
+    qty = [1 + (i * 7) % 19 for i in range(50)]
+    price = [2.5 + (i * 13) % 40 for i in range(50)]
+    table = pa.table({"qty": qty, "price": price, "total": [q * p for q, p in zip(qty, price)]})
+    for data in (table, table.to_batches()[0]):
+        report = regrex.scan(data)
+        assert [(d["column"], d["formula"]) for d in report["derived"]] == [("total", "qty * price")]
+    duckdb = pytest.importorskip("duckdb")
+    rel = duckdb.sql("select i as qty, i * 0.5 + 1 as price, i * (i * 0.5 + 1) as total from range(1, 60) t(i)")
+    assert regrex.scan(rel)["derived"][0]["formula"] == "qty * price"
+
+
 def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
     gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
     report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])
