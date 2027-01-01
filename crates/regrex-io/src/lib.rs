@@ -575,6 +575,9 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if s.is_empty() {
         return None;
     }
+    if let Some(plain) = plain_number(s) {
+        return Some(plain);
+    }
     // Accounts write a negative amount in brackets: (396.83) is -396.83.
     let (s, bracketed) = match s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
         Some(inner) => (inner.trim(), true),
@@ -644,6 +647,24 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
         value
     };
     Some((if bracketed || minus { -value } else { value }, decimals))
+}
+
+/// A number written plainly (`-12.50`, `7`): a sign, digits and at most one
+/// dot, read without the copies the other ways of writing a number need.
+/// `None` for anything else, which [`parse_number_with`] reads.
+fn plain_number(s: &str) -> Option<(f64, u32)> {
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(s).as_bytes();
+    let dot = digits.iter().position(|&b| b == b'.');
+    let (whole, fraction) = match dot {
+        Some(i) => (&digits[..i], &digits[i + 1..]),
+        None => (digits, &digits[..0]),
+    };
+    let all_digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+    if whole.len() + fraction.len() == 0 || !all_digits(whole) || !all_digits(fraction) {
+        return None;
+    }
+    let value: f64 = s.parse().ok()?;
+    value.is_finite().then_some((value, fraction.len() as u32))
 }
 
 /// Spaces that group the thousands of a number.
@@ -771,17 +792,18 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
+        let mut non_empty = 0;
         let parsed: Vec<Option<(f64, u32)>> = cells
             .iter()
             .map(|s| {
                 if cells::is_missing(s) {
                     None
                 } else {
+                    non_empty += 1;
                     parse_number_with(s, comma_decimal)
                 }
             })
             .collect();
-        let non_empty = cells.iter().filter(|s| !cells::is_missing(s)).count();
         let numeric = parsed.iter().filter(|p| p.is_some()).count();
         // `speed (m/s)` is the column `speed`, in metres per second.
         let (name, mut unit) = regrex_core::units::split_header(header_name);

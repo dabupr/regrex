@@ -38,7 +38,8 @@ test("on a phone the reason of a suspicious row is in view", async ({ page }) =>
 
 test("a formula says how many rows of the file it could not check", async ({ page }) => {
   const lines = ["a,b,c"];
-  for (let i = 1; i <= 40; i++) lines.push(i % 10 === 0 ? `${i},,${i}` : `${i},${i * 3},${i * 4}`);
+  // c is empty on 4 rows: c = 4 * a can't be checked there.
+  for (let i = 1; i <= 40; i++) lines.push(i % 10 === 0 ? `${i},${i * 3},` : `${i},${i * 3},${i * 4}`);
   await page.goto("./");
   await page.locator("#file").setInputFiles({ name: "gaps.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
   await page.getByRole("button", { name: "Find derived columns" }).click();
