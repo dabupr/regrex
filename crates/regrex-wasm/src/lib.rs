@@ -1195,7 +1195,14 @@ mod tests {
 
     #[test]
     fn formulas_as_shown_read_back_with_any_column_names() {
-        let names = ["unit price", "qty (pcs)", "stats.b", "qty", "line total", "2020"];
+        let names = [
+            "unit price",
+            "qty (pcs)",
+            "stats.b",
+            "qty",
+            "line total",
+            "2020",
+        ];
         let row = [4.0, 3.0, 10.0, 7.0, 12.0, 1.0];
         let eval = |t: &str| parse_shown(t, &names).unwrap().eval_row(&row, &[]);
         assert_eq!(eval("line total / qty (pcs)"), 4.0);
