@@ -1159,7 +1159,10 @@ fn describe_a_table_with_no_numbers() {
     let csv = "name,city\nAnna,Girona\nJoan,Vic\n";
     let (ok, stdout, stderr) = regrex_with_input(&["describe", "-"], csv.as_bytes());
     assert!(ok, "{stderr}");
-    assert!(stdout.starts_with("-: 2 rows, 2 columns"), "{stdout}");
+    assert!(
+        stdout.starts_with("standard input: 2 rows, 2 columns"),
+        "{stdout}"
+    );
     // A scan still says there is nothing to search.
     let (ok, _, stderr) = regrex_with_input(&["scan", "-"], csv.as_bytes());
     assert!(!ok);

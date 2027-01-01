@@ -304,6 +304,15 @@ fn usage_hint(e: &clap::Error, args: &[String]) -> Option<String> {
     }
 }
 
+/// How a file is named in a report: `-` is standard input.
+fn shown(path: &std::path::Path) -> String {
+    if path == std::path::Path::new("-") {
+        "standard input".to_string()
+    } else {
+        path.display().to_string()
+    }
+}
+
 /// Reads the file (and the `--with` file), telling on stderr how the rows
 /// of the two files were matched.
 fn load(file: &FileArgs) -> Result<regrex_io::Opened, String> {
@@ -347,7 +356,12 @@ pub(crate) fn check_report(
     report: &std::path::Path,
 ) -> Result<regrex_io::recheck::RecheckReport, String> {
     let saved = read_report(report)?;
-    regrex_io::recheck::recheck(source, loaded, &saved, &report.display().to_string())
+    let name = if report == std::path::Path::new("-") {
+        "the report on standard input".to_string()
+    } else {
+        shown(report)
+    };
+    regrex_io::recheck::recheck(source, loaded, &saved, &name)
 }
 
 /// The most formulas per column a scan may look for.
@@ -747,7 +761,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let joined = opened.joined.as_ref();
             let table = &loaded.table;
             let columns = own_names(table, &columns)?;
-            let name = file.file.display().to_string();
+            let name = shown(&file.file);
             let stopped: Vec<usize>;
             let export_json: Option<serde_json::Value>;
             let mut report = if quick {
@@ -948,7 +962,7 @@ fn run(cli: Cli) -> Result<(), String> {
             for w in &own.warnings {
                 println!("Warning: {w}");
             }
-            let name = file.file.display().to_string();
+            let name = shown(&file.file);
             let mut report = output::ScanReport::new(&name, loaded, std::slice::from_ref(&found))
                 .with_tolerance(tolerance);
             // Only the formula asked about.
@@ -970,7 +984,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Check { file, report, .. } => {
             let report = report.ok_or("give --formula or --report")?;
             let opened = load(&file)?;
-            let r = check_report(&file.file.display().to_string(), &opened.loaded, &report)?;
+            let r = check_report(&shown(&file.file), &opened.loaded, &report)?;
             if file.json {
                 println!("{}", r.to_json());
             } else {
@@ -1025,7 +1039,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Describe { file } => {
             let opened = load_with(&file, regrex_io::open::open_any)?;
             let d = regrex_io::describe::Description::new(
-                &file.file.display().to_string(),
+                &shown(&file.file),
                 &opened.loaded,
                 opened.joined.as_ref(),
             );
