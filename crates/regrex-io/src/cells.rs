@@ -408,6 +408,48 @@ struct Stamp {
 pub(crate) const DATES_NOTE: &str = "dates as days since 1970-01-01";
 /// How a column of times (or durations) without dates is read.
 pub(crate) const TIMES_NOTE: &str = "times as minutes";
+/// `value` of a column read as `read_as`, written as the file writes it:
+/// `14:15` for times read as minutes, `2024-03-01` (with the time, when
+/// there is one) for dates read as days or minutes since 1970. `None` for
+/// other columns.
+pub fn written_as_read(value: f64, read_as: &str) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    let clock = |minutes: i64| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    let date = |days: i64| {
+        // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day:02}")
+    };
+    let v = value.round() as i64;
+    match read_as {
+        TIMES_NOTE => Some(format!(
+            "{}{}",
+            if v < 0 { "-" } else { "" },
+            clock(v.abs())
+        )),
+        DATES_NOTE => Some(date(v)),
+        DATE_TIMES_NOTE => {
+            let (days, minutes) = (v.div_euclid(1440), v.rem_euclid(1440));
+            Some(if minutes == 0 {
+                date(days)
+            } else {
+                format!("{} {}", date(days), clock(minutes))
+            })
+        }
+        _ => None,
+    }
+}
+
 /// How a column of dates with times is read.
 pub(crate) const DATE_TIMES_NOTE: &str = "dates and times as minutes since 1970-01-01";
 
@@ -678,6 +720,24 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn values_are_written_back_as_dates_and_times() {
+        assert_eq!(written_as_read(855.0, TIMES_NOTE).as_deref(), Some("14:15"));
+        assert_eq!(
+            written_as_read(1530.0, TIMES_NOTE).as_deref(),
+            Some("25:30")
+        );
+        assert_eq!(
+            written_as_read(19_783.0, DATES_NOTE).as_deref(),
+            Some("2024-03-01")
+        );
+        assert_eq!(
+            written_as_read(19_783.0 * 1440.0 + 615.0, DATE_TIMES_NOTE).as_deref(),
+            Some("2024-03-01 10:15")
+        );
+        assert_eq!(written_as_read(3.0, "numbers in km"), None);
+    }
+
     use super::*;
 
     fn read(cells: &[&str]) -> Option<Reading> {

@@ -2096,6 +2096,17 @@ impl ScanReport {
                     .collect();
                 let _ = write!(known, "\n  {:width$}   also: {}", "", forms.join(", "));
             }
+            // Dates and times as the file writes them, not as minutes or days.
+            let read_as = self
+                .converted_columns
+                .iter()
+                .find(|c| c.column == d.column)
+                .map(|c| c.read_as.as_str());
+            let value = |v: f64| {
+                read_as
+                    .and_then(|how| crate::cells::written_as_read(v, how))
+                    .unwrap_or_else(|| format_number(v))
+            };
             let why = |x: &ExceptionJson| {
                 x.diagnosis
                     .as_ref()
@@ -2107,8 +2118,8 @@ impl ScanReport {
                     s,
                     "   exception: row {} is {}, formula gives {}{}",
                     only.row,
-                    format_number(only.actual),
-                    format_number(only.expected),
+                    value(only.actual),
+                    value(only.expected),
                     why(only)
                 );
                 if !known.is_empty() {
@@ -2145,8 +2156,8 @@ impl ScanReport {
                         s,
                         "\n      row {}: {} instead of {}{}",
                         x.row,
-                        format_number(x.actual),
-                        format_number(x.expected),
+                        value(x.actual),
+                        value(x.expected),
                         why(x)
                     );
                 }
