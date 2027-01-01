@@ -1677,6 +1677,37 @@ fn tighter_constants(
     best
 }
 
+/// The main formula and the one for the rows that break it, as one: the
+/// larger or the smaller of the two on each row. A billable weight is the
+/// parcel's weight or its volume weight, whichever is larger
+/// (`max(weight_kg, 0.0002 * volume_cm3)`), and no other column tells
+/// which (#595). `None` unless that holds on `config.min_match` of the rows.
+fn max_of_formulas(
+    table: &Table,
+    target: usize,
+    found: &DerivedColumn,
+    other: &Expr,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    if !other.has_vars() || !found.formula.has_vars() {
+        return None;
+    }
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for op in [BinaryOp::Max, BinaryOp::Min] {
+        let both = Expr::binary(op, found.formula.clone(), other.clone());
+        let m = matching_rows(&both, table, rows, y, &tolerance);
+        let better = best.as_ref().is_none_or(|(_, b)| m.len() > b.len());
+        if (m.len() as f64) >= config.min_match * rows.len() as f64 && better {
+            best = Some((both, m));
+        }
+    }
+    let (both, m) = best?;
+    (m.len() > found.matched).then(|| derived(table, target, both, rows, &m))
+}
+
 fn collect_constants(e: &Expr, out: &mut Vec<f64>) {
     match e {
         Expr::Const(c) => out.push(*c),
@@ -2225,6 +2256,9 @@ fn explain_column_inner(
         if let Some((other, other_rows)) =
             best_formula(table, &candidates_cols, target, &found.exceptions, config)
         {
+            if let Some(both) = max_of_formulas(table, target, &found, &other, &rows, config) {
+                return Some(both);
+            }
             let split = split_rule(table, target, &matched, &other_rows);
             // Without a rule that tells the rows apart, only a formula as
             // simple as the main one is believable.
@@ -6028,6 +6062,37 @@ pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_larger_of_two_formulas() {
+        // A billable weight: the weight or the volume weight, whichever is
+        // larger (#595).
+        let n = 60;
+        let mut state = 7u64;
+        let mut next = |lo: f64, hi: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (lo + (hi - lo) * ((state >> 11) as f64 / (1u64 << 53) as f64)).round()
+        };
+        let (mut w, mut v, mut b) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..n {
+            let (weight, volume) = (next(1.0, 20.0), next(5000.0, 100_000.0));
+            w.push(weight);
+            v.push(volume);
+            b.push((weight.max(volume / 5000.0) * 10.0).round() / 10.0);
+        }
+        let table = Table {
+            names: vec!["weight".into(), "volume".into(), "billable".into()],
+            columns: vec![w, v, b],
+            decimals: vec![Some(0), Some(0), Some(1)],
+            ..Table::default()
+        };
+        let found = explain_column(&table, 2, &ScanConfig::default());
+        let found = found.expect("a formula for billable");
+        assert_eq!(found.formula_text, "max(0.0002 * volume, weight)");
+        assert_eq!(found.matched, n);
+    }
 
     /// `columns` random whole numbers from 1 to 99 on 200 rows, then
     /// `total = c3 + c7`.
