@@ -535,12 +535,26 @@ fn parse_stamp(s: &str, day_first: bool) -> Option<Stamp> {
     let s = s.trim();
     // Kibana writes `Oct 15, 2026 @ 14:24:47.000`.
     let s = s.replacen(" @ ", " ", 1);
-    let s = s.as_str();
+    let (s, pm) = strip_meridiem(&s);
+    // `8:15 PM`: hours 1 to 12, then 12 AM is midnight and 12 PM noon.
+    let hours24 = |minutes: f64| match pm {
+        None => Some(minutes),
+        Some(pm) => {
+            let hours = (minutes / 60.0).floor();
+            if !(1.0..=12.0).contains(&hours) {
+                return None;
+            }
+            Some(minutes - 60.0 * (hours - hours % 12.0) + if pm { 720.0 } else { 0.0 })
+        }
+    };
     if let Some(minutes) = parse_clock(s) {
         return Some(Stamp {
             days: None,
-            minutes: Some(minutes),
+            minutes: Some(hours24(minutes)?),
         });
+    }
+    if pm.is_some() && !s.contains(':') {
+        return None;
     }
     // Split the date from the time at a `T` or the last space.
     let (date, time) = match s.find('T').filter(|&i| i >= 8) {
@@ -555,7 +569,7 @@ fn parse_stamp(s: &str, day_first: bool) -> Option<Stamp> {
         None => None,
         Some(t) => {
             let (clock, offset) = split_offset(t.trim())?;
-            Some(parse_clock(clock)? - offset)
+            Some(hours24(parse_clock(clock)?)? - offset)
         }
     };
     Some(Stamp {
@@ -579,6 +593,21 @@ fn split_offset(t: &str) -> Option<(&str, f64)> {
         }
     }
     Some((t, 0.0))
+}
+
+/// `s` without an `AM` or `PM` at its end (`8:15 pm`, `8:15PM`, `8:15 p.m.`),
+/// and whether it was `PM`; `None` when there was neither.
+fn strip_meridiem(s: &str) -> (&str, Option<bool>) {
+    let lower = s.to_ascii_lowercase();
+    for (suffix, pm) in [("a.m.", false), ("p.m.", true), ("am", false), ("pm", true)] {
+        if lower.ends_with(suffix) {
+            let rest = s[..s.len() - suffix.len()].trim_end();
+            if rest.ends_with(|c: char| c.is_ascii_digit()) {
+                return (rest, Some(pm));
+            }
+        }
+    }
+    (s, None)
 }
 
 /// `H:MM`, `HH:MM:SS` or `HH:MM:SS.fff`, as minutes. Hours may go past 23
@@ -766,6 +795,14 @@ mod tests {
         assert_eq!(parse_clock("1:24.857"), Some(1.0 + 24.857 / 60.0));
         assert_eq!(parse_clock("1:24"), Some(84.0));
         assert_eq!(parse_clock("1:75.5"), None);
+        let minutes = |s: &str| parse_stamp(s, false).and_then(|s| s.minutes);
+        assert_eq!(minutes("8:15 AM"), Some(495.0));
+        assert_eq!(minutes("8:15 pm"), Some(1215.0));
+        assert_eq!(minutes("12:05 AM"), Some(5.0));
+        assert_eq!(minutes("12:05 PM"), Some(725.0));
+        assert_eq!(minutes("13:05 PM"), None);
+        let stamp = parse_stamp("03/01/2024 8:15 PM", false).unwrap();
+        assert_eq!((stamp.days, stamp.minutes), (Some(19_783), Some(1215.0)));
     }
 
     use super::*;
