@@ -919,7 +919,15 @@ def fill(
     """Like :func:`fill_file`, for a DataFrame, a mapping of column name to
     values or a list of records: the same ``columns``, ``changes`` and
     repaired ``header`` and ``rows`` (as text, written the way each column
-    writes its values). Nothing is changed in ``data``."""
+    writes its values), and ``data``: a repaired copy of ``data`` of the
+    same kind (a pandas or polars DataFrame, a mapping or a list of
+    records), with numbers where the column holds numbers. Nothing is
+    changed in ``data`` itself.
+
+    >>> out = regrex.fill(df)          # doctest: +SKIP
+    >>> repaired = out["data"]         # doctest: +SKIP
+    """
+    original = data
     data = _table(data)
     text = None
     if isinstance(report, (str, os.PathLike)):
@@ -928,7 +936,79 @@ def fill(
     elif report is not None:
         text = json.dumps(report)
     header, rows = _all_text(data)
-    return json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
+    result = json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
+    repaired = _repaired(original, data, result)
+    if repaired is not None:
+        result["data"] = repaired
+    return result
+
+
+def _cell(text: str, like: Any) -> Any:
+    """A filled cell's text as a value like ``like``, another value of its
+    column: a number for a column of numbers, else the text."""
+    if isinstance(like, bool) or not isinstance(like, (int, float)) and not (
+        hasattr(like, "dtype") and getattr(like.dtype, "kind", "") in "iuf"
+    ):
+        return text
+    try:
+        value = float(text)
+    except ValueError:
+        return text
+    if isinstance(like, int) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _repaired(original: Any, data: Any, result: Dict[str, Any]) -> Any:
+    """A copy of ``original`` with the cells ``result`` changed, or ``None``
+    for a kind of table it cannot copy."""
+    changes = result.get("changes", [])
+    header = result.get("header", [])
+    if len(changes) < result.get("changes_total", 0):
+        return None
+    kind = type(data).__name__
+    module = type(data).__module__
+    if kind == "DataFrame" and module.startswith("pandas"):
+        out = original.to_frame() if type(original).__name__ == "Series" else original
+        out = out.copy()
+        for c in changes:
+            j = header.index(c["column"])
+            column = out.iloc[:, j]
+            like = next((v for v in column if v == v and v is not None), None)
+            value = _cell(c["after"], like) if like is not None else c["after"]
+            if column.dtype.kind in "iu" and isinstance(value, float):
+                out[out.columns[j]] = column.astype(float)
+            elif column.dtype.kind in "iuf" and isinstance(value, str):
+                out[out.columns[j]] = column.astype(object)
+            out.iloc[c["row"] - 1, j] = value
+        return out
+    if kind == "DataFrame" and module.startswith("polars"):
+        columns = {name: data[name].to_list() for name in data.columns}
+        for c in changes:
+            name = data.columns[header.index(c["column"])]
+            values = columns[name]
+            like = next((v for v in values if v is not None and v == v), None)
+            values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
+        return type(data)(columns, schema=data.schema, strict=False)
+    if isinstance(original, Mapping):
+        out = {k: list(v) for k, v in original.items()}
+        keys = list(out)
+        for c in changes:
+            values = out[keys[header.index(c["column"])]]
+            like = next((v for v in values if v is not None and v == v), None)
+            values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
+        return out
+    if isinstance(original, list) and all(isinstance(r, Mapping) for r in original):
+        out = [dict(r) for r in original]
+        for c in changes:
+            row = out[c["row"] - 1]
+            like = next(
+                (r.get(c["column"]) for r in original if r.get(c["column"]) is not None),
+                None,
+            )
+            row[c["column"]] = _cell(c["after"], like) if like is not None else c["after"]
+        return out
+    return None
 
 
 def describe_file(

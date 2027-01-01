@@ -122,6 +122,24 @@ def test_fill_a_dataframe_like_its_file():
         regrex.fill_file("no-such-file.csv")
 
 
+def test_fill_gives_back_a_repaired_copy_of_the_data():
+    pd = pytest.importorskip("pandas")
+    path = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
+    frame = pd.read_csv(path)
+    out = regrex.fill(frame)
+    repaired = out["data"]
+    assert isinstance(repaired, pd.DataFrame)
+    assert frame.isna().sum().sum() > repaired.isna().sum().sum()
+    for c in out["changes"]:
+        assert repaired[c["column"]].iloc[c["row"] - 1] == pytest.approx(float(c["after"]))
+    assert repaired.dtypes.to_dict() == frame.dtypes.to_dict()
+    records = frame.to_dict("records")
+    fixed = regrex.fill(records)["data"]
+    c = out["changes"][0]
+    assert fixed[c["row"] - 1][c["column"]] == pytest.approx(float(c["after"]))
+    assert math.isnan(records[c["row"] - 1][c["column"]]), "the data itself is left as it is"
+
+
 def test_errors_are_value_errors():
     with pytest.raises(ValueError, match="unknown unit"):
         regrex.search({"x": [1.0, 2.0]}, [1.0, 2.0], units={"x": "parsecs"}, target_unit="m")
