@@ -324,3 +324,19 @@ test("a saved report opened as a table says what it is and where it goes", async
   await expect(page.getByRole("alert")).toContainText("invoices.regrex.json is a report saved by Regrex, not a table.");
   await expect(page.getByRole("alert")).toContainText("Check the formulas of a saved report");
 });
+
+test("column names with spaces and brackets keep one card per relation", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const p = (i * 7) % 23 + 1;
+    const q = (i * 5) % 11 + 1;
+    return `${p},${q},${i === 20 ? p * q + 7 : p * q}`;
+  }).join("\n");
+  await open(page, "lines.csv", `unit price,qty (pcs),line total\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#summary")).toContainText("1 formula found", { timeout: 60000 });
+  const card = page.locator("#cards article");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("line total = unit price * qty (pcs)");
+  await expect(card).toContainText("Also 2 other forms of the same relation");
+});
