@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The order of the rows (a month 1 to 60) no longer gets a curve of fitted constants that only matches it within its ±0.5, such as `Month = -0.1 * max(0, Interest - 67.3) - 0.464 * Interest + 61.58` in a loan table.
+
 - A loan's payment over a number of years paid monthly is found: `monthly_payment = principal * annual_rate / 12 / (1 - (1 + annual_rate / 12)^(-(12 * years)))` ([#584](https://github.com/dabupr/regrex/issues/584)).
 
 - The interest of a loan is found as a share of the balance the month before, `Interest = 0.05 / 12 * previous Balance`, instead of a fitted curve of the balance and the month; a formula with fitted constants also gives way to a link to the rows before that holds as often, such as `Balance = previous Balance - Principal` ([#567](https://github.com/dabupr/regrex/issues/567)).

@@ -2480,8 +2480,15 @@ fn has_constant(e: &Expr) -> bool {
     }
 }
 
+/// Median error above which a curve for the order of the rows only holds
+/// within their rounding: see [`carried_over_instead`].
+const ORDER_FIT_ERROR: f64 = 0.05;
+
 /// `found`, or the value of one of its inputs on the previous row when
-/// that gives every step (`start_balance = previous end_balance`, #545).
+/// that gives every step (`start_balance = previous end_balance`, #545),
+/// a share of a column on the row before (#567) or another link to the
+/// rows before for a formula of fitted constants; none for a curve of
+/// the order of the rows that only holds within its rounding.
 fn carried_over_instead(
     table: &Table,
     target: usize,
@@ -2491,6 +2498,24 @@ fn carried_over_instead(
     found: Option<DerivedColumn>,
 ) -> Option<DerivedColumn> {
     let d = found?;
+    // The order of the rows (a month 1 to 60) matched by a curve of
+    // fitted constants only within its ±0.5 is a coincidence of a
+    // measurement that moves steadily along it, not its formula.
+    let order = profile
+        .columns
+        .get(target)
+        .is_some_and(|p| p.role == crate::profile::Role::Order);
+    if order
+        && !d.steps
+        && table.decimals.get(target).copied().flatten() == Some(0)
+        && crate::confidence::fitted_constants(&d.formula) >= 2
+    {
+        let y = &table.columns[target];
+        let rows: Vec<usize> = (0..table.n_rows()).filter(|&r| y[r].is_finite()).collect();
+        if crate::linear::median_error(&d.formula, table, &rows, y) > ORDER_FIT_ERROR {
+            return None;
+        }
+    }
     // A formula with fitted constants may stand for a share of a column
     // on the row before (#567).
     if !d.steps && !d.copy && crate::confidence::fitted_constants(&d.formula) > 0 {
@@ -7204,6 +7229,8 @@ mod tests {
         };
         assert_eq!(text(2).as_deref(), Some("0.079 / 12 * previous Balance"));
         assert_eq!(text(4).as_deref(), Some("previous Balance - Principal"));
+        // Nor is the month a curve of the interest within its ±0.5.
+        assert_eq!(text(0), None);
     }
 
     #[test]
