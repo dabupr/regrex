@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- No near miss restates a formula found over the same columns (`m3 = (m2 + 0.001) / ratio23` next to `ratio23 = m2 / m3`) ([#489](https://github.com/dabupr/regrex/issues/489)).
 - A formula that uses a 0/1 column (`member` read from TRUE/FALSE) is also said per case when both read simpler: `final = -0.1 * price * (member - 10)` adds `that is: 0.9 * price when member = 1, else price`, and `derived[].when` gets `otherwise` ([#488](https://github.com/dabupr/regrex/issues/488)).
 - Python `fill(df)` also returns `data`: a repaired copy of the DataFrame (pandas or polars, same dtypes), dict of columns or list of records, with numbers where the column holds numbers ([#485](https://github.com/dabupr/regrex/issues/485)).
 - `regrex fill -o` refuses an output name that is not `.csv`, `.tsv` or `.txt` (it wrote CSV text into `out.xlsx`) and says the name to use; `.tsv` writes tabs, and a file with decimal commas is written with `;` between cells ([#484](https://github.com/dabupr/regrex/issues/484)).

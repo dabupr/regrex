@@ -764,7 +764,26 @@ pub fn scan_detailed(
         }
     }
     drop_rounded_restatements(table, &mut out.derived);
+    drop_restated_near_misses(&out.derived, &mut out.near_misses);
     out
+}
+
+/// Leaves out a near miss over the same columns as a formula found: it
+/// states the same relation, worse (`m3 = (m2 + 0.001) / ratio23` next to
+/// `ratio23 = m2 / m3`).
+fn drop_restated_near_misses(derived: &[DerivedColumn], near_misses: &mut Vec<NearMiss>) {
+    let columns = |inputs: &[usize], target: usize| {
+        let mut c = inputs.to_vec();
+        c.push(target);
+        c.sort_unstable();
+        c.dedup();
+        c
+    };
+    let found: Vec<Vec<usize>> = derived
+        .iter()
+        .map(|d| columns(&d.inputs, d.target))
+        .collect();
+    near_misses.retain(|m| !found.contains(&columns(&m.inputs, m.target)));
 }
 
 /// Leaves out a formula for a whole-number column that only holds once

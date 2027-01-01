@@ -1010,6 +1010,24 @@ fn fill_solves_a_formula_for_an_input_with_empty_cells() {
 }
 
 #[test]
+fn no_near_miss_restates_a_formula_found() {
+    // `m2 = m3 * ratio23` holds (ratio23 rounded to 4 decimals); `m3 = (m2 +
+    // 0.001) / ratio23`, the same relation worse, is no near miss.
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/ratio_near_miss.csv", "--json"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let found: Vec<&str> = report["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["formula"].as_str().unwrap())
+        .collect();
+    assert!(found.contains(&"m3 * ratio23"), "{found:?}");
+    let misses = report["near_misses"].as_array().map_or(0, Vec::len);
+    assert_eq!(misses, 0, "{}", report["near_misses"]);
+}
+
+#[test]
 fn a_formula_with_a_yes_no_column_is_said_per_case() {
     let dir = std::env::temp_dir().join("regrex-when-otherwise");
     std::fs::create_dir_all(&dir).unwrap();
