@@ -225,14 +225,19 @@ pub fn recheck(
         };
         // A column written in another case in this file (`vat` saved,
         // `VAT` now) is that column.
-        let aliases: Vec<(String, usize)> = match parse_template(plain, &names) {
+        // Names with spaces or brackets (`qty (pcs)`) read as one.
+        let written = plain;
+        let (plain, with) = crate::shown::with_placeholders(plain, &names);
+        let shown: Vec<&str> = with.iter().map(String::as_str).collect();
+        let plain = plain.as_str();
+        let aliases: Vec<(String, usize)> = match parse_template(plain, &shown) {
             Ok((_, unknown)) => unknown
                 .iter()
                 .filter_map(|u| column_ignoring_case(&names, u).map(|c| (u.clone(), c)))
                 .collect(),
             Err(_) => Vec::new(),
         };
-        let mut extended = names.clone();
+        let mut extended = shown.clone();
         extended.extend(aliases.iter().map(|(a, _)| a.as_str()));
         let map: Vec<usize> = (0..names.len())
             .chain(aliases.iter().map(|&(_, c)| c))
@@ -254,7 +259,7 @@ pub fn recheck(
             }
         };
         let mut found = check_formula(table, target, &expr, &config);
-        found.formula_text = plain.to_string();
+        found.formula_text = written.to_string();
         apply_rounding(table, &mut found);
         let ratio = if found.checked == 0 {
             0.0
@@ -325,14 +330,17 @@ pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColum
                 .trim(),
             None => s.formula.trim(),
         };
-        let Ok((expr, unknown)) = parse_template(plain, &names) else {
+        let written = plain;
+        let (plain, with) = crate::shown::with_placeholders(plain, &names);
+        let shown: Vec<&str> = with.iter().map(String::as_str).collect();
+        let Ok((expr, unknown)) = parse_template(&plain, &shown) else {
             continue;
         };
         if !unknown.is_empty() {
             continue;
         }
         let mut found = check_formula(table, target, &expr, &config);
-        found.formula_text = plain.to_string();
+        found.formula_text = written.to_string();
         apply_rounding(table, &mut found);
         if found.checked > 0 && found.matched as f64 >= BROKEN_SHARE * found.checked as f64 {
             out.push(found);

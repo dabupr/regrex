@@ -443,9 +443,12 @@ function renderPreview(all: boolean) {
   ui.previewMore.onclick = () => renderPreview(!all);
   const numeric = new Set(info.columns.map((c) => c.name));
   const readAs = new Map(info.columns.map((c) => [c.name, c.read_as]));
+  // "net (EUR)" in the file is the numeric column net.
+  const byHeader = new Map(info.columns.filter((c) => c.header).map((c) => [c.header!, c.name]));
   const role = roles();
   const head = el("tr", {}, el("th", { class: "text" }, "#"));
-  for (const col of shown) {
+  for (const header of shown) {
+    const col = byHeader.get(header) ?? header;
     if (!numeric.has(col)) {
       const kind = info.categories.includes(col) ? `text, ${role.get(col) ?? "category"}` : "text, skipped";
       head.append(el("th", { class: "text colhead", style: `--col: ${columnColor(col)}` }, col, el("span", { class: "kind" }, kind)));
@@ -453,15 +456,18 @@ function renderPreview(all: boolean) {
     }
     const as = readAs.get(col);
     const r = role.get(col);
-    const kind = as ?? (r && r !== "measurement" ? `number, ${r}` : "number");
-    head.append(el("th", { class: "colhead", style: `--col: ${columnColor(col)}` }, el("label", {}, columnBox(col), col), el("span", { class: "kind" }, kind)));
+    // A count such as a quantity of 1 to 9 is a "code" to the engine: say what it sees.
+    const kind = as ?? (r === "code" ? "number, few values" : r && r !== "measurement" ? `number, ${r}` : "number");
+    head.append(el("th", { class: "colhead", style: `--col: ${columnColor(col)}` }, el("label", {}, columnBox(col), header), el("span", { class: "kind" }, kind)));
   }
   const rows = info.preview.map((cells, i) =>
     el(
       "tr",
       { "data-row": String(i + 1) },
       el("td", { class: "rownum" }, String(i + 1)),
-      ...shown.map((col) => el("td", numeric.has(col) ? {} : { class: "text" }, cells[info.header.indexOf(col)] ?? "")),
+      ...shown.map((header) =>
+        el("td", numeric.has(byHeader.get(header) ?? header) ? {} : { class: "text" }, cells[info.header.indexOf(header)] ?? ""),
+      ),
     ),
   );
   ui.preview.replaceChildren(el("thead", {}, head), el("tbody", {}, ...rows));
@@ -2054,14 +2060,14 @@ function renderRechecked(r: RecheckReport) {
   ui.recheckedTitle.textContent = `Formulas of ${r.report}`;
   const from = r.report_file ? `, found in ${r.report_file},` : "";
   ui.recheckedSummary.textContent =
-    `The ${r.checks.length} formulas of the saved report${from} checked on this file as they were written, without searching: ` +
+    `${r.checks.length === 1 ? "The formula" : `The ${r.checks.length} formulas`} of the saved report${from} checked on this file as they were written, without searching: ` +
     `${count("holds")} still ${verb(count("holds"), "holds", "hold")}, ` +
     `${count("worse")} ${verb(count("worse"), "holds", "hold")} on fewer rows, ` +
     `${count("broken")} ${verb(count("broken"), "is", "are")} broken` +
     (count("missing_columns")
       ? `, ${count("missing_columns")} ${verb(count("missing_columns"), "uses", "use")} columns this file does not have`
       : "") +
-    (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from their text` : "") +
+    (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from ${verb(count("not_checkable"), "its", "their")} text` : "") +
     "." +
     (r.tolerance ? ` Rows match within ${100 * r.tolerance} % of their value, as in the report.` : "");
   // What needs a look first: broken, then fewer rows, then the rest.

@@ -6,9 +6,10 @@
 //! - JSON lines (`.ndjson`, `.jsonl`): one object per line;
 //! - an object of columns: `{"net": [10, 20], "vat": [2.1, 4.2]}`;
 //! - an array of arrays whose first row holds the column names;
-//! - pandas' `split` shape, `{"columns": [...], "data": [[...], ...]}`, and
-//!   its `index` shape, an object of rows: `{"0": {"net": 10}, ...}`;
-//! - any of these under a single key, such as `{"data": [...]}`.
+//! - any of these under a single key, such as `{"data": [...]}`;
+//! - what pandas' `to_json` writes: an object of columns, each an object of
+//!   rows by index (the default), an object of rows by index, or
+//!   `{"columns": [...], "data": [[...]]}` (`orient="split"`).
 //!
 //! Nested objects become columns named with dots (`price.net`). Columns
 //! appear in the order they are first seen.
@@ -71,18 +72,25 @@ fn from_value(value: Value) -> Result<Rows, LoadError> {
                     .collect();
                 return Ok((header, rows));
             }
-            // pandas' `to_json(orient="index")`: an object of rows.
-            // Rows have the same names; a wrapper's parts ({"meta": ...,
-            // "data": ...}) don't.
-            let same_names = |a: &Value, b: &Value| match (a, b) {
-                (Value::Object(a), Value::Object(b)) => {
-                    a.len() == b.len() && a.keys().all(|k| b.contains_key(k))
+            // A wrapper such as {"data": {"net": [...], ...}}.
+            if map.len() == 1 {
+                if let Some(Value::Object(inner)) = map.values().next() {
+                    if !inner.is_empty() && inner.values().all(|v| v.is_object() || v.is_array()) {
+                        let (_, inner) = map.into_iter().next().expect("one key");
+                        return from_value(inner);
+                    }
                 }
-                _ => false,
+            }
+            // pandas' `to_json()` (columns of rows by index) and
+            // `orient="index"` (rows of columns): objects of plain values.
+            // A web API's parts ({"meta": ..., "data": {"items": ...}}) hold
+            // objects and arrays, and are looked into below.
+            let plain = |v: &Value| {
+                v.as_object()
+                    .is_some_and(|m| m.values().all(|c| !c.is_object() && !c.is_array()))
             };
-            let first = map.values().next().cloned().unwrap_or(Value::Null);
-            if map.len() > 1 && map.values().all(|v| same_names(v, &first)) {
-                return from_array(map.into_iter().map(|(_, v)| v).collect());
+            if !map.is_empty() && map.values().all(plain) {
+                return from_keyed(map);
             }
             if map.values().all(Value::is_array) && map.len() > 1 {
                 return from_columns(map);
@@ -206,6 +214,47 @@ fn from_array(items: Vec<Value>) -> Result<Rows, LoadError> {
     Ok((header, rows))
 }
 
+/// Whether every key reads as a row index: `0`, `1`, `17`.
+fn index_keys<'a>(mut keys: impl Iterator<Item = &'a String>) -> bool {
+    keys.all(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An object of objects, as pandas writes a table: columns, each an object
+/// of rows by index (`orient="columns"`, the default), or rows by index,
+/// each an object of columns (`orient="index"`). Outer keys that read as
+/// row numbers are rows; so are they when the inner ones don't and there
+/// are more outer keys than inner ones.
+fn from_keyed(map: Map<String, Value>) -> Result<Rows, LoadError> {
+    let inner: Vec<&Map<String, Value>> = map.values().filter_map(Value::as_object).collect();
+    let inner_keys = inner.iter().flat_map(|m| m.keys());
+    let outer_rows = index_keys(map.keys())
+        || (!index_keys(inner_keys)
+            && map.len() > inner.iter().map(|m| m.len()).max().unwrap_or(0));
+    if outer_rows {
+        return from_array(map.into_iter().map(|(_, v)| v).collect());
+    }
+    // Columns: the rows in the order their index first appears.
+    let mut index: Vec<&String> = Vec::new();
+    for m in &inner {
+        for k in m.keys() {
+            if !index.contains(&k) {
+                index.push(k);
+            }
+        }
+    }
+    let header: Vec<String> = map.keys().cloned().collect();
+    let rows = index
+        .iter()
+        .map(|k| {
+            inner
+                .iter()
+                .map(|m| m.get(*k).map(cell).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    Ok((header, rows))
+}
+
 fn from_columns(map: Map<String, Value>) -> Result<Rows, LoadError> {
     let header: Vec<String> = map.keys().cloned().collect();
     let columns: Vec<Vec<Value>> = map
@@ -267,6 +316,34 @@ mod tests {
             rows(r#"[{"net": 10, "vat": 2.1}, {"net": 20.5, "vat": null, "note": "x"}]"#);
         assert_eq!(header, ["net", "vat", "note"]);
         assert_eq!(data, [vec!["10", "2.1", ""], vec!["20.5", "", "x"]]);
+    }
+
+    #[test]
+    fn pandas_to_json_shapes() {
+        let expected = (
+            vec!["a".to_string(), "b".to_string()],
+            vec![
+                vec!["1".to_string(), "3".to_string()],
+                vec!["2".to_string(), "4".to_string()],
+            ],
+        );
+        let same = |text: &str| {
+            let (header, data) = rows(text);
+            assert_eq!((header, data), expected, "{text}");
+        };
+        // orient="columns", the default of DataFrame.to_json.
+        same(r#"{"a": {"0": 1, "1": 2}, "b": {"0": 3, "1": 4}}"#);
+        // orient="index".
+        same(r#"{"0": {"a": 1, "b": 3}, "1": {"a": 2, "b": 4}}"#);
+        // orient="split".
+        same(r#"{"columns": ["a", "b"], "index": [0, 1], "data": [[1, 3], [2, 4]]}"#);
+        // Row labels that are not numbers, in either orient.
+        let (header, data) =
+            rows(r#"{"x": {"r1": 1, "r2": 2, "r3": 5}, "y": {"r1": 3, "r2": 4, "r3": 6}}"#);
+        assert_eq!(header, ["x", "y"]);
+        assert_eq!(data.len(), 3);
+        let (header, data) = rows(r#"{"data": {"a": [1, 2], "b": [3, 4]}}"#);
+        assert_eq!((header, data), expected);
     }
 
     #[test]

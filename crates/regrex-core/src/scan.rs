@@ -527,6 +527,7 @@ pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColu
         }
     }
     drop_rounded_restatements(table, &mut found);
+    solve_for_the_result(table, config, &profile, &mut found);
     (found, stopped)
 }
 
@@ -563,12 +564,27 @@ pub fn explain_column_in(
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
     let explain = |config: &ScanConfig| {
         let go_on = || !config.search.stop.is_stopped();
-        explain_column_skipping(table, target, config, &skip)
-            .or_else(|| {
-                go_on()
-                    .then(|| crate::steps::explain_by_steps(table, target, config, profile, &skip))
-                    .flatten()
-            })
+        let found = explain_column_skipping(table, target, config, &skip);
+        // A formula of the row's own columns that leaves many rows to
+        // another one may be a link to the rows before (a record so far).
+        let steps = || crate::steps::explain_by_steps(table, target, config, profile, &skip);
+        let found = match found {
+            Some(d) if !explained_well(Some(&d)) && go_on() => {
+                Some(steps().filter(|s| explained_well(Some(s))).unwrap_or(d))
+            }
+            found => found,
+        };
+        // A rank among all rows (a leaderboard position).
+        let rank = || crate::steps::rank(table, target, config, profile, &skip);
+        let found = match found {
+            Some(d) if !explained_well(Some(&d)) && go_on() => {
+                Some(rank().filter(|s| explained_well(Some(s))).unwrap_or(d))
+            }
+            found => found,
+        };
+        found
+            .or_else(|| go_on().then(steps).flatten())
+            .or_else(|| go_on().then(rank).flatten())
             .or_else(|| {
                 go_on()
                     .then(|| {
@@ -685,8 +701,25 @@ pub fn explain_column_detailed_in(
     };
     let explain = |config: &ScanConfig| {
         let mut e = explain_column_events(table, target, config, &skip, &quiet);
+        // A formula of the row's own columns that leaves many rows to
+        // another one may be a link to the rows before (a record so far).
+        if e.found.as_ref().is_some_and(|d| !explained_well(Some(d)))
+            && !config.search.stop.is_stopped()
+        {
+            if let Some(s) = crate::steps::explain_by_steps(table, target, config, profile, &skip)
+                .filter(|s| explained_well(Some(s)))
+                .or_else(|| {
+                    crate::steps::rank(table, target, config, profile, &skip)
+                        .filter(|s| explained_well(Some(s)))
+                })
+            {
+                e.found = Some(s);
+                e.near_misses.clear();
+            }
+        }
         if e.found.is_none() && !config.search.stop.is_stopped() {
             e.found = crate::steps::explain_by_steps(table, target, config, profile, &skip)
+                .or_else(|| crate::steps::rank(table, target, config, profile, &skip))
                 .or_else(|| {
                     crate::regime::explain_by_regime(table, target, config, profile, &skip)
                 });
@@ -764,8 +797,127 @@ pub fn scan_detailed(
         }
     }
     drop_rounded_restatements(table, &mut out.derived);
+    solve_for_the_result(
+        table,
+        config,
+        &crate::profile::profile(table),
+        &mut out.derived,
+    );
     drop_restated_near_misses(&out.derived, &mut out.near_misses);
     out
+}
+
+/// A formula for a column with a few values (a discount of 0, 5 or 10 %,
+/// read as a regime or a flag) is turned around for the measurement it
+/// reads when that one has no formula of its own: the amount is the
+/// computed column, the discount an input (#436). Only when the formula,
+/// solved, holds on as many rows.
+fn solve_for_the_result(
+    table: &Table,
+    config: &ScanConfig,
+    profile: &crate::profile::Profile,
+    found: &mut [DerivedColumn],
+) {
+    use crate::profile::Role;
+    let explained: Vec<usize> = found.iter().map(|d| d.target).collect();
+    for d in found.iter_mut() {
+        let role = profile.columns.get(d.target).map(|p| p.role);
+        if !matches!(role, Some(Role::Regime | Role::Flag))
+            || d.copy
+            || d.steps
+            || d.regime.is_some()
+            || d.other.is_some()
+            || table.is_category(d.target)
+        {
+            continue;
+        }
+        // The measurement furthest right, as the report shows a relation.
+        let Some(&x) = d.inputs.iter().rev().find(|&&c| {
+            !explained.contains(&c)
+                && !table.is_category(c)
+                && profile
+                    .columns
+                    .get(c)
+                    .is_some_and(|p| p.role == Role::Measurement)
+        }) else {
+            continue;
+        };
+        let Some(solved) = crate::solve::solve_for(&d.formula, d.target, x) else {
+            continue;
+        };
+        let y = &table.columns[x];
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| {
+                y[r].is_finite()
+                    && d.inputs.iter().all(|&c| table.columns[c][r].is_finite())
+                    && table.columns[d.target][r].is_finite()
+            })
+            .collect();
+        let tolerance = row_tolerance(table, x, config);
+        let matched = matching_rows(&solved, table, &rows, y, &tolerance);
+        if matched.len() < d.matched
+            || (matched.len() as f64) < config.min_match * rows.len() as f64
+        {
+            continue;
+        }
+        *d = derived(table, x, solved, &rows, &matched);
+    }
+    found.sort_by_key(|d| d.target);
+    solve_for_the_left_out(table, config, found);
+}
+
+/// A formula that leaves out a column of another one's relation and only
+/// holds within its rounding (`people = 1.15 * bill / each` for a whole
+/// number, where the tip is 10, 15 or 20 %) gives way to that relation
+/// solved for it: `people = bill * (tip_pct + 100) / (100 * each)`.
+fn solve_for_the_left_out(table: &Table, config: &ScanConfig, found: &mut [DerivedColumn]) {
+    let plain = |d: &DerivedColumn| {
+        !d.copy && !d.steps && d.regime.is_none() && d.other.is_none() && d.within.is_none()
+    };
+    let targets: Vec<usize> = found.iter().map(|d| d.target).collect();
+    for i in 0..found.len() {
+        let d = &found[i];
+        if !plain(d) || d.formula.num_params() > 0 {
+            continue;
+        }
+        let t = d.target;
+        let y = &table.columns[t];
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| !d.exceptions.contains(&r) && y[r].is_finite())
+            .collect();
+        // Already exact, up to floating point: nothing left out.
+        let hair = |r: usize| 1e-9 * y[r].abs().max(1.0);
+        if matching_rows(&d.formula, table, &rows, y, &hair).len() == rows.len() {
+            continue;
+        }
+        let replacement = found.iter().filter(|e| {
+            e.target != t
+                && plain(e)
+                && explained_well(Some(e))
+                && e.inputs.contains(&t)
+                && d.inputs.iter().all(|c| e.inputs.contains(c) || *c == e.target)
+                // It reads a column the formula left out (the tip), a
+                // given one, not just a column computed from the same ones
+                // (`vat = gross - net` for `vat = 0.21 * net`).
+                && e.inputs.iter().any(|c| *c != t && !d.inputs.contains(c) && !targets.contains(c))
+        });
+        let mut best: Option<DerivedColumn> = None;
+        for e in replacement {
+            let Some(solved) = crate::solve::solve_for(&e.formula, e.target, t) else {
+                continue;
+            };
+            let all: Vec<usize> = (0..table.n_rows()).filter(|&r| y[r].is_finite()).collect();
+            let tolerance = row_tolerance(table, t, config);
+            let matched = matching_rows(&solved, table, &all, y, &tolerance);
+            if matched.len() >= d.matched && best.as_ref().is_none_or(|b| matched.len() > b.matched)
+            {
+                best = Some(derived(table, t, solved, &all, &matched));
+            }
+        }
+        if let Some(b) = best {
+            found[i] = b;
+        }
+    }
 }
 
 /// Leaves out a near miss over the same columns as a formula found: it
@@ -922,15 +1074,33 @@ pub fn find_copies(table: &Table, config: &ScanConfig) -> Vec<Option<DerivedColu
         if distinct_values(&table.columns[j], 3) < 3 || table.is_category(j) {
             continue;
         }
-        *slot = originals
-            .iter()
-            .find_map(|&i| copy_relation(table, i, j, config));
+        // The first original the column copies, as found one after the
+        // other; on a wide table, the originals are tried on all cores.
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+            *slot = originals
+                .par_iter()
+                .with_min_len(COPY_ORIGINALS_PER_TASK)
+                .find_map_first(|&i| copy_relation(table, i, j, config));
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            *slot = originals
+                .iter()
+                .find_map(|&i| copy_relation(table, i, j, config));
+        }
         if slot.is_none() {
             originals.push(j);
         }
     }
     out
 }
+
+/// Originals [`find_copies`] tries on one core at a time: a few
+/// microseconds each, too little to share out one by one.
+#[cfg(feature = "parallel")]
+const COPY_ORIGINALS_PER_TASK: usize = 32;
 
 /// `y = a * x + b` with `a` in [`COPY_SCALES`], when it holds in enough rows.
 fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Option<DerivedColumn> {
@@ -1212,6 +1382,11 @@ fn explain_column_inner(
     if distinct_values(y_all, 3) < 3 || table.is_category(target) {
         return None;
     }
+    // On a very wide table, a column no other column follows is left out
+    // before the search, which would take a second or more for each (#414).
+    if unrelated_in_wide_table(table, target) {
+        return None;
+    }
     let candidates_cols = select_inputs(table, target, config.max_inputs, skip);
     if candidates_cols.is_empty() {
         return None;
@@ -1329,6 +1504,75 @@ fn explain_column_inner(
             {
                 formula = abs;
                 matched = abs_rows;
+            }
+        }
+    }
+    // The larger or smaller of two columns, or a column held to a cap
+    // (`winning = max(bid_a, bid_b)`, `paid = min(claim, 500)`). Tried even
+    // after a match: `winning = bid_a + bid_b - losing` holds as well.
+    if !stopped() {
+        if let Some((pick, pick_rows)) =
+            larger_or_smaller(table, &candidates_cols, target, &rows, config)
+        {
+            let simpler =
+                pick_rows.len() >= matched.len() && pick.complexity() < formula.complexity();
+            // With a cap, the rows at the cap match whatever the column: the
+            // chance test looks at the others.
+            let (checked, held) = match &pick {
+                Expr::Binary(op, a, b)
+                    if matches!((&**a, &**b), (Expr::Var(_), Expr::Const(_))) =>
+                {
+                    let (Expr::Var(c), Expr::Const(cap)) = (&**a, &**b) else {
+                        unreachable!("checked")
+                    };
+                    let x = &table.columns[*c];
+                    let tolerance = row_tolerance(table, target, config);
+                    let off: Vec<usize> = rows
+                        .iter()
+                        .copied()
+                        .filter(|&r| (op.apply(x[r], *cap) - cap).abs() > tolerance(r))
+                        .collect();
+                    let held = pick_rows
+                        .iter()
+                        .filter(|r| off.binary_search(r).is_ok())
+                        .count();
+                    (off, held)
+                }
+                _ => (rows.clone(), pick_rows.len()),
+            };
+            if (simpler || more(pick_rows.len(), &pick, matched.len(), &formula))
+                && !matches_by_chance(table, target, config, &pick, &checked, held)
+            {
+                formula = pick;
+                matched = pick_rows;
+            }
+        }
+    }
+    // Bands of one column: a line that bends at a few break points (tax in
+    // bands of income).
+    if short(matched.len()) && !stopped() {
+        if let Some((banded, banded_rows)) =
+            crate::bands::bands(table, &candidates_cols, target, &rows, config)
+        {
+            if more(banded_rows.len(), &banded, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &banded, &rows, banded_rows.len())
+            {
+                formula = banded;
+                matched = banded_rows;
+            }
+        }
+    }
+    // Compounding over a number of periods held in a column (`principal *
+    // (1 + rate_pct / 100)^years`).
+    if short(matched.len()) && !stopped() {
+        if let Some((grown, grown_rows)) =
+            compounding(table, &candidates_cols, target, &rows, config)
+        {
+            if more(grown_rows.len(), &grown, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &grown, &rows, grown_rows.len())
+            {
+                formula = grown;
+                matched = grown_rows;
             }
         }
     }
@@ -1876,11 +2120,12 @@ fn matches_by_chance(
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     let predicted: Vec<f64> = sample
         .iter()
         .map(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             formula.eval_row(&row_values, &[])
         })
@@ -2346,11 +2591,14 @@ fn robust_constants(
     let n_params = shape.num_params();
     let y_all = &table.columns[target];
     let opts = crate::fit::FitOptions::default();
+    // Only the columns the shape reads are copied for a subset.
+    let read = formula_inputs(shape);
     let fit_on = |subset: &[usize]| -> Option<Vec<f64>> {
-        let columns: Vec<Vec<f64>> = table
-            .columns
-            .iter()
-            .map(|c| subset.iter().map(|&r| c[r]).collect())
+        let columns: Vec<Vec<f64>> = (0..table.columns.len())
+            .map(|c| match read.binary_search(&c) {
+                Ok(_) => subset.iter().map(|&r| table.columns[c][r]).collect(),
+                Err(_) => Vec::new(),
+            })
             .collect();
         let y: Vec<f64> = subset.iter().map(|&r| y_all[r]).collect();
         crate::fit::fit_params(shape, &columns, &y, &opts).map(|(p, _)| p)
@@ -2816,7 +3064,10 @@ fn search_rows(
     // search. Only plain exact ones: on a few rows, its longer fits, and
     // functions with fitted constants (`0.1 * (net - sin(net) / (net *
     // (net - 203)))`), are flukes.
-    if table.n_rows() <= LOCAL_SEARCH_ROWS && !results.iter().any(|c| c.exact) {
+    // Only when the first search came near: on a table without formulas
+    // the second search doubled the time for nothing.
+    let near = results.iter().any(|c| c.nmse <= LOCAL_SEARCH_NEAR);
+    if table.n_rows() <= LOCAL_SEARCH_ROWS && near && !results.iter().any(|c| c.exact) {
         search_config.local_search = true;
         if let Ok(more) = search(&x, &y, &search_config) {
             results.extend(more.into_iter().filter(|c| {
@@ -2832,6 +3083,10 @@ fn search_rows(
 
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
+
+/// How near (share of the target's variance left) the first search must
+/// come for the local search to be worth a second one.
+const LOCAL_SEARCH_NEAR: f64 = 0.05;
 
 /// Rows a column needs to be taken for a row number.
 const MIN_ROW_NUMBERS: usize = 20;
@@ -2922,6 +3177,152 @@ fn distinct_values_in(y: &[f64], rows: &[usize], limit: usize) -> usize {
 /// absolute value to be worth trying: otherwise `abs(a - b)` is `a - b` or
 /// `b - a`, which the enumeration already tries.
 const ABS_SIDE_SHARE: f64 = 0.05;
+
+/// `max(a, b)` or `min(a, b)` of two columns, or of a column and a cap
+/// the target holds on many rows (#440). The target must take each side on
+/// a fair share of the rows, or it is just a copy.
+fn larger_or_smaller(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let side = (ABS_SIDE_SHARE * rows.len() as f64).ceil() as usize;
+    let near = |r: usize, v: f64| (y[r] - v).abs() <= tolerance(r).max(1e-9 * v.abs());
+    let sides = |a: &dyn Fn(usize) -> f64, b: &dyn Fn(usize) -> f64| {
+        // Rows where the two differ and the target is one of them.
+        let (mut on_a, mut on_b) = (0, 0);
+        for &r in rows {
+            let (va, vb) = (a(r), b(r));
+            if (va - vb).abs() <= tolerance(r) {
+                continue;
+            }
+            if near(r, va) {
+                on_a += 1;
+            } else if near(r, vb) {
+                on_b += 1;
+            }
+        }
+        on_a >= side && on_b >= side
+    };
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    let mut consider = |e: Expr| {
+        let m = matching_rows(&e, table, rows, y, &tolerance);
+        if m.len() as f64 >= config.min_match * rows.len() as f64
+            && best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len())
+        {
+            best = Some((e, m));
+        }
+    };
+    for (i, &a) in cols.iter().enumerate() {
+        let xa = &table.columns[a];
+        for &b in &cols[i + 1..] {
+            let xb = &table.columns[b];
+            if !sides(&|r| xa[r], &|r| xb[r]) {
+                continue;
+            }
+            for op in [BinaryOp::Max, BinaryOp::Min] {
+                consider(Expr::binary(op, Expr::Var(a), Expr::Var(b)));
+            }
+        }
+        // A cap: the target's largest (for min) or smallest (for max) value.
+        let (lo, hi) = rows
+            .iter()
+            .map(|&r| y[r])
+            .filter(|v| v.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        for (op, cap) in [(BinaryOp::Min, hi), (BinaryOp::Max, lo)] {
+            if cap.is_finite() && sides(&|r| xa[r], &|_| cap) {
+                consider(Expr::binary(op, Expr::Var(a), Expr::Const(cap)));
+            }
+        }
+    }
+    best
+}
+
+/// Rows [`compounding`] tries each shape on before all of them.
+const COMPOUNDING_SAMPLE: usize = 8;
+
+/// Compounding: `x * (1 + r / k)^n` (interest, growth over periods),
+/// `x * exp(r / k * n)` or a loan's payment `x * (r / k) / (1 - (1 + r /
+/// k)^(-n))`, for an amount `x`, a rate `r` in units (`k` = 1), percent
+/// (`k` = 100) or per year paid monthly (`k` = 12, 1200) and a number of
+/// periods `n`, all columns (#430).
+/// The search's powers have constant exponents, so it can't reach these.
+fn compounding(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    use crate::expr::UnaryOp;
+    let tolerance = row_tolerance(table, target, config);
+    let y = &table.columns[target];
+    let sample = spread(rows, COMPOUNDING_SAMPLE);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for &x in cols {
+        for &r in cols {
+            for &n in cols {
+                if x == r || r == n || x == n {
+                    continue;
+                }
+                for k in [1.0, 12.0, 100.0, 1200.0] {
+                    let rate = if k == 1.0 {
+                        Expr::Var(r)
+                    } else {
+                        Expr::binary(BinaryOp::Div, Expr::Var(r), Expr::Const(k))
+                    };
+                    let forms = [
+                        Expr::binary(
+                            BinaryOp::Pow,
+                            Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
+                            Expr::Var(n),
+                        ),
+                        Expr::unary(
+                            UnaryOp::Exp,
+                            Expr::binary(BinaryOp::Mul, rate.clone(), Expr::Var(n)),
+                        ),
+                        // The payment of a loan over `n` periods (an
+                        // annuity): `r / (1 - (1 + r)^(-n))`.
+                        Expr::binary(
+                            BinaryOp::Div,
+                            rate.clone(),
+                            Expr::binary(
+                                BinaryOp::Sub,
+                                Expr::Const(1.0),
+                                Expr::binary(
+                                    BinaryOp::Pow,
+                                    Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
+                                    Expr::unary(UnaryOp::Neg, Expr::Var(n)),
+                                ),
+                            ),
+                        ),
+                    ];
+                    for growth in forms {
+                        let e = Expr::binary(BinaryOp::Mul, Expr::Var(x), growth);
+                        // Most shapes fail on the first few rows already.
+                        if matching_rows(&e, table, &sample, y, &tolerance).len() * 4
+                            < sample.len() * 3
+                        {
+                            continue;
+                        }
+                        let m = matching_rows(&e, table, rows, y, &tolerance);
+                        if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                            best = Some((e, m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.filter(|(_, m)| !m.is_empty())
+}
 
 /// The best `abs(a - b)` or `abs(a + b)` of two inputs for a column never
 /// below zero, with the rows it gives, when `a - b` (or `a + b`) takes both
@@ -3060,19 +3461,26 @@ pub(crate) fn matching_rows(
     if let Some(matched) = matching_rows_compiled(formula, table, rows, y, tolerance) {
         return matched;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     rows.iter()
         .copied()
         .filter(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             let pred = formula.eval_row(&row_values, &[]);
             // An exact check (no tolerance) takes no rounding of the inputs.
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
-                t => t + inputs,
+                t => {
+                    t + if scaled {
+                        inputs.min(SCALED_ROUNDING * t)
+                    } else {
+                        inputs
+                    }
+                }
             };
             pred.is_finite() && (pred - y[r]).abs() <= allowed
         })
@@ -3092,20 +3500,27 @@ fn count_matching(
     if let Some(counted) = count_matching_compiled(formula, table, rows, y, tolerance, need) {
         return counted;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     let mut matched = 0;
     for (i, &r) in rows.iter().enumerate() {
         if matched + (rows.len() - i) < need {
             return None;
         }
-        for (c, v) in row_values.iter_mut().enumerate() {
-            *v = table.columns[c][r];
+        for &c in &read {
+            row_values[c] = table.columns[c][r];
         }
         let pred = formula.eval_row(&row_values, &[]);
         let allowed = match tolerance(r) {
             0.0 => 0.0,
-            t => t + inputs,
+            t => {
+                t + if scaled {
+                    inputs.min(SCALED_ROUNDING * t)
+                } else {
+                    inputs
+                }
+            }
         };
         if pred.is_finite() && (pred - y[r]).abs() <= allowed {
             matched += 1;
@@ -3197,21 +3612,29 @@ fn restates_a_sum(formula: &Expr) -> bool {
 
 /// How far the rounding of its inputs can move a sum or difference: `a + b`,
 /// with `a` and `b` given to 3 decimals, can be off by 0.001 from the sum
-/// of the values before rounding (`c`, rounded to 3 decimals itself). Zero
-/// for any other formula, whose rounding is taken in by the column's own,
+/// of the values before rounding (`c`, rounded to 3 decimals itself), and
+/// a unit conversion `k * a + c` by `k` times `a`'s rounding (the second
+/// value is then true, see [`SCALED_ROUNDING`]). Zero for any other formula, whose rounding is taken in by the column's own,
 /// and for whole-number inputs.
-fn input_rounding(formula: &Expr, table: &Table) -> f64 {
+fn input_rounding(formula: &Expr, table: &Table) -> (f64, bool) {
     // Only plain sums and differences of two columns: a fitted coefficient
     // can take in the rounding itself, and would let a loose fit through,
     // and the rounding of three or more columns to one decimal (iris) is
     // enough for chance sums to hold on half the rows.
     let Some(found) = linear_coefficients(formula) else {
-        return 0.0;
+        return (0.0, false);
     };
-    if found.len() != 2 || found.iter().any(|&(_, w)| w.abs() != 1.0) {
-        return 0.0;
+    // Or one column times a short number (a unit conversion, `1.8 *
+    // temp_c + 32`, #445): the rounding of the reading, scaled.
+    let conversion = found.len() == 1
+        && !(0.95..=1.05).contains(&found[0].1.abs())
+        && found[0].1 != 0.0
+        && crate::expr::constant_complexity(found[0].1) == 1
+        && constants_are_short(formula);
+    if !conversion && (found.len() != 2 || found.iter().any(|&(_, w)| w.abs() != 1.0)) {
+        return (0.0, false);
     }
-    found
+    let amount = found
         .iter()
         .map(|&(c, w)| {
             table
@@ -3223,7 +3646,25 @@ fn input_rounding(formula: &Expr, table: &Table) -> f64 {
                 .filter(|&d| d > 0)
                 .map_or(0.0, |d| w.abs() * 0.5 * 10f64.powi(-(d as i32)))
         })
-        .sum()
+        .sum();
+    (amount, conversion)
+}
+
+/// How many times the target's own rounding the scaled rounding of a
+/// converted reading may add (#445): a coarse reading scaled up (`2000 *
+/// km` with km to 2 decimals) would hide real exceptions.
+const SCALED_ROUNDING: f64 = 2.0;
+
+/// Whether every number in the formula has at most two significant
+/// digits (or is `π` or `e`).
+fn constants_are_short(formula: &Expr) -> bool {
+    match formula {
+        Expr::Const(c) => crate::expr::constant_complexity(*c) == 1,
+        Expr::Var(_) => true,
+        Expr::Param(_) => false,
+        Expr::Unary(_, a) => constants_are_short(a),
+        Expr::Binary(_, a, b) => constants_are_short(a) && constants_are_short(b),
+    }
 }
 
 /// [`count_matching`] with the compiled formula, a block of rows at a
@@ -3240,7 +3681,7 @@ fn count_matching_compiled(
     if rows.len() < COMPILED_MATCH_ROWS {
         return None;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let (mut matched, mut seen) = (0, 0);
     let mut enough = true;
     predictions_in_blocks(formula, table, rows, |block, predicted| {
@@ -3251,7 +3692,13 @@ fn count_matching_compiled(
         for (&r, &pred) in block.iter().zip(predicted) {
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
-                t => t + inputs,
+                t => {
+                    t + if scaled {
+                        inputs.min(SCALED_ROUNDING * t)
+                    } else {
+                        inputs
+                    }
+                }
             };
             if pred.is_finite() && (pred - y[r]).abs() <= allowed {
                 matched += 1;
@@ -3275,13 +3722,19 @@ fn matching_rows_compiled(
     if rows.len() < COMPILED_MATCH_ROWS {
         return None;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let mut matched = Vec::new();
     predictions_in_blocks(formula, table, rows, |block, predicted| {
         for (&r, &pred) in block.iter().zip(predicted) {
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
-                t => t + inputs,
+                t => {
+                    t + if scaled {
+                        inputs.min(SCALED_ROUNDING * t)
+                    } else {
+                        inputs
+                    }
+                }
             };
             if pred.is_finite() && (pred - y[r]).abs() <= allowed {
                 matched.push(r);
@@ -3307,21 +3760,55 @@ fn predictions_in_blocks(
     collect_vars(formula, &mut vars);
     vars.sort_unstable();
     vars.dedup();
-    let mut columns = vec![Vec::new(); table.columns.len()];
-    let mut predicted = vec![0.0; COMPILED_BLOCK];
-    for block in rows.chunks(COMPILED_BLOCK) {
+    // The values of the formula on `block`, into `out`, with `columns` as
+    // room for the copies of the columns it reads.
+    let evaluate = |block: &[usize], columns: &mut Vec<Vec<f64>>, out: &mut [f64]| {
+        columns.resize(table.columns.len(), Vec::new());
         for &c in &vars {
             let column = &table.columns[c];
             columns[c].clear();
             columns[c].extend(block.iter().map(|&r| column[r]));
         }
+        program.eval_from(columns, &[], 0, out);
+    };
+    // On many rows, the blocks of a stretch of rows are worked out on all
+    // cores, then handed to `each` in order, so it can still stop early.
+    #[cfg(feature = "parallel")]
+    if rows.len() >= 2 * PARALLEL_STRETCH {
+        use rayon::prelude::*;
+        let mut predicted = vec![0.0; PARALLEL_STRETCH];
+        for stretch in rows.chunks(PARALLEL_STRETCH) {
+            let out = &mut predicted[..stretch.len()];
+            out.par_chunks_mut(COMPILED_BLOCK)
+                .zip(stretch.par_chunks(COMPILED_BLOCK))
+                .for_each_init(Vec::new, |columns, (out, block)| {
+                    evaluate(block, columns, out)
+                });
+            for (block, out) in stretch
+                .chunks(COMPILED_BLOCK)
+                .zip(out.chunks(COMPILED_BLOCK))
+            {
+                if !each(block, out) {
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    let mut columns = Vec::new();
+    let mut predicted = vec![0.0; COMPILED_BLOCK];
+    for block in rows.chunks(COMPILED_BLOCK) {
         let out = &mut predicted[..block.len()];
-        program.eval_from(&columns, &[], 0, out);
+        evaluate(block, &mut columns, out);
         if !each(block, out) {
             return;
         }
     }
 }
+
+/// Rows of a stretch that [`predictions_in_blocks`] works out on all cores.
+#[cfg(feature = "parallel")]
+const PARALLEL_STRETCH: usize = 32 * COMPILED_BLOCK;
 
 /// Rows above which [`robust_constants`] compares its fits on a spread of
 /// [`SCORE_SAMPLE_ROWS`] rows.
@@ -3456,7 +3943,7 @@ fn ratio_pair(table: &Table, target: usize, ranked: &[usize]) -> Option<(usize, 
                     let d = if share { xa[r] + xb[r] } else { xb[r] };
                     *v = if d != 0.0 { xa[r] / d } else { f64::NAN };
                 }
-                let score = correlation(&ratio, y, |v| v).abs();
+                let score = correlation(&ratio, y).abs();
                 if score.is_finite()
                     && score >= RATIO_SCORE
                     && best.is_none_or(|(s, _, _)| score > s)
@@ -3481,6 +3968,10 @@ const CATEGORY_DISCOUNT: f64 = 0.9;
 /// to be added as an extra input.
 const SECOND_FACTOR_SCORE: f64 = 0.98;
 
+/// Rows from which [`ranked_inputs`] scores the columns side by side.
+#[cfg(feature = "parallel")]
+const PARALLEL_SCORE_ROWS: usize = 100_000;
+
 /// The columns that may be inputs of `target`, best first.
 ///
 /// Each column is scored by how well it predicts the target: the best
@@ -3491,20 +3982,39 @@ const SECOND_FACTOR_SCORE: f64 = 0.98;
 fn ranked_inputs(table: &Table, target: usize, skip: &[bool]) -> Vec<usize> {
     let y = &table.columns[target];
     let present = y.iter().filter(|v| v.is_finite()).count();
-    let mut scored: Vec<(f64, usize)> = (0..table.columns.len())
-        .filter(|&c| c != target && !skip.get(c).copied().unwrap_or(false))
-        .filter(|&c| !is_constant(&table.columns[c]) && !table.is_category(c))
+    let forms = TargetForms::new(y);
+    let score = |c: usize| -> Option<(f64, usize)> {
+        let x = &table.columns[c];
+        if c == target
+            || skip.get(c).copied().unwrap_or(false)
+            || is_constant(x)
+            || table.is_category(c)
+        {
+            return None;
+        }
         // Only rows where every input is present are searched, so a column
         // missing in many of the target's rows would leave too few of them.
-        .filter(|&c| {
-            let x = &table.columns[c];
-            let both = (0..y.len())
-                .filter(|&r| y[r].is_finite() && x[r].is_finite())
-                .count();
-            both * 10 >= present * 8
-        })
-        .map(|c| (input_score(&table.columns[c], y), c))
-        .collect();
+        let both = x
+            .iter()
+            .zip(y)
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+            .count();
+        (both * 10 >= present * 8).then(|| (input_score_of(x, &forms), c))
+    };
+    // Each column on a core of its own on long columns, where scoring one
+    // takes a while.
+    #[cfg(feature = "parallel")]
+    let mut scored: Vec<(f64, usize)> = if y.len() >= PARALLEL_SCORE_ROWS {
+        use rayon::prelude::*;
+        (0..table.columns.len())
+            .into_par_iter()
+            .filter_map(score)
+            .collect()
+    } else {
+        (0..table.columns.len()).filter_map(score).collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let mut scored: Vec<(f64, usize)> = (0..table.columns.len()).filter_map(score).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut ranked: Vec<usize> = Vec::with_capacity(scored.len());
     for (_, c) in scored {
@@ -3542,10 +4052,8 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
         .map(|&c| {
             let x = &table.columns[c];
             let score = [
-                correlation(x, &ratio, |v| v).abs(),
-                residual
-                    .as_ref()
-                    .map_or(0.0, |r| correlation(x, r, |v| v).abs()),
+                correlation(x, &ratio).abs(),
+                residual.as_ref().map_or(0.0, |r| correlation(x, r).abs()),
             ]
             .into_iter()
             .filter(|v| v.is_finite())
@@ -3614,8 +4122,8 @@ fn second_pair(
                     };
                 }
                 let score = [
-                    correlation(&combined, &residual, |v| v).abs(),
-                    correlation(&combined, &ratio, |v| v).abs(),
+                    correlation(&combined, &residual).abs(),
+                    correlation(&combined, &ratio).abs(),
                 ]
                 .into_iter()
                 .filter(|v| v.is_finite())
@@ -3631,10 +4139,34 @@ fn second_pair(
 
 /// How well column `x` predicts `y`, from 0 to 1.
 fn input_score(x: &[f64], y: &[f64]) -> f64 {
+    input_score_of(x, &TargetForms::new(y))
+}
+
+/// A target as inputs are ranked against it: as it is, its logarithm and
+/// its square root, worked out once for all the columns scored.
+pub(crate) struct TargetForms<'a> {
+    y: &'a [f64],
+    ln: Vec<f64>,
+    sqrt: Vec<f64>,
+}
+
+impl<'a> TargetForms<'a> {
+    pub(crate) fn new(y: &'a [f64]) -> TargetForms<'a> {
+        TargetForms {
+            y,
+            ln: y.iter().map(|v| v.abs().ln()).collect(),
+            sqrt: y.iter().map(|v| v.abs().sqrt()).collect(),
+        }
+    }
+}
+
+/// [`input_score`] of `x` against a target's [`TargetForms`].
+pub(crate) fn input_score_of(x: &[f64], target: &TargetForms) -> f64 {
+    let y = target.y;
     let mut s = [
-        correlation(x, y, |v| v),
-        correlation(x, y, |v| v.abs().ln()),
-        correlation(x, y, |v| v.abs().sqrt()),
+        correlation(x, y),
+        correlation(x, &target.ln),
+        correlation(x, &target.sqrt),
     ]
     .into_iter()
     .map(f64::abs)
@@ -3740,21 +4272,164 @@ fn is_constant(x: &[f64]) -> bool {
 }
 
 /// Pearson correlation between `x` and `f(y)` over rows where both are finite.
-fn correlation(x: &[f64], y: &[f64], f: impl Fn(f64) -> f64) -> f64 {
-    let pairs: Vec<(f64, f64)> = x
-        .iter()
-        .zip(y)
-        .map(|(a, b)| (*a, f(*b)))
-        .filter(|(a, b)| a.is_finite() && b.is_finite())
-        .collect();
-    let n = pairs.len() as f64;
-    if n < 3.0 {
+/// Columns of the other columns from which a table is wide enough for
+/// [`unrelated_in_wide_table`] to leave columns out.
+pub const WIDE_TABLE_COLUMNS: usize = 200;
+
+/// Whether `target` of a table with at least [`WIDE_TABLE_COLUMNS`] other
+/// numeric columns follows none of them: its correlation with each (as the
+/// search ranks inputs, or with the distance of the input from its mean,
+/// for `x^2`) stays near what that many unrelated columns give by chance.
+/// Such a column is not searched, and the report lists it (#414). A sum of
+/// many columns follows each of them too little to be found this way, so
+/// on a table this wide it is left out as well.
+pub fn unrelated_in_wide_table(table: &Table, target: usize) -> bool {
+    WideScreen::new(table).is_some_and(|w| w.unrelated(table, target))
+}
+
+/// [`unrelated_in_wide_table`] for every column: whether each is left out.
+pub fn unrelated_columns(table: &Table) -> Vec<bool> {
+    let n = table.columns.len();
+    let Some(wide) = WideScreen::new(table) else {
+        return vec![false; n];
+    };
+    let one = |t: usize| wide.unrelated(table, t);
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(one).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        (0..n).map(one).collect()
+    }
+}
+
+/// What [`unrelated_in_wide_table`] needs of every column, worked out once.
+struct WideScreen {
+    /// The numeric columns that aren't constant.
+    others: Vec<usize>,
+    /// Each column's distance from its mean (for `x^2`), by column.
+    distance: Vec<Vec<f64>>,
+    /// Whether a column has few enough values to be compared by group.
+    few: Vec<bool>,
+}
+
+impl WideScreen {
+    /// `None` when the table isn't wide enough to leave columns out.
+    fn new(table: &Table) -> Option<WideScreen> {
+        let others: Vec<usize> = (0..table.columns.len())
+            .filter(|&c| !table.is_category(c) && !is_constant(&table.columns[c]))
+            .collect();
+        // The target itself is among them: a table this wide has one more.
+        if others.len() <= WIDE_TABLE_COLUMNS {
+            return None;
+        }
+        let mut distance = vec![Vec::new(); table.columns.len()];
+        let mut few = vec![false; table.columns.len()];
+        for &c in &others {
+            let x = &table.columns[c];
+            let (sum, count) = x
+                .iter()
+                .filter(|v| v.is_finite())
+                .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+            let mean = sum / count.max(1) as f64;
+            distance[c] = x.iter().map(|v| (v - mean).abs()).collect();
+            few[c] = distinct_values(x, MAX_INPUT_CATEGORIES + 1) <= MAX_INPUT_CATEGORIES;
+        }
+        Some(WideScreen {
+            others,
+            distance,
+            few,
+        })
+    }
+
+    fn unrelated(&self, table: &Table, target: usize) -> bool {
+        let y = &table.columns[target];
+        let others = self.others.iter().filter(|&&c| c != target);
+        if self.others.len() - usize::from(self.others.contains(&target)) < WIDE_TABLE_COLUMNS
+            || distinct_values(y, 3) < 3
+            || table.is_category(target)
+        {
+            return false;
+        }
+        let n = y.iter().filter(|v| v.is_finite()).count().max(2) as f64;
+        // The largest of that many correlations of unrelated columns is
+        // about sqrt(2 ln k / n); half as much again, and at least 0.3, is a
+        // relation.
+        let k = (self.others.len() - 1) as f64;
+        let needed = (1.5 * (2.0 * k.ln() / n).sqrt()).max(0.3);
+        // The target as the search ranks inputs against it: as it is, its
+        // logarithm and its square root.
+        let transformed: [Vec<f64>; 3] = [
+            y.clone(),
+            y.iter().map(|v| v.abs().ln()).collect(),
+            y.iter().map(|v| v.abs().sqrt()).collect(),
+        ];
+        let high = |x: &[f64]| transformed.iter().any(|t| pearson(x, t).abs() >= needed);
+        let follows = |c: usize| {
+            let x = &table.columns[c];
+            high(x)
+                || high(&self.distance[c])
+                || self.few[c] && CATEGORY_DISCOUNT * correlation_ratio(x, y) >= needed
+        };
+        !others.copied().any(follows)
+    }
+}
+
+/// The correlation of `x` and `y` on the rows where both are finite; 0 on
+/// fewer than 3.
+fn pearson(x: &[f64], y: &[f64]) -> f64 {
+    let (mut n, mut sx, mut sy) = (0usize, 0.0, 0.0);
+    for (a, b) in x.iter().zip(y) {
+        if a.is_finite() && b.is_finite() {
+            n += 1;
+            sx += a;
+            sy += b;
+        }
+    }
+    if n < 3 {
         return 0.0;
     }
-    let mx = pairs.iter().map(|p| p.0).sum::<f64>() / n;
-    let my = pairs.iter().map(|p| p.1).sum::<f64>() / n;
+    let (mx, my) = (sx / n as f64, sy / n as f64);
     let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
-    for (a, b) in &pairs {
+    for (a, b) in x.iter().zip(y) {
+        if a.is_finite() && b.is_finite() {
+            sxy += (a - mx) * (b - my);
+            sxx += (a - mx) * (a - mx);
+            syy += (b - my) * (b - my);
+        }
+    }
+    let r = sxy / (sxx * syy).sqrt();
+    if r.is_finite() {
+        r
+    } else {
+        0.0
+    }
+}
+
+/// The correlation of `x` and `y` on the rows where both are finite (NaN
+/// when either is constant there), 0 on fewer than 3 rows.
+fn correlation(x: &[f64], y: &[f64]) -> f64 {
+    // Summed in row order from -0.0, as `Iterator::sum` does, without
+    // copying the pairs.
+    let both = || {
+        x.iter()
+            .zip(y)
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+    };
+    let (mut n, mut sx, mut sy) = (0usize, -0.0, -0.0);
+    for (a, b) in both() {
+        n += 1;
+        sx += a;
+        sy += b;
+    }
+    if n < 3 {
+        return 0.0;
+    }
+    let (mx, my) = (sx / n as f64, sy / n as f64);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (a, b) in both() {
         sxy += (a - mx) * (b - my);
         sxx += (a - mx) * (a - mx);
         syy += (b - my) * (b - my);
@@ -3884,6 +4559,30 @@ fn integer_formulas(
                         if better {
                             best = Some((matched, complexity, formula));
                         }
+                    }
+                }
+            }
+        }
+        // A digit group in the middle (`minutes = (seconds mod 3600) div
+        // 60`): the remainder by one divisor, divided by a smaller one.
+        let both = ops.contains(&BinaryOp::Mod) && ops.contains(&BinaryOp::IntDiv);
+        if both && best.as_ref().is_none_or(|(m, _, _)| *m < sample.len()) {
+            for &outer in &divisors {
+                for &inner in divisors.iter().filter(|&&d| d < outer && outer % d == 0.0) {
+                    let matched = x
+                        .iter()
+                        .zip(&y)
+                        .filter(|&(&v, &yv)| {
+                            BinaryOp::IntDiv.apply(BinaryOp::Mod.apply(v, outer), inner) == yv
+                        })
+                        .count();
+                    if best.as_ref().is_none_or(|(m, _, _)| matched > *m) {
+                        let formula = Expr::binary(
+                            BinaryOp::IntDiv,
+                            Expr::binary(BinaryOp::Mod, Expr::Var(input), Expr::Const(outer)),
+                            Expr::Const(inner),
+                        );
+                        best = Some((matched, formula.complexity(), formula));
                     }
                 }
             }
@@ -4059,6 +4758,17 @@ fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
     }
 }
 
+/// The columns `e` reads, each once: the cells of a row to copy before
+/// evaluating it there (on a table of a thousand columns, the others would
+/// take most of the time).
+pub(crate) fn formula_inputs(e: &Expr) -> Vec<usize> {
+    let mut vars = Vec::new();
+    collect_vars(e, &mut vars);
+    vars.sort_unstable();
+    vars.dedup();
+    vars
+}
+
 pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
     match e {
         Expr::Var(i) => out.push(*i),
@@ -4074,6 +4784,48 @@ pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `columns` random whole numbers from 1 to 99 on 200 rows, then
+    /// `total = c3 + c7`.
+    fn wide_table(columns: usize) -> Table {
+        let mut seed = 4u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (1 + seed % 99) as f64
+        };
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); columns];
+        for _ in 0..200 {
+            for c in &mut cols {
+                c.push(next());
+            }
+        }
+        let total: Vec<f64> = (0..200).map(|r| cols[3][r] + cols[7][r]).collect();
+        cols.push(total);
+        let mut names: Vec<String> = (0..columns).map(|i| format!("c{i}")).collect();
+        names.push("total".into());
+        Table {
+            names,
+            columns: cols,
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn a_very_wide_table_leaves_out_the_columns_no_other_follows() {
+        // #414: 300 random columns and a sum of two of them.
+        let wide = wide_table(300);
+        let total = 300;
+        assert!(!unrelated_in_wide_table(&wide, total));
+        assert!(!unrelated_in_wide_table(&wide, 3));
+        assert!(unrelated_in_wide_table(&wide, 0));
+        let found = scan(&wide, &ScanConfig::with_depth(Depth::Fast));
+        assert!(found.iter().any(|d| d.target == total && d.matched == 200));
+        // Below 200 other columns, nothing is left out.
+        let narrow = wide_table(150);
+        assert!((0..=150).all(|c| !unrelated_in_wide_table(&narrow, c)));
+    }
 
     #[test]
     fn depths_are_named_and_set_the_search() {
@@ -4975,7 +5727,7 @@ mod tests {
             .map(|v| [5.0, -3.0, 9.0, 0.0][*v as usize])
             .collect();
         assert!((correlation_ratio(&x, &y) - 1.0).abs() < 1e-12);
-        assert!(correlation(&x, &y, |v| v).abs() < 0.5);
+        assert!(correlation(&x, &y).abs() < 0.5);
         // One row per category says nothing.
         let ids: Vec<f64> = (0..40).map(f64::from).collect();
         assert_eq!(correlation_ratio(&ids, &y), 0.0);
@@ -5435,6 +6187,260 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn the_larger_of_two_columns_and_a_cap_are_found() {
+        // winning = max(bid_a, bid_b), losing = min(bid_a, bid_b), paid =
+        // min(claim, 500) (#440).
+        let mut seed = 5u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 6];
+        for _ in 0..60 {
+            let (a, b, c) = (1.0 + next(500), 1.0 + next(500), 50.0 + next(1450));
+            for (col, v) in columns
+                .iter_mut()
+                .zip([a, b, a.max(b), a.min(b), c, c.min(500.0)])
+            {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["bid_a", "bid_b", "winning", "losing", "claim", "paid"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0); 6],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(text(2), "max(bid_a, bid_b)");
+        assert_eq!(text(3), "min(bid_a, bid_b)");
+        assert_eq!(text(5), "min(claim, 500)");
+    }
+
+    #[test]
+    fn unit_conversions_of_rounded_readings_are_found() {
+        // temp_f = round(1.8 * t + 32, 1) from temp_c = round(t, 1): the
+        // reading's rounding, times 1.8, is more than temp_f's own (#445).
+        let mut seed = 30u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let round = |v: f64, d: i32| (v * 10f64.powi(d)).round() / 10f64.powi(d);
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..300 {
+            let (v, t) = (40.0 * next(), -5.0 + 40.0 * next());
+            let row = [
+                round(v, 2),
+                round(3.6 * v, 1),
+                round(t, 1),
+                round(1.8 * t + 32.0, 1),
+            ];
+            for (c, x) in columns.iter_mut().zip(row) {
+                c.push(x);
+            }
+        }
+        let table = Table {
+            names: ["speed_ms", "speed_kmh", "temp_c", "temp_f"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(2), Some(1), Some(1), Some(1)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| (d.formula_text.clone(), d.matched))
+                .unwrap_or_default()
+        };
+        assert_eq!(text(1), ("3.6 * speed_ms".to_string(), 300));
+        assert_eq!(text(3), ("1.8 * temp_c + 32".to_string(), 300));
+    }
+
+    #[test]
+    fn the_amount_is_reported_rather_than_a_discount_of_three_values() {
+        // importe = round(u * p * (1 - d / 100), 2), d one of 0, 5, 10: the
+        // relation is shown for the amount, not the discount (#436).
+        let mut seed = 9u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let u = 1.0 + next(50) as f64;
+            let p = (100 + next(9800)) as f64 / 100.0;
+            let d = [0.0, 5.0, 10.0][next(3) as usize];
+            let i = (u * p * (1.0 - d / 100.0) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([u, p, d, i]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["Unidades", "Precio", "Descuento", "Importe"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        assert!(found.iter().all(|d| d.target != 2));
+        let d = found.iter().find(|d| d.target == 3).expect("Importe");
+        assert_eq!(
+            d.formula_text,
+            "0.01 * Unidades * Precio * (100 - Descuento)"
+        );
+        assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn minutes_of_a_count_of_seconds() {
+        // m = (seconds mod 3600) div 60, not a fitted line within rounding.
+        let seconds: Vec<f64> = (0..60).map(|i| ((i * 7919 + 13) % 86400) as f64).collect();
+        let h: Vec<f64> = seconds.iter().map(|s| (s / 3600.0).floor()).collect();
+        let m: Vec<f64> = seconds
+            .iter()
+            .map(|s| ((s % 3600.0) / 60.0).floor())
+            .collect();
+        let table = Table {
+            names: ["seconds", "h", "m"].map(String::from).to_vec(),
+            columns: vec![seconds, h, m],
+            decimals: vec![Some(0); 3],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("m");
+        assert_eq!(d.formula_text, "(seconds mod 3600) div 60");
+    }
+
+    #[test]
+    fn a_formula_that_leaves_out_the_tip_gives_way() {
+        // each = round(bill * (1 + tip / 100) / people, 2), people 1 to 8:
+        // `people = 1.15 * bill / each` stays within 0.5 of the people but
+        // leaves out the tip; the relation is stated in full.
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let bill = (2000 + next(28000)) as f64 / 100.0;
+            let tip = [10.0, 15.0, 20.0][next(3) as usize];
+            let people = 1.0 + next(8) as f64;
+            let each = (bill * (1.0 + tip / 100.0) / people * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([bill, tip, people, each]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["bill", "tip_pct", "people", "each"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(2), Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        for d in found.iter().filter(|d| d.target == 2) {
+            assert!(d.inputs.contains(&1), "{}", d.formula_text);
+        }
+    }
+
+    #[test]
+    fn a_loan_payment_is_found() {
+        // payment = P * i / (1 - (1 + i)^(-n)), i = rate_pct / 1200.
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let p = 1000.0 * (5 + next(46)) as f64;
+            let rate = [3.0, 4.0, 5.0, 6.0][next(4) as usize];
+            let n = [12.0, 24.0, 36.0, 60.0][next(4) as usize];
+            let i = rate / 1200.0;
+            let pay = (p * i / (1.0 - (1.0 + i).powf(-n)) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([p, rate, n, pay]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["principal", "rate_pct", "months", "payment"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 3).expect("payment");
+        assert_eq!(
+            d.formula_text,
+            "principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))"
+        );
+        assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn compound_interest_is_found() {
+        // balance = round(principal * (1 + rate_pct / 100)^years, 2) (#430).
+        let mut seed = 3u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let p = 1000.0 + next(19_001);
+            let r = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0][next(7) as usize];
+            let y = 1.0 + next(30);
+            let b = (p * (1.0_f64 + r / 100.0).powf(y) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([p, r, y, b]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["principal", "rate_pct", "years", "balance"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(1), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 3).expect("balance");
+        assert_eq!(d.formula_text, "principal * (1 + rate_pct / 100)^years");
+        assert_eq!(d.matched, 60);
     }
 
     #[test]

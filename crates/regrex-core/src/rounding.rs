@@ -126,11 +126,12 @@ pub fn find(table: &Table, d: &DerivedColumn, rows: &[usize]) -> Option<(Roundin
     let y = &table.columns[d.target];
     let u = 10f64.powi(-(decimals as i32));
     let mut values = vec![0.0; table.columns.len()];
+    let read = crate::scan::formula_inputs(&d.formula);
     let residuals: Vec<(usize, f64, f64)> = rows
         .iter()
         .filter_map(|&r| {
-            for (c, v) in values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                values[c] = table.columns[c][r];
             }
             let f = d.formula.eval_row(&values, &[]);
             f.is_finite().then_some((r, y[r] - f, f))

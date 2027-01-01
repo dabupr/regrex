@@ -6,6 +6,8 @@ export interface ColumnInfo {
   missing: number;
   /** How the cells were read when they are not plain numbers. */
   read_as: string | null;
+  /** Its header in the file when that is not its name: "net (EUR)" for net, read with its unit. */
+  header?: string;
   /** Different values, counted up to 1000. */
   distinct: number;
   /** Whether every value is larger than the one before, as in an ID. */

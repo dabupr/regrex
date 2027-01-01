@@ -325,6 +325,56 @@ test("a saved report opened as a table says what it is and where it goes", async
   await expect(page.getByRole("alert")).toContainText("Check the formulas of a saved report");
 });
 
+test("column names with spaces and brackets keep one card per relation", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 40 }, (_, i) => {
+    const p = (i * 7) % 23 + 1;
+    const q = (i * 5) % 11 + 1;
+    return `${p},${q},${i === 20 ? p * q + 7 : p * q}`;
+  }).join("\n");
+  await open(page, "lines.csv", `unit price,qty (pcs),line total\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#summary")).toContainText("1 formula found", { timeout: 60000 });
+  const card = page.locator("#cards article");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("line total = unit price * qty (pcs)");
+  await expect(card).toContainText("Also 2 other forms of the same relation");
+});
+
+test("a saved report with spaces and brackets in column names is checked again", async ({ page }) => {
+  const { readFile } = await import("node:fs/promises");
+  await page.goto("./");
+  const csv = (wrong: number[]) =>
+    "unit price,qty (pcs),line total\n" +
+    Array.from({ length: 40 }, (_, i) => {
+      const p = (i * 7) % 23 + 1;
+      const q = (i * 5) % 11 + 1;
+      return `${p},${q},${wrong.includes(i) ? p * q + 7 : p * q}`;
+    }).join("\n");
+  await open(page, "lines.csv", csv([]));
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 60_000 });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const saved = await readFile(await (await download).path());
+  await open(page, "lines-may.csv", csv([20, 30]));
+  await page.locator("#saved-report").setInputFiles({ name: "lines.regrex.json", mimeType: "application/json", buffer: saved });
+  await expect(page.locator("#rechecked-summary")).toContainText("The formula of the saved report");
+  await expect(page.locator(".rechecked > li").first()).toContainText("line total = unit price * qty (pcs)");
+  await expect(page.locator(".rechecked > li").first()).not.toContainText("cannot read");
+});
+
+test("a column with its unit in the header is shown as a number to tick, not as skipped text", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 20 }, (_, i) => `${i + 1},${(i * 7) % 9 + 1},${(i + 1) * ((i * 7) % 9 + 1)}`).join("\n");
+  await open(page, "lines.csv", `Order no,Qty,Line total (€)\n${rows}\n`);
+  const head = page.locator("#preview thead th").filter({ hasText: "Line total (€)" });
+  await expect(head).not.toContainText("skipped");
+  await expect(head.getByRole("checkbox")).toBeChecked();
+  // Qty holds 1 to 9: few values, not a "code".
+  await expect(page.locator("#preview thead th").filter({ hasText: "Qty" })).toContainText("number, few values");
+});
+
 test("See them goes to the suspicious rows and keeps the results", async ({ page }) => {
   await page.goto("./");
   await page.getByRole("button", { name: /Try an example/ }).click();

@@ -495,6 +495,14 @@ fn canon_binary(op: BinaryOp, a: Expr, b: Expr) -> Expr {
             b => Expr::binary(op, a, b),
         },
         BinaryOp::IntDiv | BinaryOp::Mod => Expr::binary(op, a, b),
+        // Columns in a fixed order, so that `max(b, a)` is `max(a, b)`.
+        BinaryOp::Max | BinaryOp::Min => {
+            if structural_key(&a) <= structural_key(&b) {
+                Expr::binary(op, a, b)
+            } else {
+                Expr::binary(op, b, a)
+            }
+        }
     }
 }
 

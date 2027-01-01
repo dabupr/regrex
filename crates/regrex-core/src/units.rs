@@ -320,6 +320,15 @@ pub fn dimension_of(e: &Expr, vars: &[Dim]) -> Dimension {
                     }
                 }
                 (BinaryOp::Mod, Known(x), Any) | (BinaryOp::Mod, Any, Known(x)) => Known(x),
+                (BinaryOp::Max | BinaryOp::Min, Known(x), Known(y)) => {
+                    if x == y {
+                        Known(x)
+                    } else {
+                        Invalid
+                    }
+                }
+                (BinaryOp::Max | BinaryOp::Min, Known(x), Any)
+                | (BinaryOp::Max | BinaryOp::Min, Any, Known(x)) => Known(x),
                 (BinaryOp::Pow, Known(x), _) => match b.as_ref() {
                     Expr::Const(k) if k.fract() == 0.0 && k.abs() <= 8.0 => {
                         Known(x.powi(*k as i16))
