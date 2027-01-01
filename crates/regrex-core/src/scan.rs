@@ -3199,9 +3199,14 @@ fn larger_or_smaller(
     best
 }
 
-/// Compounding: `x * (1 + r / k)^n` (interest, growth over periods) or
-/// `x * exp(r / k * n)`, for an amount `x`, a rate `r` in units (`k` = 1)
-/// or percent (`k` = 100) and a number of periods `n`, all columns (#430).
+/// Rows [`compounding`] tries each shape on before all of them.
+const COMPOUNDING_SAMPLE: usize = 8;
+
+/// Compounding: `x * (1 + r / k)^n` (interest, growth over periods),
+/// `x * exp(r / k * n)` or a loan's payment `x * (r / k) / (1 - (1 + r /
+/// k)^(-n))`, for an amount `x`, a rate `r` in units (`k` = 1), percent
+/// (`k` = 100) or per year paid monthly (`k` = 12, 1200) and a number of
+/// periods `n`, all columns (#430).
 /// The search's powers have constant exponents, so it can't reach these.
 fn compounding(
     table: &Table,
@@ -3213,6 +3218,7 @@ fn compounding(
     use crate::expr::UnaryOp;
     let tolerance = row_tolerance(table, target, config);
     let y = &table.columns[target];
+    let sample = spread(rows, COMPOUNDING_SAMPLE);
     let mut best: Option<(Expr, Vec<usize>)> = None;
     for &x in cols {
         for &r in cols {
@@ -3220,7 +3226,7 @@ fn compounding(
                 if x == r || r == n || x == n {
                     continue;
                 }
-                for k in [1.0, 100.0] {
+                for k in [1.0, 12.0, 100.0, 1200.0] {
                     let rate = if k == 1.0 {
                         Expr::Var(r)
                     } else {
@@ -3236,9 +3242,30 @@ fn compounding(
                             UnaryOp::Exp,
                             Expr::binary(BinaryOp::Mul, rate.clone(), Expr::Var(n)),
                         ),
+                        // The payment of a loan over `n` periods (an
+                        // annuity): `r / (1 - (1 + r)^(-n))`.
+                        Expr::binary(
+                            BinaryOp::Div,
+                            rate.clone(),
+                            Expr::binary(
+                                BinaryOp::Sub,
+                                Expr::Const(1.0),
+                                Expr::binary(
+                                    BinaryOp::Pow,
+                                    Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
+                                    Expr::unary(UnaryOp::Neg, Expr::Var(n)),
+                                ),
+                            ),
+                        ),
                     ];
                     for growth in forms {
                         let e = Expr::binary(BinaryOp::Mul, Expr::Var(x), growth);
+                        // Most shapes fail on the first few rows already.
+                        if matching_rows(&e, table, &sample, y, &tolerance).len() * 4
+                            < sample.len() * 3
+                        {
+                            continue;
+                        }
                         let m = matching_rows(&e, table, rows, y, &tolerance);
                         if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
                             best = Some((e, m));
@@ -6019,6 +6046,44 @@ mod tests {
         for d in found.iter().filter(|d| d.target == 2) {
             assert!(d.inputs.contains(&1), "{}", d.formula_text);
         }
+    }
+
+    #[test]
+    fn a_loan_payment_is_found() {
+        // payment = P * i / (1 - (1 + i)^(-n)), i = rate_pct / 1200.
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let p = 1000.0 * (5 + next(46)) as f64;
+            let rate = [3.0, 4.0, 5.0, 6.0][next(4) as usize];
+            let n = [12.0, 24.0, 36.0, 60.0][next(4) as usize];
+            let i = rate / 1200.0;
+            let pay = (p * i / (1.0 - (1.0 + i).powf(-n)) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([p, rate, n, pay]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["principal", "rate_pct", "months", "payment"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 3).expect("payment");
+        assert_eq!(
+            d.formula_text,
+            "principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))"
+        );
+        assert_eq!(d.matched, 60);
     }
 
     #[test]
