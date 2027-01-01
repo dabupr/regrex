@@ -1050,6 +1050,32 @@ fn fit_writes_round_constants_and_divisions() {
 }
 
 #[test]
+fn fill_leaves_a_row_with_extra_cells_as_it_is() {
+    // Row 3 has an unquoted thousands comma: its cells moved, so fill
+    // leaves it as read, and the flag column still lines up (#510).
+    let dir = std::env::temp_dir().join("regrex-fill-extra");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lines.csv");
+    let mut text = String::from("qty,price,total\n");
+    for i in 0..50u32 {
+        let (q, p) = (1 + (i * 7) % 30, 2 + (i * 13) % 40);
+        match i {
+            2 => text.push_str(&format!("{q},{p},1,{}\n", q * p)),
+            5 => text.push_str(&format!("{q},{p}\n")),
+            _ => text.push_str(&format!("{q},{p},{}\n", q * p)),
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap(), "--flag"]);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("more cells than column names"), "{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines[0].ends_with(",total_regrex"), "{stdout}");
+    assert_eq!(lines[3], "15,28,1,,,,420", "{stdout}");
+    assert_eq!(lines[6], "6,27,162,,,filled", "{stdout}");
+}
+
+#[test]
 fn no_near_miss_restates_a_formula_found() {
     // `m2 = m3 * ratio23` holds (ratio23 rounded to 4 decimals); `m3 = (m2 +
     // 0.001) / ratio23`, the same relation worse, is no near miss.
