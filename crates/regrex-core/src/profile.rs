@@ -250,6 +250,14 @@ fn find_structure(table: &Table, columns: &[ColumnProfile]) -> (Vec<usize>, Opti
         }
         let groups = group_keys(table, o, &key_candidates);
         let Some(groups) = groups else { continue };
+        // A group holds rows: keys that leave most rows alone in theirs
+        // (29 groups of 30 rows) group nothing.
+        if !groups.is_empty() {
+            let n_groups = group_ids(table, &groups).iter().max().map_or(1, |m| m + 1);
+            if n_groups * 2 > n_rows {
+                continue;
+            }
+        }
         let regular = regular_steps(table, &groups, o);
         if regular < MIN_REGULAR_STEPS {
             continue;
@@ -630,6 +638,21 @@ mod tests {
         t.columns[2] = (0..400).map(|r| ((r * 7) % 3) as f64).collect();
         let p = profile(&t);
         assert_eq!(p.columns[2].role, Role::Code);
+    }
+
+    #[test]
+    fn keys_that_leave_rows_alone_are_no_groups() {
+        // A price per row, nearly all different, and a small count: no
+        // group holds more than a row or two.
+        let price: Vec<f64> = (0..30).map(|i| f64::from((i * 37) % 97 + 1)).collect();
+        let qty: Vec<f64> = (0..30).map(|i| f64::from(i % 9 + 1)).collect();
+        let amount: Vec<f64> = price.iter().zip(&qty).map(|(p, q)| p * q).collect();
+        let t = Table {
+            names: vec!["qty".into(), "price".into(), "amount".into()],
+            columns: vec![qty, price, amount],
+            ..Table::default()
+        };
+        assert!(profile(&t).groups.is_empty());
     }
 
     #[test]
