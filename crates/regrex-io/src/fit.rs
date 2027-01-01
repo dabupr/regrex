@@ -142,14 +142,14 @@ pub fn fit_column(
 /// (`weight / height^2`), and measures it again on `x` and `y`. Every fit
 /// (`regrex fit`, MCP `fit_values`, Python `fit`, the web) goes through it,
 /// so they write the same formula.
-pub fn tidy_candidates(found: &mut [regrex_core::Candidate], x: &[Vec<f64>], y: &[f64]) {
+pub fn tidy_candidates(found: &mut Vec<regrex_core::Candidate>, x: &[Vec<f64>], y: &[f64]) {
     let n = y.len();
     if n == 0 {
         return;
     }
     let mean = y.iter().sum::<f64>() / n as f64;
     let variance = y.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n as f64;
-    for c in found {
+    for c in found.iter_mut() {
         let expr = regrex_core::simplify::merge_like_terms(&with_whole_reciprocals(&c.expr, x, y));
         if expr == c.expr {
             continue;
@@ -174,6 +174,16 @@ pub fn tidy_candidates(found: &mut [regrex_core::Candidate], x: &[Vec<f64>], y: 
             .count() as f64
             / n as f64;
     }
+    // Two formulas written alike after that are one: the simpler stays.
+    let mut seen: Vec<String> = Vec::new();
+    found.retain(|c| {
+        let text = c.expr.to_string();
+        let new = !seen.contains(&text);
+        if new {
+            seen.push(text);
+        }
+        new
+    });
 }
 
 /// `e` with each constant within 1e-4 of one over a whole number

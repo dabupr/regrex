@@ -358,6 +358,27 @@ fn finish(
             }
         }
     }
+    // A scale outside a sum that has constants of its own is one constant
+    // too many: `-0.272479 * subtotal * (0.0367 * discount_pct - 3.67)` is
+    // `subtotal * (1 - 0.01 * discount_pct)`.
+    let mut candidates: Vec<Candidate> = candidates
+        .into_iter()
+        .map(|c| scale_folded(ctx, &c).unwrap_or(c))
+        .collect();
+    candidates.sort_by(|a, b| {
+        a.complexity
+            .cmp(&b.complexity)
+            .then(a.score.total_cmp(&b.score))
+    });
+    let mut seen: Vec<String> = Vec::new();
+    candidates.retain(|c| {
+        let text = c.expr.to_string();
+        let new = !seen.contains(&text);
+        if new {
+            seen.push(text);
+        }
+        new
+    });
     let mut front = pareto_front(candidates, config.exact_tolerance);
     front.sort_by(|a, b| {
         a.score
@@ -1120,6 +1141,122 @@ fn strip_offset(e: &Expr) -> Expr {
 /// sums whose terms share a factor (`0.07 * u^2 + 0.07 * v^2`) gathered into
 /// `s`. Formulas put together from pieces carry one scale per piece; merged,
 /// they can be fitted and snapped (`0.5 * m * (u^2 + v^2)`).
+/// `c` with its outer scale multiplied into a sum of constants among its
+/// factors, and the constants of that sum then written with as few digits
+/// as fit as well: `None` when there is no such sum or it fits worse.
+fn scale_folded(ctx: &Context<'_>, c: &Candidate) -> Option<Candidate> {
+    let (scale, rest) = factor_scale(&c.expr);
+    // A scaled sum alone is left to the linear fits, which write it
+    // term by term already.
+    if scale == 1.0
+        || !scale.is_finite()
+        || matches!(rest, Expr::Binary(BinaryOp::Add | BinaryOp::Sub, ..))
+    {
+        return None;
+    }
+    let folded = into_sum(scale, &rest)?;
+    let mut best = ctx.candidate(folded)?;
+    let as_good =
+        |n: &Candidate| n.nmse <= c.nmse * 1.001 + 1e-15 && n.within_1pct >= c.within_1pct;
+    if !as_good(&best) {
+        return None;
+    }
+    // The fewest digits for each constant in turn.
+    let mut e = best.expr.clone();
+    for i in 0..constants(&e).len() {
+        let k = constants(&e)[i];
+        for digits in 1..=6 {
+            let m = 10f64.powi(digits - 1 - k.abs().log10().floor() as i32);
+            let short = (k * m).round() / m;
+            if short == k {
+                break;
+            }
+            let tried = with_constant(&e, i, short);
+            if let Some(n) = ctx.candidate(tried.clone()).filter(as_good) {
+                e = tried;
+                best = n;
+                break;
+            }
+        }
+    }
+    let best = ctx.candidate(e).filter(as_good).unwrap_or(best);
+    (best.complexity < c.complexity).then_some(best)
+}
+
+/// `s * e` with `s` multiplied into the terms of the first sum with a
+/// constant among the factors of `e`.
+fn into_sum(s: f64, e: &Expr) -> Option<Expr> {
+    fn has_const(e: &Expr) -> bool {
+        match e {
+            Expr::Binary(BinaryOp::Add | BinaryOp::Sub, a, b) => has_const(a) || has_const(b),
+            Expr::Const(_) => true,
+            Expr::Binary(BinaryOp::Mul, a, _) => matches!(**a, Expr::Const(_)),
+            _ => false,
+        }
+    }
+    fn distribute(s: f64, e: &Expr) -> Expr {
+        match e {
+            Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) => {
+                Expr::binary(*op, distribute(s, a), distribute(s, b))
+            }
+            Expr::Const(c) => Expr::Const(s * c),
+            Expr::Binary(BinaryOp::Mul, a, x) if matches!(**a, Expr::Const(_)) => {
+                let Expr::Const(c) = **a else { unreachable!() };
+                Expr::binary(BinaryOp::Mul, Expr::Const(s * c), (**x).clone())
+            }
+            Expr::Unary(UnaryOp::Neg, a) => Expr::unary(UnaryOp::Neg, distribute(s, a)),
+            x => Expr::binary(BinaryOp::Mul, Expr::Const(s), x.clone()),
+        }
+    }
+    match e {
+        Expr::Binary(BinaryOp::Add | BinaryOp::Sub, ..) if has_const(e) => Some(distribute(s, e)),
+        Expr::Binary(BinaryOp::Mul, a, b) => into_sum(s, a)
+            .map(|a| Expr::binary(BinaryOp::Mul, a, (**b).clone()))
+            .or_else(|| into_sum(s, b).map(|b| Expr::binary(BinaryOp::Mul, (**a).clone(), b))),
+        Expr::Binary(BinaryOp::Div, a, b) => {
+            into_sum(s, a).map(|a| Expr::binary(BinaryOp::Div, a, (**b).clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The constants of `e`, in order.
+fn constants(e: &Expr) -> Vec<f64> {
+    fn walk(e: &Expr, out: &mut Vec<f64>) {
+        match e {
+            Expr::Const(c) => out.push(*c),
+            Expr::Unary(_, a) => walk(a, out),
+            Expr::Binary(_, a, b) => {
+                walk(a, out);
+                walk(b, out);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(e, &mut out);
+    out
+}
+
+/// `e` with its `i`-th constant set to `v`.
+fn with_constant(e: &Expr, i: usize, v: f64) -> Expr {
+    fn walk(e: &Expr, i: usize, v: f64, seen: &mut usize) -> Expr {
+        match e {
+            Expr::Const(c) => {
+                *seen += 1;
+                Expr::Const(if *seen == i + 1 { v } else { *c })
+            }
+            Expr::Unary(op, a) => Expr::unary(*op, walk(a, i, v, seen)),
+            Expr::Binary(op, a, b) => {
+                let a = walk(a, i, v, seen);
+                Expr::binary(*op, a, walk(b, i, v, seen))
+            }
+            x => x.clone(),
+        }
+    }
+    walk(e, i, v, &mut 0)
+}
+
 pub(crate) fn factor_scale(e: &Expr) -> (f64, Expr) {
     factor_scale_within(e, 1e-4)
 }
