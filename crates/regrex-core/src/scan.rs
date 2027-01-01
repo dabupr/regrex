@@ -1451,6 +1451,20 @@ fn explain_column_inner(
             }
         }
     }
+    // Bands of one column: a line that bends at a few break points (tax in
+    // bands of income).
+    if short(matched.len()) && !stopped() {
+        if let Some((banded, banded_rows)) =
+            crate::bands::bands(table, &candidates_cols, target, &rows, config)
+        {
+            if more(banded_rows.len(), &banded, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &banded, &rows, banded_rows.len())
+            {
+                formula = banded;
+                matched = banded_rows;
+            }
+        }
+    }
     // Compounding over a number of periods held in a column (`principal *
     // (1 + rate_pct / 100)^years`).
     if short(matched.len()) && !stopped() {

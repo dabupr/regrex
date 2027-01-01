@@ -141,7 +141,7 @@ fn wave_terms(inputs: &[usize], waves: &[usize]) -> Vec<Term> {
 
 /// Solves the least squares problem `a * x = y` for the few columns of
 /// `a` (one per term), by the normal equations with pivoting.
-fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
+pub(crate) fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
     let k = a.len();
     let mut m = vec![vec![0.0; k + 1]; k];
     for i in 0..k {

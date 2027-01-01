@@ -35,6 +35,7 @@
 
 #![warn(missing_docs)]
 
+pub(crate) mod bands;
 pub mod confidence;
 pub(crate) mod constants;
 pub(crate) mod decompose;
