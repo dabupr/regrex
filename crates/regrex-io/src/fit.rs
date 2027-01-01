@@ -105,7 +105,10 @@ pub fn fit_column(
     config.relative = regrex_core::spans_orders_of_magnitude(&y);
     config.local_search = true;
     config.stop = stop.clone();
-    let found = search(&x, &y, &config).map_err(|e| e.to_string())?;
+    let mut found = search(&x, &y, &config).map_err(|e| e.to_string())?;
+    for c in &mut found {
+        c.expr = with_whole_reciprocals(&c.expr, &x, &y);
+    }
     if stop.is_stopped() && !allow_partial {
         // A cancelled search returns what it had found so far, which for a
         // fit would look like a finished answer. Say so instead.
@@ -116,4 +119,55 @@ pub fn fit_column(
         crate::report::FitReport::new(&table.names[t], &names, rows.len(), &found)
             .ranked_within_1pct(config.relative),
     )
+}
+
+/// `e` with each constant within 1e-4 of one over a whole number
+/// (`0.0166667`, one sixtieth) replaced by it, when that fits `y` as well:
+/// the report then writes `speed * time / 60`.
+fn with_whole_reciprocals(e: &regrex_core::Expr, x: &[Vec<f64>], y: &[f64]) -> regrex_core::Expr {
+    use regrex_core::Expr;
+    fn constants(e: &Expr, out: &mut Vec<f64>) {
+        match e {
+            Expr::Const(c) => out.push(*c),
+            Expr::Unary(_, a) => constants(a, out),
+            Expr::Binary(_, a, b) => {
+                constants(a, out);
+                constants(b, out);
+            }
+            _ => {}
+        }
+    }
+    fn replace(e: &Expr, from: f64, to: f64) -> Expr {
+        match e {
+            Expr::Const(c) if *c == from => Expr::Const(to),
+            Expr::Unary(op, a) => Expr::unary(*op, replace(a, from, to)),
+            Expr::Binary(op, a, b) => Expr::binary(*op, replace(a, from, to), replace(b, from, to)),
+            _ => e.clone(),
+        }
+    }
+    let sse = |e: &Expr| {
+        e.eval(x, &[], y.len())
+            .iter()
+            .zip(y)
+            .map(|(p, t)| (p - t) * (p - t))
+            .sum::<f64>()
+    };
+    let mut values = Vec::new();
+    constants(e, &mut values);
+    let mut out = e.clone();
+    let mut error = sse(&out);
+    for c in values {
+        let r = (1.0 / c).round();
+        let exact = 1.0 / r;
+        if c.abs() >= 1.0 / 3.0 || r.abs() > 1e5 || exact == c || ((exact - c) / c).abs() > 1e-4 {
+            continue;
+        }
+        let candidate = replace(&out, c, exact);
+        let new = sse(&candidate);
+        if new.is_finite() && new <= 1.2 * error + 1e-24 {
+            out = candidate;
+            error = new.max(error);
+        }
+    }
+    out
 }

@@ -1010,6 +1010,23 @@ fn fill_solves_a_formula_for_an_input_with_empty_cells() {
 }
 
 #[test]
+fn fit_writes_a_sixtieth_as_a_division() {
+    let dir = std::env::temp_dir().join("regrex-fit-sixtieth");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trips.csv");
+    let mut text = String::from("speed,time,distance\n");
+    for i in 0..50u32 {
+        let (v, t) = (20 + (i * 37) % 100, 5 + (i * 53) % 170);
+        let d = f64::from(v * t) / 60.0;
+        text.push_str(&format!("{v},{t},{d:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fit", path.to_str().unwrap(), "--target", "distance"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("distance = speed * time / 60"), "{stdout}");
+}
+
+#[test]
 fn no_near_miss_restates_a_formula_found() {
     // `m2 = m3 * ratio23` holds (ratio23 rounded to 4 decimals); `m3 = (m2 +
     // 0.001) / ratio23`, the same relation worse, is no near miss.

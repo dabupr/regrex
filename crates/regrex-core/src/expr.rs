@@ -466,6 +466,10 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             None => write!(f, "{}", format_number_digits(*c, names.digits)),
         },
         Expr::Param(i) => write!(f, "c{i}"),
+        // `-(-7494 * t)` as `7494 * t`.
+        Expr::Unary(UnaryOp::Neg, a) if negated_leading(a).is_some() => {
+            write_expr(f, &negated_leading(a).expect("checked"), names)
+        }
         Expr::Unary(UnaryOp::Neg, a) => {
             write!(f, "-")?;
             write_operand(f, a, names, 3)
@@ -478,6 +482,21 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write!(f, "{}(", op.name())?;
             write_expr(f, a, names)?;
             write!(f, ")")
+        }
+        // `0 + x` and `x - 0` as `x`, `0 - x` as `-x`: a constant fitted
+        // to 0.
+        Expr::Binary(BinaryOp::Add, z, x) | Expr::Binary(BinaryOp::Add | BinaryOp::Sub, x, z)
+            if matches!(**z, Expr::Const(c) if c == 0.0) =>
+        {
+            write_expr(f, x, names)
+        }
+        Expr::Binary(BinaryOp::Sub, z, x) if matches!(**z, Expr::Const(c) if c == 0.0) => {
+            write_expr(f, &Expr::unary(UnaryOp::Neg, (**x).clone()), names)
+        }
+        // `a - -2 * b` as `a + 2 * b`.
+        Expr::Binary(BinaryOp::Sub, a, b) if negated_leading(b).is_some() => {
+            let nb = negated_leading(b).expect("checked");
+            write_expr(f, &Expr::binary(BinaryOp::Add, (**a).clone(), nb), names)
         }
         // `1 / 60 * speed * time` as `speed * time / 60`.
         Expr::Binary(BinaryOp::Mul, _, _) if leading_one_over_whole(e).is_some() => {
@@ -610,6 +629,34 @@ pub fn format_number_digits(c: f64, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constants_fitted_to_zero_or_negative_are_written_plainly() {
+        let names = vec!["t".to_string(), "s".to_string()];
+        let t = || Expr::Var(0);
+        let minus = |k: f64| Expr::binary(BinaryOp::Mul, Expr::Const(k), t());
+        let show = |e: Expr| e.display_with(&names).to_string();
+        assert_eq!(
+            show(Expr::binary(
+                BinaryOp::Sub,
+                Expr::Const(0.0),
+                minus(-7494.0)
+            )),
+            "7494 * t"
+        );
+        assert_eq!(
+            show(Expr::binary(BinaryOp::Add, Expr::Var(1), Expr::Const(0.0))),
+            "s"
+        );
+        assert_eq!(
+            show(Expr::binary(BinaryOp::Sub, Expr::Var(1), minus(-2.0))),
+            "s + 2 * t"
+        );
+        assert_eq!(
+            show(Expr::binary(BinaryOp::Sub, Expr::Const(0.0), t())),
+            "-t"
+        );
+    }
 
     #[test]
     fn a_name_that_reads_as_a_number_is_in_backticks() {
