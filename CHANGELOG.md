@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A text file whose columns are lined up with spaces (`numpy.savetxt`, `.dat` files) is read, instead of `no numeric columns found` ([#498](https://github.com/dabupr/regrex/issues/498)).
 - Python `Regressor` passes scikit-learn's estimator checks: a DataFrame with number labels reads them as `x0`, `x1` (the column `4` read as the number 4); sparse, complex, 1-D, empty and NaN inputs are refused with scikit-learn's messages; `NotFittedError`; the number of features is checked in `predict`; a column-vector `y` is flattened ([#496](https://github.com/dabupr/regrex/issues/496)).
 - A CSV whose first line is numbers only (no header, as `numpy.savetxt` writes it) keeps that line as a row, with columns `column1`, `column2`...; a column name that starts with a digit or a symbol is written in backticks in formulas (`` `2023` + `2024` ``), which reads back ([#497](https://github.com/dabupr/regrex/issues/497)).
 - A constant that is one over a count of units (1/60, 1/24, 1/365, 1/3600...) is snapped to it when the formula still holds, and written as a division: `distance = speed * time / 60`, not `0.0166667 * speed * time` ([#493](https://github.com/dabupr/regrex/issues/493)).

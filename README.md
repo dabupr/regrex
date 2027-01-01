@@ -75,7 +75,7 @@ Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix inc
 
 ## Files it reads
 
-CSV (comma, semicolon, tab or `|`; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`, and GeoJSON `.geojson`: a row per feature), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`), each also gzipped (`data.csv.gz`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. What a report puts around its table is left out and said: title and `#` comment lines above the header, a totals row and notes below the data, and header lines repeated by joined files. A workbook whose formulas have no saved values shows them in column names. In the browser you can also paste cells copied from a spreadsheet.
+CSV (comma, semicolon, tab or `|`, or columns lined up with spaces as `numpy.savetxt` writes them; decimal point or comma; with no header, the columns are `column1`, `column2`...), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`, and GeoJSON `.geojson`: a row per feature), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`), each also gzipped (`data.csv.gz`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. What a report puts around its table is left out and said: title and `#` comment lines above the header, a totals row and notes below the data, and header lines repeated by joined files. A workbook whose formulas have no saved values shows them in column names. In the browser you can also paste cells copied from a spreadsheet.
 
 ## Web app
 

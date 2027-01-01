@@ -489,6 +489,35 @@ fn csv_lines(text: &str, max: usize) -> Vec<(usize, &str)> {
     lines
 }
 
+/// `text` with tabs between its cells when its columns are separated by
+/// spaces only: no `,`, `;`, tab or `|` on its first lines, and each of
+/// them split by spaces into the same number of cells, two or more.
+/// `None` for any other text.
+fn whitespace_table(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(20)
+        .collect();
+    if lines.len() < 2 || lines.iter().any(|l| l.contains([',', ';', '\t', '|', '"'])) {
+        return None;
+    }
+    let width = lines[0].split_whitespace().count();
+    if width < 2 || lines.iter().any(|l| l.split_whitespace().count() != width) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split_whitespace().collect();
+        out.push_str(&cells.join("\t"));
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// The delimiter a CSV header line uses: the most frequent of `|`, `;`,
 /// tab and `,` (a comma when none is there).
 fn delimiter_of(line: &str) -> u8 {
@@ -511,6 +540,16 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
         &text[start..]
     } else {
         text
+    };
+    // Columns lined up with spaces (`numpy.savetxt`, `.dat` files): read
+    // as separated by tabs.
+    let spaced;
+    let text = match whitespace_table(text) {
+        Some(t) => {
+            spaced = t;
+            spaced.as_str()
+        }
+        None => text,
     };
     let first_line = csv_lines(text, 1).first().map_or("", |&(_, l)| l);
     let delimiter = delimiter_of(first_line);
@@ -1825,6 +1864,15 @@ mod tests {
         let s = regrex_core::units::parse_unit("s").unwrap();
         assert_eq!(loaded.table.units[0], Some(s));
         assert_eq!(loaded.header[0], "time (s)");
+    }
+
+    #[test]
+    fn columns_lined_up_with_spaces_are_read() {
+        let (header, rows) = parse_csv("t   x    y\n1   2.5  3\n2  3.5   4\n").unwrap();
+        assert_eq!(header, ["t", "x", "y"]);
+        assert_eq!(rows.row(1).get(1), Some("3.5"));
+        // A sentence is no table.
+        assert!(whitespace_table("hello world\nbye now\nok\n").is_none());
     }
 
     #[test]
