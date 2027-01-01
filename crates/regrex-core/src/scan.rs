@@ -1327,6 +1327,20 @@ fn explain_column_inner(
             }
         }
     }
+    // Compounding over a number of periods held in a column (`principal *
+    // (1 + rate_pct / 100)^years`).
+    if short(matched.len()) && !stopped() {
+        if let Some((grown, grown_rows)) =
+            compounding(table, &candidates_cols, target, &rows, config)
+        {
+            if more(grown_rows.len(), &grown, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &grown, &rows, grown_rows.len())
+            {
+                formula = grown;
+                matched = grown_rows;
+            }
+        }
+    }
     // A function of such a sum (`sqrt(u^2 + 2 * G * M / r)`), after
     // `abs`, which is the root of a square (`abs(2 * share - 1)`, not
     // `sqrt(1 + 4 * share^2 - 4 * share)`).
@@ -2917,6 +2931,58 @@ fn distinct_values_in(y: &[f64], rows: &[usize], limit: usize) -> usize {
 /// absolute value to be worth trying: otherwise `abs(a - b)` is `a - b` or
 /// `b - a`, which the enumeration already tries.
 const ABS_SIDE_SHARE: f64 = 0.05;
+
+/// Compounding: `x * (1 + r / k)^n` (interest, growth over periods) or
+/// `x * exp(r / k * n)`, for an amount `x`, a rate `r` in units (`k` = 1)
+/// or percent (`k` = 100) and a number of periods `n`, all columns (#430).
+/// The search's powers have constant exponents, so it can't reach these.
+fn compounding(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    use crate::expr::UnaryOp;
+    let tolerance = row_tolerance(table, target, config);
+    let y = &table.columns[target];
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for &x in cols {
+        for &r in cols {
+            for &n in cols {
+                if x == r || r == n || x == n {
+                    continue;
+                }
+                for k in [1.0, 100.0] {
+                    let rate = if k == 1.0 {
+                        Expr::Var(r)
+                    } else {
+                        Expr::binary(BinaryOp::Div, Expr::Var(r), Expr::Const(k))
+                    };
+                    let forms = [
+                        Expr::binary(
+                            BinaryOp::Pow,
+                            Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
+                            Expr::Var(n),
+                        ),
+                        Expr::unary(
+                            UnaryOp::Exp,
+                            Expr::binary(BinaryOp::Mul, rate.clone(), Expr::Var(n)),
+                        ),
+                    ];
+                    for growth in forms {
+                        let e = Expr::binary(BinaryOp::Mul, Expr::Var(x), growth);
+                        let m = matching_rows(&e, table, rows, y, &tolerance);
+                        if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                            best = Some((e, m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.filter(|(_, m)| !m.is_empty())
+}
 
 /// The best `abs(a - b)` or `abs(a + b)` of two inputs for a column never
 /// below zero, with the rows it gives, when `a - b` (or `a + b`) takes both
@@ -5430,6 +5496,40 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn compound_interest_is_found() {
+        // balance = round(principal * (1 + rate_pct / 100)^years, 2) (#430).
+        let mut seed = 3u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let p = 1000.0 + next(19_001);
+            let r = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0][next(7) as usize];
+            let y = 1.0 + next(30);
+            let b = (p * (1.0_f64 + r / 100.0).powf(y) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([p, r, y, b]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["principal", "rate_pct", "years", "balance"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(1), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 3).expect("balance");
+        assert_eq!(d.formula_text, "principal * (1 + rate_pct / 100)^years");
+        assert_eq!(d.matched, 60);
     }
 
     #[test]
