@@ -550,6 +550,15 @@ fn delimiter_of(line: &str) -> u8 {
 /// Parses CSV text, guessing the delimiter (`,`, `;`, tab or `|`) from the
 /// header line. Returns the header and the rows as text.
 pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
+    // Tables drawn with box characters (`│ a │ b │`, `║`, psql's unicode
+    // style, tabulate's fancy grid): their bars are `|`.
+    let boxed;
+    let text = if text.contains(['│', '║', '┃']) {
+        boxed = text.replace(['│', '║', '┃'], "|");
+        boxed.as_str()
+    } else {
+        text
+    };
     // A table pasted from Markdown or a text tool: its rules and borders
     // are no rows, and a border above the header is no title.
     let unruled;
@@ -637,8 +646,13 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
 /// of `===`.
 fn rule_line(line: &str) -> bool {
     let line = line.trim();
-    line.chars().all(|c| "-=:+| \t".contains(c))
-        && line.chars().filter(|&c| c == '-' || c == '=').count() >= 3
+    let box_rule = |c: char| ('\u{2500}'..='\u{257F}').contains(&c);
+    line.chars().all(|c| "-=:+| \t".contains(c) || box_rule(c))
+        && line
+            .chars()
+            .filter(|&c| c == '-' || c == '=' || box_rule(c))
+            .count()
+            >= 3
 }
 
 type Parsed = (Vec<String>, TextRows, Vec<String>);
@@ -1942,7 +1956,10 @@ mod tests {
         let markdown = "| item | price | qty |\n|------|------:|:---:|\n| pen | 2.50 | 2 |\n| book | 12.10 | 3 |\n";
         let boxed = "+------+-------+\n| item | price |\n+------+-------+\n| pen  |  2.50 |\n| book | 12.10 |\n+------+-------+\n";
         let psql = " item | price\n------+-------\n pen  |  2.50\n book | 12.10\n";
-        for text in [markdown, boxed, psql] {
+        let unicode = "┌──────┬───────┐\n│ item │ price │\n├──────┼───────┤\n│ pen  │  2.50 │\n│ book │ 12.10 │\n└──────┴───────┘\n";
+        let fancy = "╔══════╦═══════╗\n║ item ║ price ║\n╠══════╬═══════╣\n║ pen  ║  2.50 ║\n║ book ║ 12.10 ║\n╚══════╩═══════╝\n";
+        let psql_unicode = " item │ price\n──────┼───────\n pen  │  2.50\n book │ 12.10\n";
+        for text in [markdown, boxed, psql, unicode, fancy, psql_unicode] {
             let loaded = load_bytes("t.txt", text.as_bytes(), None).unwrap();
             assert_eq!(&loaded.header[..2], ["item", "price"], "{text}");
             assert_eq!(loaded.table.n_rows(), 2, "{text}");
