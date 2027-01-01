@@ -77,6 +77,7 @@ pub(crate) fn explain_by_steps_in(
         .or_else(|| running_total(table, target, &candidates, &steps, config))
         .or_else(|| change(table, target, &candidates, &steps, config))
         .or_else(|| window(table, target, &candidates, order, config))
+        .or_else(|| count_so_far(table, target, order, config))
         .or_else(|| {
             (target != order.column)
                 .then(|| slope(table, target, &candidates, order, config))
@@ -650,6 +651,66 @@ fn window(
     ))
 }
 
+/// `target` numbers the rows of each value of a category in the order:
+/// the game number of a team, the visit number of a patient (the count of
+/// rows so far with the same value, from 1 or from 0).
+fn count_so_far(
+    table: &Table,
+    target: usize,
+    order: &Order,
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let mut best: Option<(usize, f64, Vec<usize>, Vec<usize>)> = None;
+    for c in (0..table.columns.len()).filter(|&c| c != target && table.is_category(c)) {
+        let x = &table.columns[c];
+        let mut seen: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+        let mut counts = Vec::with_capacity(order.sorted.len());
+        for &r in &order.sorted {
+            if !x[r].is_finite() {
+                continue;
+            }
+            let n = seen.entry(x[r].to_bits()).or_insert(0);
+            *n += 1;
+            counts.push((r, *n as f64));
+        }
+        // A category that splits the rows: at least two values seen twice,
+        // and no value on nearly every row (that is a row number).
+        let repeated = seen.values().filter(|&&n| n >= 2).count();
+        let largest = seen.values().copied().max().unwrap_or(0);
+        if repeated < 2 || largest as f64 > 0.9 * counts.len() as f64 {
+            continue;
+        }
+        for start in [1.0, 0.0] {
+            let (mut rows, mut failed) = (Vec::new(), Vec::new());
+            for &(r, n) in &counts {
+                if !t[r].is_finite() {
+                    continue;
+                }
+                if t[r] == n - 1.0 + start {
+                    rows.push(r);
+                } else {
+                    failed.push(r);
+                }
+            }
+            let checked = rows.len() + failed.len();
+            if checked < MIN_STRETCH || (rows.len() as f64) < config.min_match * checked as f64 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                best = Some((c, start, rows, failed));
+            }
+        }
+    }
+    let (c, start, rows, failed) = best?;
+    let text = if start == 1.0 {
+        format!("count of rows so far with the same {}", table.names[c])
+    } else {
+        format!("count of earlier rows with the same {}", table.names[c])
+    };
+    Some(derived(target, text, vec![c], rows, failed))
+}
+
 /// `target = k * d(other)/d(order)` on stretches where the target is
 /// constant or linear in the order: a gradient from heights along a
 /// chainage, a speed from positions over time.
@@ -1157,6 +1218,34 @@ mod tests {
         let d = explain(&t, "best").expect("a record");
         assert_eq!(d.formula_text, "largest sales so far");
         assert_eq!(d.matched, d.checked);
+    }
+
+    #[test]
+    fn a_count_per_team_so_far() {
+        // game = the number of the team's game, in the order of the rows.
+        let mut seed = 11u64;
+        let (mut rows, mut team, mut game) = (vec![], vec![], vec![]);
+        let mut counts = [0.0; 3];
+        for i in 0..60 {
+            let g = lcg(&mut seed, 3) as usize;
+            counts[g] += 1.0;
+            rows.push(i as f64 + 1.0);
+            team.push(g as f64);
+            game.push(counts[g]);
+        }
+        let mut t = table(
+            &["row", "team", "game"],
+            vec![rows, team, game],
+            vec![Some(0); 3],
+        );
+        t.labels = vec![
+            None,
+            Some(vec!["red".into(), "blue".into(), "green".into()]),
+            None,
+        ];
+        let d = explain(&t, "game").expect("game");
+        assert_eq!(d.formula_text, "count of rows so far with the same team");
+        assert_eq!(d.matched, 60);
     }
 
     #[test]
