@@ -720,9 +720,26 @@ fn running_total(
     // + received - shipped`).
     // Also when one column holds only on the rows where the other is blank.
     let few = |b: &Found| 2 * b.2.len() < steps.len();
+    // A fixed amount held in a column of its own may be the second one
+    // (`balance = previous balance + interest + deposit`, a deposit of 200
+    // every month).
+    let fixed: Vec<usize> = (0..table.columns.len())
+        .filter(|&c| c != target && !candidates.contains(&c) && !table.is_category(c))
+        .filter(|&c| {
+            let x = &table.columns[c];
+            let first = x.iter().copied().find(|v| v.is_finite());
+            first.is_some_and(|v| v != 0.0 && x.iter().all(|&w| w == v))
+        })
+        .collect();
     if best.as_ref().is_none_or(few) && candidates.len() <= MAX_PAIR_CANDIDATES {
-        for (i, &a) in candidates.iter().enumerate() {
-            for &b in &candidates[i + 1..] {
+        let pairs = candidates.iter().enumerate().flat_map(|(i, &a)| {
+            candidates[i + 1..]
+                .iter()
+                .chain(&fixed)
+                .map(move |&b| (a, b))
+        });
+        for (a, b) in pairs {
+            {
                 let (xa, xb) = (&table.columns[a], &table.columns[b]);
                 // Debit and credit in two columns, each blank where the
                 // other has the amount (#473): a blank adds nothing.

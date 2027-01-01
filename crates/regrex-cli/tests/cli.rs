@@ -1091,16 +1091,15 @@ fn fill_says_how_to_fill_a_doubtful_formula() {
 #[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
-    // match that row, where the fit gave -0.10003 and 9.997 (#552). The
-    // scale outside the sum is folded into it, one constant fewer.
+    // match that row, where the fit gave -0.10003 and 9.997 (#552).
     let (ok, stdout, stderr) = regrex(&["scan", "tests/member_discount.csv"]);
     assert!(ok, "{stderr}");
     assert!(
-        stdout.contains("paid = price * (1 - 0.1 * member)   60/60 rows"),
+        stdout.contains("paid = -0.1 * price * (member - 10)   60/60 rows"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("that is: price * 0.9 when member = 1, else price"),
+        stdout.contains("that is: 0.9 * price when member = 1, else price"),
         "{stdout}"
     );
 }

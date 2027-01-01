@@ -2697,8 +2697,18 @@ fn shorter_constants(
     constants(&formula, &mut values);
     let tolerance = row_tolerance(table, target, config);
     let y = &table.columns[target];
+    // A whole number of many digits may be fitted too (`9997` for 10000).
+    let long_whole = |c: f64| {
+        c.fract() == 0.0 && c.abs() >= 1000.0 && {
+            let mut k = c.abs() as u64;
+            while k % 10 == 0 {
+                k /= 10;
+            }
+            k >= 100
+        }
+    };
     for c in values {
-        if c == 0.0 || !c.is_finite() || crate::expr::constant_complexity(c) < 3 {
+        if c == 0.0 || !c.is_finite() || crate::expr::constant_complexity(c) < 3 && !long_whole(c) {
             continue;
         }
         let magnitude = c.abs().log10().floor() as i32;
@@ -3082,6 +3092,14 @@ fn best_formula(
             }
         }
         let matched = matching_rows(&formula, table, &rows, y_all, &tolerance);
+        // A constant fitted on a subset takes in its noise (`9999 *
+        // weight_kg / height_cm^2`, two rows off): the shorter one it
+        // stands for may hold on more rows.
+        let (formula, matched) = if matched.len() < rows.len() {
+            shorter_constants(table, target, formula, &rows, matched, config)
+        } else {
+            (formula, matched)
+        };
         if !matched.is_empty()
             && !exact(&formula, &matched)
             && (row_number
@@ -7292,6 +7310,74 @@ mod tests {
             .map(|d| (d.target, d.formula_text.as_str()))
             .collect();
         assert_eq!(texts, vec![(1, "100 * Sales / total of Sales")]);
+    }
+
+    #[test]
+    fn a_body_mass_index_is_found_from_a_height_in_whole_centimetres() {
+        // bmi = 10000 * weight / height^2 to 1 decimal: the search fits 9999
+        // on a subset, which misses two rows, and a cosine curve beat it.
+        let mut seed = 11u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 3];
+        for _ in 0..50 {
+            let height = 150.0 + next(50) as f64;
+            let weight = (450.0 + next(650) as f64) / 10.0;
+            let bmi = (100000.0 * weight / (height * height)).round() / 10.0;
+            for (c, v) in [height, weight, bmi].into_iter().enumerate() {
+                cols[c].push(v);
+            }
+        }
+        let table = Table {
+            names: ["height_cm", "weight_kg", "bmi"].map(String::from).to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(1), Some(1)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("bmi");
+        assert_eq!(d.formula_text, "10000 * weight_kg / height_cm^2");
+    }
+
+    #[test]
+    fn a_savings_balance_adds_its_interest_and_a_fixed_deposit() {
+        // 200 a month at 3 % a year: the deposit is a constant column.
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 4];
+        let mut balance: f64 = 0.0;
+        for month in 1..=48 {
+            let interest = (balance * 0.03 / 12.0 * 100.0).round() / 100.0;
+            balance = ((balance + interest + 200.0) * 100.0).round() / 100.0;
+            for (c, v) in [f64::from(month), 200.0, interest, balance]
+                .into_iter()
+                .enumerate()
+            {
+                cols[c].push(v);
+            }
+        }
+        let table = Table {
+            names: ["month", "deposit", "interest", "balance"]
+                .map(String::from)
+                .to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(0), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+        };
+        assert_eq!(
+            text(3).as_deref(),
+            Some("previous balance + interest + deposit")
+        );
+        assert_eq!(text(2).as_deref(), Some("0.03 / 12 * previous balance"));
     }
 
     #[test]
