@@ -78,6 +78,8 @@ pub use scan::{
     unrelated_columns, unrelated_in_wide_table, Depth, DerivedColumn, ScanConfig, ScanResult,
     Table,
 };
-pub use search::{robust_power_law, search, spans_orders_of_magnitude, Candidate, SearchConfig};
+pub use search::{
+    robust_power_law, search, search_on_sample, spans_orders_of_magnitude, Candidate, SearchConfig,
+};
 pub use stages::{scan_in_stages, stages_to, StageUpdate};
 pub use stop::Stop;

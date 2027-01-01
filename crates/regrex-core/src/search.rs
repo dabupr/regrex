@@ -329,6 +329,18 @@ pub fn search(
         candidates.extend(near_linear);
     }
 
+    Ok(finish(&mut ctx, candidates, inputs, target, config))
+}
+
+/// The best of `candidates`, scored in `ctx` on `inputs` and `target`, as
+/// [`search`] returns them.
+fn finish(
+    ctx: &mut Context<'_>,
+    mut candidates: Vec<Candidate>,
+    inputs: &[Vec<f64>],
+    target: &[f64],
+    config: &SearchConfig,
+) -> Vec<Candidate> {
     // Noise the smooth model could not measure (it fits the target no
     // better than a formula does) still makes every formula miss a little,
     // and the cost per node of exact data would then rank a constant first
@@ -373,8 +385,46 @@ pub fn search(
         }
     }
     front.truncate(config.max_results);
-    Ok(front)
+    front
 }
+
+/// [`search`] on at most `max_rows` rows, evenly spread, with the formulas
+/// it finds scored again on all rows: on many rows, a search costs in
+/// proportion to them, and a few thousand rows already show the formula.
+///
+/// # Errors
+///
+/// As [`search`].
+pub fn search_on_sample(
+    inputs: &[Vec<f64>],
+    target: &[f64],
+    config: &SearchConfig,
+    max_rows: usize,
+) -> Result<Vec<Candidate>, Error> {
+    if target.len() <= max_rows.max(1) {
+        return search(inputs, target, config);
+    }
+    validate(inputs, target)?;
+    let rows = sample_rows(target.len(), max_rows);
+    let sample_inputs: Vec<Vec<f64>> = inputs
+        .iter()
+        .map(|c| rows.iter().map(|&i| c[i]).collect())
+        .collect();
+    let sample_target: Vec<f64> = rows.iter().map(|&i| target[i]).collect();
+    // More than asked for: some may rank lower on all rows.
+    let mut wider = config.clone();
+    wider.max_results = config.max_results.max(SAMPLE_RESULTS);
+    let found = search(&sample_inputs, &sample_target, &wider)?;
+    let mut ctx = Context::new(inputs, target, config);
+    let candidates = found
+        .into_iter()
+        .filter_map(|c| ctx.candidate(c.expr))
+        .collect();
+    Ok(finish(&mut ctx, candidates, inputs, target, config))
+}
+
+/// Formulas [`search_on_sample`] keeps from the sample, at least.
+const SAMPLE_RESULTS: usize = 50;
 
 /// Sorts by the share of rows within 1 %, best first. Shares closer to the
 /// best than twice its sampling error (`sqrt(p (1 - p) / n)`) count as
@@ -1263,7 +1313,16 @@ struct Context<'a> {
     parsimony: f64,
     /// Sum of the squares of the target's values.
     sum_of_squares: f64,
+    /// On more than [`REFINE_ROWS`] rows, the rows the inner constants are
+    /// refined on (empty: all of them).
+    refine_inputs: Vec<Vec<f64>>,
+    refine_target: Vec<f64>,
 }
+
+/// Rows the inner constants of a formula are refined on, at most: on more,
+/// an evenly spread sample of them, which gives the same constants but for
+/// digits the snapping to nice values drops.
+const REFINE_ROWS: usize = 2000;
 
 impl<'a> Context<'a> {
     fn new(inputs: &'a [Vec<f64>], target: &'a [f64], config: &'a SearchConfig) -> Self {
@@ -1277,6 +1336,18 @@ impl<'a> Context<'a> {
             .map(|c| rows.iter().map(|&i| c[i]).collect())
             .collect();
         let fit_target: Vec<f64> = rows.iter().map(|&i| target[i]).collect();
+        let (refine_inputs, refine_target) = if n > REFINE_ROWS {
+            let rows = sample_rows(n, REFINE_ROWS);
+            (
+                inputs
+                    .iter()
+                    .map(|c| rows.iter().map(|&i| c[i]).collect())
+                    .collect(),
+                rows.iter().map(|&i| target[i]).collect(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let fit_opts = FitOptions {
             good_enough: config.exact_tolerance * scale * fit_target.len() as f64,
             ..FitOptions::default()
@@ -1294,6 +1365,8 @@ impl<'a> Context<'a> {
             tol: config.exact_tolerance,
             parsimony: config.parsimony,
             sum_of_squares: target.iter().map(|y| y * y).sum(),
+            refine_inputs,
+            refine_target,
         }
         .with_noise(config.noise_variance.unwrap_or(0.0))
     }
@@ -1395,13 +1468,23 @@ impl<'a> Context<'a> {
             if sub_sse / self.fit_target.len() as f64 / self.scale > 0.5 {
                 return None;
             }
+            let full = self.refine_inputs.is_empty();
+            let (inputs, target) = if full {
+                (self.inputs, self.target)
+            } else {
+                (&self.refine_inputs[..], &self.refine_target[..])
+            };
             let (p, s) = levenberg_marquardt_into(
-                residuals_for(e, self.inputs, self.target),
+                residuals_for(e, inputs, target),
                 params,
                 self.fit_opts.max_iterations,
             )?;
             params = p;
-            sse = s;
+            sse = if full {
+                s
+            } else {
+                sum_of_squares(&residuals_for(e, self.inputs, self.target), &params)
+            };
         }
         let full = residuals_for(e, self.inputs, self.target);
         let sse_at = |p: &[f64]| sum_of_squares(&full, p);
@@ -2627,6 +2710,26 @@ mod tests {
         // Out of that range, nothing changes.
         assert!(near_linear(&p("sin(0.5 * x) * k"), &inputs, 20).is_none());
         assert!(near_linear(&p("log(x) + k"), &inputs, 20).is_none());
+    }
+
+    #[test]
+    fn a_search_on_a_sample_scores_on_all_rows() {
+        // 20,000 rows of y = a * b, but for a last row off by 1: searched
+        // on 500 of them, the formula is found, and its error counts the
+        // row the sample left out.
+        let n = 20_000;
+        let a: Vec<f64> = (0..n).map(|i| 1.0 + (i % 97) as f64).collect();
+        let b: Vec<f64> = (0..n).map(|i| 2.0 + (i % 89) as f64 * 0.5).collect();
+        let mut y: Vec<f64> = a.iter().zip(&b).map(|(a, b)| a * b).collect();
+        y[n - 1] += 1.0;
+        let found = search_on_sample(&[a, b], &y, &SearchConfig::default(), 500).unwrap();
+        let best = found.iter().find(|c| c.expr.to_string() == "x0 * x1");
+        let best = best.expect("a * b");
+        assert!(
+            (best.max_abs_error - 1.0).abs() < 1e-9,
+            "{}",
+            best.max_abs_error
+        );
     }
 
     #[test]
