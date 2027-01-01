@@ -330,9 +330,13 @@ impl Ctx<'_> {
             if c == self.target || self.excluded.contains(&c) {
                 continue;
             }
-            for rule in [self.map(c, None), self.thresholds(c, None)]
-                .into_iter()
-                .flatten()
+            for rule in [
+                self.map(c, None),
+                self.thresholds(c, None),
+                self.remainder(c),
+            ]
+            .into_iter()
+            .flatten()
             {
                 if best
                     .as_ref()
@@ -465,6 +469,54 @@ impl Ctx<'_> {
             checked,
             wrong,
         })
+    }
+
+    /// A flag set by the remainder of a whole number (`odd = 1 when n mod
+    /// 2 = 1, else 0`; every seventh day, every tenth order).
+    fn remainder(&self, c: usize) -> Option<Rule> {
+        if self.k != 2 || self.cols[c].category || self.cols[c].timestamp {
+            return None;
+        }
+        let x = &self.table.columns[c];
+        let whole = |v: f64| v.fract() == 0.0 && v.abs() < 1e15;
+        if (0..self.n()).any(|r| x[r].is_finite() && !whole(x[r])) {
+            return None;
+        }
+        let (yes, no) = self.positive();
+        let mut best: Option<Rule> = None;
+        for d in [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 10.0] {
+            for v in 0..d as usize {
+                let (mut checked, mut wrong) = (0, Vec::new());
+                for r in 0..self.n() {
+                    let Some(y) = self.y[r] else { continue };
+                    if !x[r].is_finite() {
+                        continue;
+                    }
+                    checked += 1;
+                    let hit = crate::expr::BinaryOp::Mod.apply(x[r], d) == v as f64;
+                    if (y == yes) != hit {
+                        wrong.push(r);
+                    }
+                }
+                if best.as_ref().is_none_or(|b| wrong.len() < b.wrong.len()) {
+                    best = Some(Rule {
+                        column: self.target,
+                        text: format!(
+                            "{} when {} mod {} = {v}, else {}",
+                            self.label(yes),
+                            self.name(c),
+                            format_number(d),
+                            self.label(no)
+                        ),
+                        inputs: vec![c],
+                        matched: checked - wrong.len(),
+                        checked,
+                        wrong,
+                    });
+                }
+            }
+        }
+        best
     }
 
     /// Which label a condition is said for: `1`, `true` or `yes` if there
@@ -1103,6 +1155,16 @@ mod tests {
             .iter()
             .map(|r| format!("{} = {}", t.names[r.column], r.text))
             .collect()
+    }
+
+    #[test]
+    fn a_flag_set_by_a_remainder() {
+        let n: Vec<f64> = (0..60).map(|i| ((i * 37 + 11) % 1000) as f64).collect();
+        let odd: Vec<f64> = n.iter().map(|v| v % 2.0).collect();
+        let t = table(&["n", "odd"], vec![n, odd], vec![None, None]);
+        let rules = find_rules(&t, &[]);
+        let r = rules.iter().find(|r| r.column == 1).expect("odd");
+        assert_eq!(r.text, "1 when n mod 2 = 1, else 0");
     }
 
     #[test]
