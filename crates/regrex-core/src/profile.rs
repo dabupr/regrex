@@ -339,8 +339,17 @@ fn group_keys(
     let x = &table.columns[order];
     let rows: Vec<usize> = (0..table.n_rows()).filter(|&r| x[r].is_finite()).collect();
     let order_codes = Codes::of(x);
-    let mut class: Vec<u32> = rows.iter().map(|&r| order_codes.ids[r]).collect();
-    let mut classes = order_codes.count;
+    // Numbered again from 0 over the rows kept: a missing order value has
+    // a code too, which none of them takes.
+    let mut dense: HashMap<u32, u32> = HashMap::new();
+    let mut class: Vec<u32> = rows
+        .iter()
+        .map(|&r| {
+            let next = dense.len() as u32;
+            *dense.entry(order_codes.ids[r]).or_insert(next)
+        })
+        .collect();
+    let mut classes = dense.len() as u32;
     let mut chosen: Vec<usize> = Vec::new();
     let mut dups = rows.len() - classes as usize;
     let allowed = (MAX_DUPLICATE_SHARE * table.n_rows() as f64) as usize;
