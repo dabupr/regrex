@@ -1689,6 +1689,20 @@ fn explain_column_inner(
             }
         }
     }
+    // With few inputs, formulas without constants a size or two longer
+    // (`sqrt(dx^2 + dy^2)`, `r1 * r2 / (r1 + r2)`), once per column.
+    if short(matched.len()) && !stopped() {
+        if let Some((longer, longer_rows)) =
+            longer_plain(table, &candidates_cols, target, &rows, config)
+        {
+            if more(longer_rows.len(), &longer, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &longer, &rows, longer_rows.len())
+            {
+                formula = longer;
+                matched = longer_rows;
+            }
+        }
+    }
     // A product of two columns times a line in a third (`units *
     // unit_price * (1 - discount_pct / 100)`): too long for the search.
     if short(matched.len()) && !stopped() {
@@ -3208,6 +3222,15 @@ fn search_rows(
         .collect()
 }
 
+/// Inputs up to which [`best_formula`] also searches longer formulas
+/// without constants.
+const LONGER_PLAIN_INPUTS: usize = 2;
+/// Their largest size.
+const LONGER_PLAIN_SIZE: usize = 7;
+/// Only in tables of at most this many columns: in wider ones a column
+/// left unexplained is mostly a given one, and the search a waste.
+const LONGER_PLAIN_COLUMNS: usize = 3;
+
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
 
@@ -3449,6 +3472,59 @@ fn compounding(
         }
     }
     best.filter(|(_, m)| !m.is_empty())
+}
+
+/// Values the target of [`longer_plain`] takes at least: a column of a
+/// few values (a year) is no distance.
+const LONGER_PLAIN_VALUES: usize = 20;
+
+/// Formulas without constants, up to [`LONGER_PLAIN_SIZE`], of at most
+/// [`LONGER_PLAIN_INPUTS`] inputs in a table of at most
+/// [`LONGER_PLAIN_COLUMNS`] columns (#450): `distance = sqrt(dx^2 +
+/// dy^2)`, `r_parallel = r1 * r2 / (r1 + r2)`. One search on a spread of
+/// the rows, the best formula counted on all of them.
+fn longer_plain(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    use crate::expr::UnaryOp;
+    let y = &table.columns[target];
+    if cols.len() > LONGER_PLAIN_INPUTS
+        || table.columns.len() > LONGER_PLAIN_COLUMNS
+        || distinct_values(y, LONGER_PLAIN_VALUES) < LONGER_PLAIN_VALUES
+        || table.is_timestamp(target)
+        // A row number is within rounding of many such formulas.
+        || evenly_spaced(y, rows)
+    {
+        return None;
+    }
+    let mut longer = config.clone();
+    longer.search.max_size = longer.search.max_size.max(LONGER_PLAIN_SIZE);
+    longer.search.max_params = 0;
+    // Roots and squares only: transcendental functions at this size are
+    // many and mostly curve fitting, and the search ran for seconds in the
+    // browser.
+    longer
+        .search
+        .unary_ops
+        .retain(|op| matches!(op, UnaryOp::Neg | UnaryOp::Square | UnaryOp::Sqrt));
+    let tolerance = row_tolerance(table, target, config);
+    let spread_rows = spread(rows, config.subset_rows);
+    search_rows(table, cols, target, &spread_rows, &longer)
+        .into_iter()
+        .map(|f| {
+            let m = matching_rows(&f, table, rows, y, &tolerance);
+            (f, m)
+        })
+        .max_by(|a, b| {
+            a.1.len()
+                .cmp(&b.1.len())
+                .then(b.0.complexity().cmp(&a.0.complexity()))
+        })
+        .filter(|(_, m)| !m.is_empty())
 }
 
 /// `a * b * (k0 + k1 * c)` for three inputs, with short constants: a net
@@ -6640,7 +6716,7 @@ mod tests {
         let d = found.iter().find(|d| d.target == 3).expect("Importe");
         assert_eq!(
             d.formula_text,
-            "0.01 * Unidades * Precio * (100 - Descuento)"
+            "Unidades * Precio * (1 - 0.01 * Descuento)"
         );
         assert_eq!(d.matched, 60);
     }
@@ -6737,6 +6813,53 @@ mod tests {
             "principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))"
         );
         assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn a_distance_and_resistors_in_parallel_from_rounded_values() {
+        // sqrt(dx^2 + dy^2) and r1 * r2 / (r1 + r2), to 2 and 3 decimals:
+        // longer than the usual search, found by the one for few inputs.
+        let mut seed = 31u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let round = |v: f64, d: i32| (v * 10f64.powi(d)).round() / 10f64.powi(d);
+        let (mut a, mut b, mut c) = (vec![], vec![], vec![]);
+        let (mut p, mut q, mut r) = (vec![], vec![], vec![]);
+        for _ in 0..60 {
+            let (dx, dy) = ((1 + next(100)) as f64, (1 + next(100)) as f64);
+            a.push(dx);
+            b.push(dy);
+            c.push(round(dx.hypot(dy), 2));
+            let (r1, r2) = (
+                (100 + next(900)) as f64 / 100.0,
+                (100 + next(900)) as f64 / 100.0,
+            );
+            p.push(r1);
+            q.push(r2);
+            r.push(round(r1 * r2 / (r1 + r2), 3));
+        }
+        let hyp = Table {
+            names: ["dx", "dy", "distance"].map(String::from).to_vec(),
+            columns: vec![a, b, c],
+            decimals: vec![Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&hyp, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("distance");
+        assert_eq!(d.formula_text, "sqrt(dx^2 + dy^2)");
+        let parallel = Table {
+            names: ["r1", "r2", "r_parallel"].map(String::from).to_vec(),
+            columns: vec![p, q, r],
+            decimals: vec![Some(2), Some(2), Some(3)],
+            ..Table::default()
+        };
+        let found = scan(&parallel, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("r_parallel");
+        assert_eq!(d.formula_text, "r1 * r2 / (r1 + r2)");
     }
 
     #[test]
