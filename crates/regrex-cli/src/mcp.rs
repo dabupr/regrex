@@ -9,7 +9,7 @@
 use crate::{fit_column, scan_columns};
 use regrex_core::parse::parse_expr;
 use regrex_core::units::{dimension_of, parse_unit, Dim, Dimension};
-use regrex_core::{search, ScanEvent, SearchConfig, Stop};
+use regrex_core::{search, BinaryOp, Expr, ScanEvent, SearchConfig, Stop, UnaryOp};
 use regrex_io::report::{FitReport, ScanReport};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -699,12 +699,12 @@ fn tools() -> Value {
         {
             "name": "check_units",
             "title": "Check units of a formula",
-            "description": "Computes the unit dimension of a formula from the units of its variables, and whether it matches an expected unit.",
+            "description": "Computes the unit dimension of a formula from the units of its variables, and whether it matches an expected unit (expected, or the unit of the column before `=`). When the dimension matches but the units differ in size (d in km, v in km/h, t in min), scale says what one unit of the result is worth in the expected unit and message says what to multiply by; when the formula adds columns in units of different size (km + m), message says so.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "formula": { "type": "string", "description": "Formula, such as \"0.5 * m * v^2\"." },
-                    "units": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Unit of each variable, such as {\"m\": \"kg\", \"v\": \"m/s\"}." },
+                    "formula": { "type": "string", "description": "Formula, such as \"0.5 * m * v^2\" or \"E = 0.5 * m * v^2\"." },
+                    "units": { "anyOf": [{ "type": "object", "additionalProperties": { "type": "string" } }, { "type": "string" }], "description": "Unit of each variable, such as {\"m\": \"kg\", \"v\": \"m/s\"}, or the same as text: \"m: kg, v: m/s\"." },
                     "expected": { "type": "string", "description": "Optional expected unit of the result, such as \"J\"." },
                 },
                 "required": ["formula", "units"],
@@ -1121,13 +1121,12 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
     let (left, right) = regrex_io::own_formula::split_target(&text);
     let formula = parse_expr(right, &names).map_err(|e| e.to_string())?;
     let dimension = dimension_of(&formula, &dims);
+    let texts = unit_texts(args)?;
     let expected_by_name = left.and_then(|l| {
-        units
+        texts
             .iter()
             .find(|(n, _)| n == l)
-            .and_then(|(n, _)| args["units"].get(n))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+            .map(|(_, unit)| unit.clone())
     });
     let mut result = match dimension {
         Dimension::Known(d) => json!({ "consistent": true, "dimension": d.to_string() }),
@@ -1147,6 +1146,35 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
         };
         result["expected"] = json!(want.to_string());
         result["matches_expected"] = json!(matches);
+        // Same dimension, another size: `d = v * t` with d in km, v in
+        // km/h and t in min gives sixtieths of a km.
+        let factors: Vec<f64> = units_of(args)?.iter().map(|(_, u)| u.factor).collect();
+        let want = parse_unit(&expected).map_err(|e| e.to_string())?.factor;
+        let scale = scale_of(&formula, &factors);
+        if matches && scale.is_none() && formula.num_params() == 0 {
+            result["message"] = json!(
+                "the dimension is right, but the formula adds columns (or takes a function of them) whose units differ by a factor, such as km and m: convert them to one unit first"
+            );
+        }
+        if let (true, Some(f)) = (matches, scale) {
+            let ratio = f / want;
+            if (ratio - 1.0).abs() > 1e-9 {
+                // 60 km/h for 30 min: v * t = 1800, and 1800 * (1/60) = 30 km.
+                let (r, inverse) = (
+                    regrex_core::expr::format_number(ratio),
+                    regrex_core::expr::format_number(1.0 / ratio),
+                );
+                let how = if ratio < 1.0 {
+                    format!("multiply it by {r} (divide by {inverse})")
+                } else {
+                    format!("multiply it by {r}")
+                };
+                result["scale"] = json!(ratio);
+                result["message"] = json!(format!(
+                    "the dimension is right, but with these units each 1 of the formula's result is {r} {expected}: {how} to get {expected}"
+                ));
+            }
+        }
     }
     Ok(result)
 }
@@ -1284,23 +1312,90 @@ fn numbers(value: &Value) -> Option<Vec<f64>> {
 }
 
 fn unit_map(args: &Value) -> Result<Vec<(String, Dim)>, ToolError> {
-    let units = match args.get("units") {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(v) => v
-            .as_object()
-            .ok_or_else(|| ToolError::Failed("\"units\" must be an object".to_string()))?,
-    };
-    units
-        .iter()
-        .map(|(name, unit)| {
-            let text = unit
-                .as_str()
-                .ok_or_else(|| format!("unit of {name:?} must be a string"))?;
-            let unit = parse_unit(text).map_err(|e| format!("{name}: {e}"))?;
-            Ok((name.clone(), unit.dim))
+    Ok(units_of(args)?
+        .into_iter()
+        .map(|(name, unit)| (name, unit.dim))
+        .collect())
+}
+
+/// The `units` argument: an object of column name to unit, or the same as
+/// text, `"p: kg*m/s, m: kg, v: km/h"`.
+fn units_of(args: &Value) -> Result<Vec<(String, regrex_core::units::Unit)>, ToolError> {
+    unit_texts(args)?
+        .into_iter()
+        .map(|(name, text)| {
+            let unit = parse_unit(&text).map_err(|e| ToolError::Failed(format!("{name}: {e}")))?;
+            Ok((name, unit))
         })
-        .collect::<Result<_, String>>()
-        .map_err(ToolError::Failed)
+        .collect()
+}
+
+/// The `units` argument as written: column name and unit text.
+fn unit_texts(args: &Value) -> Result<Vec<(String, String)>, ToolError> {
+    Ok(match args.get("units") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::String(text)) => text
+            .split([',', ';'])
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| {
+                let (name, unit) = p.split_once([':', '=']).ok_or_else(|| {
+                    ToolError::Failed(format!(
+                        "\"units\" must be an object, or text such as \"m: kg, v: m/s\"; {p:?} has no ':'"
+                    ))
+                })?;
+                Ok((name.trim().to_string(), unit.trim().to_string()))
+            })
+            .collect::<Result<_, ToolError>>()?,
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(name, unit)| {
+                unit.as_str()
+                    .map(|u| (name.clone(), u.to_string()))
+                    .ok_or_else(|| ToolError::Failed(format!("unit of {name:?} must be a string")))
+            })
+            .collect::<Result<_, ToolError>>()?,
+        Some(_) => {
+            return Err(ToolError::Failed(
+                "\"units\" must be an object, or text such as \"m: kg, v: m/s\"".to_string(),
+            ))
+        }
+    })
+}
+
+/// How many SI units one unit of the result is when every column is in its
+/// unit (`v * t` with km/h and min: 1000 / 60 m), or `None` when it cannot
+/// be told (a fitted constant) or the formula adds terms whose units
+/// differ by a factor (`km + m`).
+fn scale_of(e: &Expr, factors: &[f64]) -> Option<f64> {
+    match e {
+        Expr::Var(i) => factors.get(*i).copied(),
+        Expr::Const(_) => Some(1.0),
+        Expr::Param(_) => None,
+        Expr::Unary(op, a) => {
+            let f = scale_of(a, factors)?;
+            match op {
+                UnaryOp::Neg | UnaryOp::Abs => Some(f),
+                UnaryOp::Square => Some(f * f),
+                UnaryOp::Sqrt => Some(f.sqrt()),
+                _ => ((f - 1.0).abs() < 1e-12).then_some(1.0),
+            }
+        }
+        Expr::Binary(op, a, b) => {
+            let (fa, fb) = (scale_of(a, factors)?, scale_of(b, factors)?);
+            match op {
+                BinaryOp::Mul => Some(fa * fb),
+                BinaryOp::Div => Some(fa / fb),
+                BinaryOp::Add | BinaryOp::Sub => {
+                    ((fa - fb).abs() <= 1e-9 * fa.abs().max(fb.abs())).then_some(fa)
+                }
+                BinaryOp::Pow => match &**b {
+                    Expr::Const(k) => Some(fa.powf(*k)),
+                    _ => ((fa - 1.0).abs() < 1e-12).then_some(1.0),
+                },
+                _ => None,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1579,6 +1674,37 @@ mod tests {
             json!({ "formula": "E = m * v", "units": { "m": "kg", "v": "m/s", "E": "J" } }),
         );
         assert_eq!(r["structuredContent"]["matches_expected"], false, "{r}");
+        // Right dimension, units of another size.
+        let r = call(
+            "check_units",
+            json!({ "formula": "d = v * t", "units": "d: km, v: km/h, t: min" }),
+        );
+        let out = &r["structuredContent"];
+        assert_eq!(out["matches_expected"], true, "{r}");
+        assert!(
+            (out["scale"].as_f64().unwrap() - 1.0 / 60.0).abs() < 1e-12,
+            "{r}"
+        );
+        assert!(
+            out["message"].as_str().unwrap().contains("divide by 60"),
+            "{r}"
+        );
+        let r = call(
+            "check_units",
+            json!({ "formula": "d = a + b", "units": { "d": "m", "a": "km", "b": "m" } }),
+        );
+        assert!(
+            r["structuredContent"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("km and m"),
+            "{r}"
+        );
+        let r = call(
+            "check_units",
+            json!({ "formula": "a + b", "units": "a m, b m" }),
+        );
+        assert_eq!(r["isError"], true, "{r}");
     }
 
     #[test]
