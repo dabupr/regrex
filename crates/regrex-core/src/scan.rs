@@ -3061,7 +3061,7 @@ const LONGER_PLAIN_INPUTS: usize = 2;
 const LONGER_PLAIN_SIZE: usize = 7;
 /// Only in tables of at most this many columns: in wider ones a column
 /// left unexplained is mostly a given one, and the search a waste.
-const LONGER_PLAIN_COLUMNS: usize = 3;
+const LONGER_PLAIN_COLUMNS: usize = 4;
 
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
