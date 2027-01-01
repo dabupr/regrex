@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict
 from . import _native
 
 __all__ = [
+    "fit",
     "search",
     "scan",
     "scan_file",
@@ -743,6 +744,41 @@ def fit_file(
         sheet,
         list(ignore),
         None if with_ is None else _path(with_),
+        max_size,
+        results,
+        time_limit,
+    )
+    return json.loads(out)
+
+
+def fit(
+    data: Any,
+    target: str,
+    *,
+    inputs: Optional[Sequence[str]] = None,
+    ignore: Sequence[str] = (),
+    max_size: int = 7,
+    results: int = 10,
+    time_limit: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Candidate formulas for the column ``target`` of ``data``, from the
+    other columns (or ``inputs``), simplest to most accurate: what
+    :func:`fit_file` does for a file, for a DataFrame (pandas or polars), a
+    mapping of column name to values or a list of records.
+
+    Columns are read as by :func:`scan` (text numbers, units in headers,
+    dates). Returns ``target``, ``inputs``, ``rows``, ``ranked_by`` and
+    ``candidates``, each with ``formula``, ``complexity``, ``mse``, ``r2``,
+    ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``. For bare
+    arrays of inputs and a target, see :func:`search`.
+    """
+    header, rows = _all_text(data)
+    out = _native.fit_rows_json(
+        header,
+        rows,
+        target,
+        list(inputs or ()),
+        list(ignore),
         max_size,
         results,
         time_limit,

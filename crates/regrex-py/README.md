@@ -43,6 +43,7 @@ print(report["found"], report.get("partial"))
 # Candidate formulas for one column of a file, simplest first.
 for c in regrex.fit_file("invoices.csv", "vat", results=3)["candidates"]:
     print(c["formula"], c["r2"])
+regrex.fit(df, "vat")  # the same for a DataFrame, a dict of columns or a list of records
 
 # Check a formula you suspect; names that are not columns are fitted.
 result = regrex.check(df, "vat", "rate * net")

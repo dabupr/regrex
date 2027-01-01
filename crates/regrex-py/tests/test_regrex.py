@@ -591,3 +591,15 @@ def test_date_columns_are_checked_as_scan_reads_them():
     by_column = {r["column"]: r["min"] for d in ranges for r in d["checked_range"]}
     assert by_column["start"] == regrex._values(df.start)[0]
     assert by_column["t"] == regrex._values(df.t)[0]
+
+
+def test_fit_a_data_frame():
+    rows = [{"w": w, "h": 1.5 + i / 50} for i, w in enumerate([1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 3)]
+    for r in rows:
+        r["bmi"] = r["w"] * 10 / r["h"] ** 2
+    out = regrex.fit(rows, "bmi")
+    assert out["target"] == "bmi"
+    assert any(c["formula"] == "10 * w / h^2" and c["exact"] for c in out["candidates"])
+    assert regrex.fit(rows, "bmi", inputs=["w"])["inputs"] == ["w"]
+    with pytest.raises(ValueError, match="did you mean"):
+        regrex.fit(rows, "bmii")
