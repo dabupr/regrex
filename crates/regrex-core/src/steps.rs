@@ -76,6 +76,8 @@ pub(crate) fn explain_by_steps_in(
     distance(table, target, &candidates, &steps, config)
         .or_else(|| running_total(table, target, &candidates, &steps, config))
         .or_else(|| change(table, target, &candidates, &steps, config))
+        .or_else(|| window(table, target, &candidates, order, config))
+        .or_else(|| count_so_far(table, target, order, config))
         .or_else(|| {
             (target != order.column)
                 .then(|| slope(table, target, &candidates, order, config))
@@ -359,49 +361,160 @@ fn running_total(
     steps: &[(usize, usize)],
     config: &ScanConfig,
 ) -> Option<DerivedColumn> {
-    let t = &table.columns[target];
-    let mut best: Option<(usize, Vec<usize>, Vec<usize>)> = None;
+    let names = &table.names;
+    // (text of what is added, columns read, rows that hold, rows that don't)
+    type Found = (String, Vec<usize>, Vec<usize>, Vec<usize>);
+    let mut best: Option<Found> = None;
     for &c in candidates {
         let x = &table.columns[c];
-        let tol = 2.0 * rounding(table, target) + rounding(table, c);
-        // A step within the rounding says nothing about the column added,
-        // but one that is small on both sides follows it too (a deposit of
-        // -1, #386).
-        let small = |a: usize, b: usize| x[b].abs() <= tol && (t[b] - t[a]).abs() <= tol;
-        let holds = |a: usize, b: usize| {
-            let dt = t[b] - t[a];
-            (x[b].abs() > tol || small(a, b)) && (dt - x[b]).abs() <= tol.max(1e-9 * dt.abs())
-        };
-        let Some((rows, checked)) =
-            count_steps(table, &[target, c], steps, config.min_match, holds)
-        else {
+        let Some((rows, failed)) = running_total_of(
+            table,
+            target,
+            &[c],
+            &|r| x[r],
+            rounding(table, c),
+            steps,
+            config,
+        ) else {
             continue;
         };
-        // Most of the steps that hold must say something.
-        let mut held = vec![false; t.len()];
-        for &r in &rows {
-            held[r] = true;
-        }
-        let telling = steps
-            .iter()
-            .filter(|&&(a, b)| held[b] && !small(a, b))
-            .count();
-        if 2 * telling < rows.len() {
-            continue;
-        }
-        if best.as_ref().is_none_or(|b| rows.len() > b.1.len()) {
-            best = Some((c, rows, checked));
+        if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+            best = Some((names[c].clone(), vec![c], rows, failed));
         }
     }
-    let (c, rows, checked) = best?;
-    let names = &table.names;
+    // One column times a constant step (`velocity = previous velocity + 0.5
+    // * accel`, readings every half second).
+    if best.is_none() {
+        let t = &table.columns[target];
+        for &c in candidates {
+            let x = &table.columns[c];
+            let mut ratios: Vec<f64> = steps
+                .iter()
+                .filter(|&&(a, b)| {
+                    x[b].is_finite() && t[a].is_finite() && t[b].is_finite() && x[b].abs() > 1e-9
+                })
+                .map(|&(a, b)| (t[b] - t[a]) / x[b])
+                .collect();
+            if ratios.len() < MIN_STRETCH {
+                continue;
+            }
+            ratios.sort_by(f64::total_cmp);
+            let median = ratios[ratios.len() / 2];
+
+            let short = |v: &f64| crate::expr::constant_complexity(*v) == 1;
+            let Some(k) = std::iter::once(median)
+                .chain(crate::fit::nice_values(median))
+                .find(short)
+            else {
+                continue;
+            };
+            if !k.is_finite() || k == 0.0 || k.abs() == 1.0 {
+                continue;
+            }
+            let Some((rows, failed)) = running_total_of(
+                table,
+                target,
+                &[c],
+                &|r| k * x[r],
+                k.abs() * rounding(table, c),
+                steps,
+                config,
+            ) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                let text = format!("{} * {}", crate::expr::format_number(k), names[c]);
+                best = Some((text, vec![c], rows, failed));
+            }
+        }
+    }
+    // Two columns: what comes in and what goes out (`stock = previous stock
+    // + received - shipped`).
+    if best.is_none() && candidates.len() <= MAX_PAIR_CANDIDATES {
+        for (i, &a) in candidates.iter().enumerate() {
+            for &b in &candidates[i + 1..] {
+                let (xa, xb) = (&table.columns[a], &table.columns[b]);
+                let tol = rounding(table, a) + rounding(table, b);
+                let forms: [(String, &dyn Fn(usize) -> f64); 3] = [
+                    (format!("{} + {}", names[a], names[b]), &|r| xa[r] + xb[r]),
+                    (format!("{} - {}", names[a], names[b]), &|r| xa[r] - xb[r]),
+                    (format!("{} - {}", names[b], names[a]), &|r| xb[r] - xa[r]),
+                ];
+                for (text, value) in forms {
+                    let Some((rows, failed)) =
+                        running_total_of(table, target, &[a, b], value, tol, steps, config)
+                    else {
+                        continue;
+                    };
+                    if best.as_ref().is_none_or(|bst| rows.len() > bst.2.len()) {
+                        best = Some((text, vec![a, b], rows, failed));
+                    }
+                }
+            }
+        }
+    }
+    let (text, inputs, rows, failed) = best?;
     Some(derived(
         target,
-        format!("previous {} + {}", names[target], names[c]),
-        vec![c],
+        format!("previous {} + {}", names[target], text),
+        inputs,
         rows,
-        checked,
+        failed,
     ))
+}
+
+/// Most candidate columns for which [`running_total`] tries pairs.
+const MAX_PAIR_CANDIDATES: usize = 12;
+
+/// The rows where `target` is the row before plus `value`, and those where
+/// it is not, when it holds on enough steps that say something.
+fn running_total_of(
+    table: &Table,
+    target: usize,
+    cols: &[usize],
+    value: &dyn Fn(usize) -> f64,
+    value_rounding: f64,
+    steps: &[(usize, usize)],
+    config: &ScanConfig,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let t = &table.columns[target];
+    let tol = 2.0 * rounding(table, target) + value_rounding;
+    // A step within the rounding says nothing about the column added,
+    // but one that is small on both sides follows it too (a deposit of
+    // -1, #386).
+    let small = |a: usize, b: usize| value(b).abs() <= tol && (t[b] - t[a]).abs() <= tol;
+    let holds = |a: usize, b: usize| {
+        let dt = t[b] - t[a];
+        let v = value(b);
+        (v.abs() > tol || small(a, b)) && (dt - v).abs() <= tol.max(1e-9 * dt.abs())
+    };
+    let mut all = vec![target];
+    all.extend_from_slice(cols);
+    let (rows, failed) = count_steps(table, &all, steps, config.min_match, holds)?;
+    // Most of the steps that hold must say something.
+    let mut held = vec![false; t.len()];
+    for &r in &rows {
+        held[r] = true;
+    }
+    let telling = steps
+        .iter()
+        .filter(|&&(a, b)| held[b] && !small(a, b))
+        .count();
+    if 2 * telling < rows.len() {
+        return None;
+    }
+    // Steps the column added must vary by more than the tolerance: a
+    // row number grows by 1 a row, which any column between 0 and 2
+    // "adds" within the rounding (`id = previous id + height_m`, #429).
+    let (lo, hi) = rows
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+            (lo.min(value(r)), hi.max(value(r)))
+        });
+    if hi - lo <= 2.0 * tol {
+        return None;
+    }
+    Some((rows, failed))
 }
 
 /// Ways a column can change from the row before: the text of the formula
@@ -479,6 +592,314 @@ fn change(
     Some(derived(
         target,
         (CHANGES[k].0)(&table.names[c]),
+        vec![c],
+        rows,
+        failed,
+    ))
+}
+
+/// Share of the rows a window or record must explain beyond those where
+/// the target holds its commonest value.
+const USUAL_MARGIN: f64 = 0.05;
+
+/// Longest window of rows tried by [`window`].
+const MAX_WINDOW: usize = 12;
+
+/// What [`window`] takes over the rows before: the mean or the sum of the
+/// last `k` values (a moving average), or the largest or smallest value so
+/// far (a record).
+#[derive(Clone, Copy, PartialEq)]
+enum Window {
+    Mean(usize),
+    Sum(usize),
+    Max,
+    Min,
+}
+
+impl Window {
+    fn text(self, x: &str) -> String {
+        match self {
+            Window::Mean(k) => format!("mean of {x} over the last {k} rows"),
+            Window::Sum(k) => format!("sum of {x} over the last {k} rows"),
+            Window::Max => format!("largest {x} so far"),
+            Window::Min => format!("smallest {x} so far"),
+        }
+    }
+}
+
+/// `target` is a moving average or moving sum of another column over the
+/// last `k` rows of the order, or its largest or smallest value so far
+/// (#428). Rows without a full window (the first `k - 1` of a group) are
+/// not checked.
+fn window(
+    table: &Table,
+    target: usize,
+    candidates: &[usize],
+    order: &Order,
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let sorted = &order.sorted;
+    let kinds: Vec<Window> = (2..=MAX_WINDOW)
+        .map(Window::Mean)
+        .chain((2..=MAX_WINDOW).map(Window::Sum))
+        .chain([Window::Max, Window::Min])
+        .collect();
+    let mut best: Option<(usize, Window, Vec<usize>, Vec<usize>)> = None;
+    for &c in candidates {
+        let x = &table.columns[c];
+        let (rt, rc) = (rounding(table, target), rounding(table, c));
+        let window_rows = |kind: Window, upto: usize| {
+            let (mut rows, mut failed) = (Vec::new(), Vec::new());
+            let (mut record, mut start) = (f64::NAN, 0);
+            for (i, &r) in sorted[..upto].iter().enumerate() {
+                if i > 0 && order.group_of[sorted[i - 1]] != order.group_of[r] {
+                    start = i;
+                    record = f64::NAN;
+                }
+                let value = match kind {
+                    Window::Mean(k) | Window::Sum(k) => {
+                        if i + 1 < start + k {
+                            continue;
+                        }
+                        let s: f64 = sorted[i + 1 - k..=i].iter().map(|&q| x[q]).sum();
+                        let k = k as f64;
+                        if let Window::Mean(_) = kind {
+                            (s / k, rt + rc)
+                        } else {
+                            (s, rt + rc * k)
+                        }
+                    }
+                    Window::Max | Window::Min => {
+                        if x[r].is_finite() {
+                            record = match kind {
+                                Window::Max => record.max(x[r]),
+                                _ => record.min(x[r]),
+                            };
+                        }
+                        (record, rt + rc)
+                    }
+                };
+                let (v, tol) = value;
+                if !v.is_finite() || !t[r].is_finite() {
+                    continue;
+                }
+                if (t[r] - v).abs() <= tol.max(1e-9 * v.abs()) {
+                    rows.push(r);
+                } else {
+                    failed.push(r);
+                }
+            }
+            (rows, failed)
+        };
+        for &kind in &kinds {
+            // The first rows first: most kinds fail there already.
+            let (rows, failed) = window_rows(kind, SAMPLE_STEPS.min(sorted.len()));
+            let checked = rows.len() + failed.len();
+            if checked >= MIN_STRETCH
+                && (rows.len() as f64) < (config.min_match - 0.05) * checked as f64
+            {
+                continue;
+            }
+            let (rows, failed) = if sorted.len() > SAMPLE_STEPS {
+                window_rows(kind, sorted.len())
+            } else {
+                (rows, failed)
+            };
+            let checked = rows.len() + failed.len();
+            if checked < MIN_STRETCH || (rows.len() as f64) < config.min_match * checked as f64 {
+                continue;
+            }
+            // The target must not just copy the column: a record that is
+            // the value itself on most rows, or a window on a constant.
+            let same = rows
+                .iter()
+                .filter(|&&r| (t[r] - x[r]).abs() <= rt + rc)
+                .count();
+            if 2 * same > rows.len() {
+                continue;
+            }
+            // Nor hold mostly where the target keeps its usual value: a
+            // column of zeros is the smallest of anything that starts at
+            // zero.
+            let mut values: Vec<f64> = rows.iter().chain(&failed).map(|&r| t[r]).collect();
+            values.sort_by(f64::total_cmp);
+            let (mut usual, mut run) = (0, 0);
+            for i in 0..values.len() {
+                run = if i > 0 && values[i] == values[i - 1] {
+                    run + 1
+                } else {
+                    1
+                };
+                usual = usual.max(run);
+            }
+            if (rows.len() as f64) < usual as f64 + USUAL_MARGIN * checked as f64 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                best = Some((c, kind, rows, failed));
+            }
+        }
+    }
+    let (c, kind, rows, failed) = best?;
+    Some(derived(
+        target,
+        kind.text(&table.names[c]),
+        vec![c],
+        rows,
+        failed,
+    ))
+}
+
+/// `target` numbers the rows of each value of a category in the order:
+/// the game number of a team, the visit number of a patient (the count of
+/// rows so far with the same value, from 1 or from 0).
+fn count_so_far(
+    table: &Table,
+    target: usize,
+    order: &Order,
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let mut best: Option<(usize, f64, Vec<usize>, Vec<usize>)> = None;
+    for c in (0..table.columns.len()).filter(|&c| c != target && table.is_category(c)) {
+        let x = &table.columns[c];
+        let mut seen: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+        let mut counts = Vec::with_capacity(order.sorted.len());
+        for &r in &order.sorted {
+            if !x[r].is_finite() {
+                continue;
+            }
+            let n = seen.entry(x[r].to_bits()).or_insert(0);
+            *n += 1;
+            counts.push((r, *n as f64));
+        }
+        // A category that splits the rows: at least two values seen twice,
+        // and no value on nearly every row (that is a row number).
+        let repeated = seen.values().filter(|&&n| n >= 2).count();
+        let largest = seen.values().copied().max().unwrap_or(0);
+        if repeated < 2 || largest as f64 > 0.9 * counts.len() as f64 {
+            continue;
+        }
+        for start in [1.0, 0.0] {
+            let (mut rows, mut failed) = (Vec::new(), Vec::new());
+            for &(r, n) in &counts {
+                if !t[r].is_finite() {
+                    continue;
+                }
+                if t[r] == n - 1.0 + start {
+                    rows.push(r);
+                } else {
+                    failed.push(r);
+                }
+            }
+            let checked = rows.len() + failed.len();
+            if checked < MIN_STRETCH || (rows.len() as f64) < config.min_match * checked as f64 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                best = Some((c, start, rows, failed));
+            }
+        }
+    }
+    let (c, start, rows, failed) = best?;
+    let text = if start == 1.0 {
+        format!("count of rows so far with the same {}", table.names[c])
+    } else {
+        format!("count of earlier rows with the same {}", table.names[c])
+    };
+    Some(derived(target, text, vec![c], rows, failed))
+}
+
+/// `target` is the rank of another column's value among all rows (1 for
+/// the largest or for the smallest, ties sharing a rank, either skipping
+/// the ranks after a tie, `1, 2, 2, 4`, or not, `1, 2, 2, 3`), as in a
+/// leaderboard (#431). Needs no order of the rows.
+pub(crate) fn rank(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    profile: &Profile,
+    skip: &[bool],
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let role = profile.columns.get(target)?.role;
+    if table.is_category(target)
+        || profile.columns[target].distinct < 3
+        // A rank without ties has one value per row, like an identifier.
+        || matches!(role, Role::GroupKey | Role::Order)
+        || table.decimals.get(target).copied().flatten() != Some(0)
+    {
+        return None;
+    }
+    let present: Vec<usize> = (0..table.n_rows()).filter(|&r| t[r].is_finite()).collect();
+    if present.len() < MIN_STRETCH || present.iter().any(|&r| t[r] < 1.0) {
+        return None;
+    }
+    let mut best: Option<(usize, &'static str, Vec<usize>, Vec<usize>)> = None;
+    for c in (0..table.columns.len()).filter(|&c| {
+        c != target
+            && !skip.get(c).copied().unwrap_or(false)
+            && !table.is_category(c)
+            && profile.columns[c].distinct >= 3
+    }) {
+        let x = &table.columns[c];
+        let rows: Vec<usize> = present
+            .iter()
+            .copied()
+            .filter(|&r| x[r].is_finite())
+            .collect();
+        if rows.len() < MIN_STRETCH {
+            continue;
+        }
+        for largest_first in [true, false] {
+            let mut sorted = rows.clone();
+            sorted.sort_by(|&a, &b| {
+                let o = x[a].total_cmp(&x[b]);
+                if largest_first {
+                    o.reverse()
+                } else {
+                    o
+                }
+            });
+            let (mut competition, mut dense) =
+                (vec![0.0; table.n_rows()], vec![0.0; table.n_rows()]);
+            let mut level = 0.0;
+            for (i, &r) in sorted.iter().enumerate() {
+                if i == 0 || x[r] != x[sorted[i - 1]] {
+                    level += 1.0;
+                    competition[r] = (i + 1) as f64;
+                } else {
+                    competition[r] = competition[sorted[i - 1]];
+                }
+                dense[r] = level;
+            }
+            let ties = level < sorted.len() as f64;
+            for (ranks, kind) in [(&competition, "rank"), (&dense, "dense rank")] {
+                if kind == "dense rank" && !ties {
+                    continue;
+                }
+                let (held, failed): (Vec<usize>, Vec<usize>) =
+                    rows.iter().partition(|&&r| t[r] == ranks[r]);
+                if (held.len() as f64) < config.min_match * rows.len() as f64 {
+                    continue;
+                }
+                let text = match (kind, largest_first) {
+                    ("rank", true) => "rank of {x}, largest first",
+                    ("rank", false) => "rank of {x}, smallest first",
+                    (_, true) => "dense rank of {x}, largest first",
+                    (_, false) => "dense rank of {x}, smallest first",
+                };
+                if best.as_ref().is_none_or(|b| held.len() > b.2.len()) {
+                    best = Some((c, text, held, failed));
+                }
+            }
+        }
+    }
+    let (c, text, rows, failed) = best?;
+    Some(derived(
+        target,
+        text.replace("{x}", &table.names[c]),
         vec![c],
         rows,
         failed,
@@ -949,6 +1370,153 @@ mod tests {
         );
         assert_eq!(d.matched, d.checked);
         assert!(explain(&t, "revenue").is_none());
+    }
+
+    fn lcg(seed: &mut u64, n: u64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*seed >> 33) % n) as f64
+    }
+
+    #[test]
+    fn a_moving_average_and_a_record() {
+        // ma3 = mean of the last 3 sales, best = largest score so far (#428).
+        let mut seed = 3u64;
+        let sales: Vec<f64> = (0..60).map(|_| 50.0 + lcg(&mut seed, 101)).collect();
+        let ma3: Vec<f64> = (0..60)
+            .map(|i| {
+                if i < 2 {
+                    f64::NAN
+                } else {
+                    round((sales[i - 2] + sales[i - 1] + sales[i]) / 3.0, 2)
+                }
+            })
+            .collect();
+        let mut best = f64::NEG_INFINITY;
+        let record: Vec<f64> = sales
+            .iter()
+            .map(|&s| {
+                best = best.max(s);
+                best
+            })
+            .collect();
+        let week: Vec<f64> = (1..=60).map(f64::from).collect();
+        let t = table(
+            &["week", "sales", "ma3", "best"],
+            vec![week, sales, ma3, record],
+            vec![Some(0), Some(0), Some(2), Some(0)],
+        );
+        let d = explain(&t, "ma3").expect("a moving average");
+        assert_eq!(d.formula_text, "mean of sales over the last 3 rows");
+        assert_eq!(d.matched, d.checked);
+        let d = explain(&t, "best").expect("a record");
+        assert_eq!(d.formula_text, "largest sales so far");
+        assert_eq!(d.matched, d.checked);
+    }
+
+    #[test]
+    fn a_count_per_team_so_far() {
+        // game = the number of the team's game, in the order of the rows.
+        let mut seed = 11u64;
+        let (mut rows, mut team, mut game) = (vec![], vec![], vec![]);
+        let mut counts = [0.0; 3];
+        for i in 0..60 {
+            let g = lcg(&mut seed, 3) as usize;
+            counts[g] += 1.0;
+            rows.push(i as f64 + 1.0);
+            team.push(g as f64);
+            game.push(counts[g]);
+        }
+        let mut t = table(
+            &["row", "team", "game"],
+            vec![rows, team, game],
+            vec![Some(0); 3],
+        );
+        t.labels = vec![
+            None,
+            Some(vec!["red".into(), "blue".into(), "green".into()]),
+            None,
+        ];
+        let d = explain(&t, "game").expect("game");
+        assert_eq!(d.formula_text, "count of rows so far with the same team");
+        assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn a_rank_with_ties() {
+        // place = rank of points, largest first, ties sharing a place and
+        // the next place skipped (#431).
+        let mut seed = 3u64;
+        let points: Vec<f64> = (0..40).map(|_| 10.0 * lcg(&mut seed, 30)).collect();
+        let place: Vec<f64> = points
+            .iter()
+            .map(|p| 1.0 + points.iter().filter(|q| *q > p).count() as f64)
+            .collect();
+        let id: Vec<f64> = (1..=40).map(f64::from).collect();
+        let t = table(
+            &["id", "points", "place"],
+            vec![id, points, place],
+            vec![Some(0); 3],
+        );
+        let profile = crate::profile::profile(&t);
+        let d = rank(&t, 2, &ScanConfig::default(), &profile, &[]).expect("place");
+        assert_eq!(d.formula_text, "rank of points, largest first");
+        assert_eq!(d.matched, 40);
+    }
+
+    #[test]
+    fn stock_from_what_comes_in_and_goes_out() {
+        let mut seed = 4u64;
+        let (mut day, mut received, mut shipped, mut stock) = (vec![], vec![], vec![], vec![]);
+        let mut s = 100.0;
+        for i in 0..80 {
+            let (a, b) = (lcg(&mut seed, 21), lcg(&mut seed, 21));
+            s += a - b;
+            day.push(i as f64 + 1.0);
+            received.push(a);
+            shipped.push(b);
+            stock.push(s);
+        }
+        let t = table(
+            &["day", "received", "shipped", "stock"],
+            vec![day, received, shipped, stock],
+            vec![Some(0); 4],
+        );
+        let d = explain(&t, "stock").expect("stock");
+        assert_eq!(d.formula_text, "previous stock + received - shipped");
+    }
+
+    #[test]
+    fn a_running_total_times_a_constant_step() {
+        // velocity = previous velocity + 0.5 * accel, every half second.
+        let mut seed = 8u64;
+        let (mut t, mut accel, mut velocity) = (vec![], vec![], vec![]);
+        let mut v = 0.0;
+        for i in 0..80 {
+            let a = (lcg(&mut seed, 401) - 200.0) / 100.0;
+            v = round(v + 0.5 * a, 3);
+            t.push(0.5 * i as f64);
+            accel.push(a);
+            velocity.push(v);
+        }
+        let tb = table(
+            &["t", "accel", "velocity"],
+            vec![t, accel, velocity],
+            vec![Some(1), Some(2), Some(3)],
+        );
+        let d = explain(&tb, "velocity").expect("velocity");
+        assert_eq!(d.formula_text, "previous velocity + 0.5 * accel");
+    }
+
+    #[test]
+    fn a_row_number_is_no_running_total() {
+        // id grows by 1 a row; height stays within 1 of that (#429).
+        let mut seed = 7u64;
+        let id: Vec<f64> = (1..=80).map(f64::from).collect();
+        let height: Vec<f64> = (0..80).map(|_| 1.5 + lcg(&mut seed, 51) / 100.0).collect();
+        let t = table(&["id", "height"], vec![id, height], vec![Some(0), Some(2)]);
+        assert!(explain(&t, "id").is_none());
     }
 
     #[test]

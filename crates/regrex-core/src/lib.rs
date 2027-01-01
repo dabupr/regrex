@@ -35,6 +35,7 @@
 
 #![warn(missing_docs)]
 
+pub(crate) mod bands;
 pub mod confidence;
 pub(crate) mod constants;
 pub(crate) mod decompose;
@@ -57,6 +58,7 @@ pub mod rules;
 pub mod scan;
 pub mod search;
 pub mod simplify;
+pub(crate) mod solve;
 pub(crate) mod stages;
 pub(crate) mod steps;
 pub(crate) mod stop;
