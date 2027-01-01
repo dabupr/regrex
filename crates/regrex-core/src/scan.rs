@@ -4211,6 +4211,30 @@ fn integer_formulas(
                 }
             }
         }
+        // A digit group in the middle (`minutes = (seconds mod 3600) div
+        // 60`): the remainder by one divisor, divided by a smaller one.
+        let both = ops.contains(&BinaryOp::Mod) && ops.contains(&BinaryOp::IntDiv);
+        if both && best.as_ref().is_none_or(|(m, _, _)| *m < sample.len()) {
+            for &outer in &divisors {
+                for &inner in divisors.iter().filter(|&&d| d < outer && outer % d == 0.0) {
+                    let matched = x
+                        .iter()
+                        .zip(&y)
+                        .filter(|&(&v, &yv)| {
+                            BinaryOp::IntDiv.apply(BinaryOp::Mod.apply(v, outer), inner) == yv
+                        })
+                        .count();
+                    if best.as_ref().is_none_or(|(m, _, _)| matched > *m) {
+                        let formula = Expr::binary(
+                            BinaryOp::IntDiv,
+                            Expr::binary(BinaryOp::Mod, Expr::Var(input), Expr::Const(outer)),
+                            Expr::Const(inner),
+                        );
+                        best = Some((matched, formula.complexity(), formula));
+                    }
+                }
+            }
+        }
         // Worth checking on every row only if it fits most of the sample.
         if let Some((matched, _, formula)) = best {
             if matched * 2 > sample.len() {
@@ -5884,6 +5908,26 @@ mod tests {
             "0.01 * Unidades * Precio * (100 - Descuento)"
         );
         assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn minutes_of_a_count_of_seconds() {
+        // m = (seconds mod 3600) div 60, not a fitted line within rounding.
+        let seconds: Vec<f64> = (0..60).map(|i| ((i * 7919 + 13) % 86400) as f64).collect();
+        let h: Vec<f64> = seconds.iter().map(|s| (s / 3600.0).floor()).collect();
+        let m: Vec<f64> = seconds
+            .iter()
+            .map(|s| ((s % 3600.0) / 60.0).floor())
+            .collect();
+        let table = Table {
+            names: ["seconds", "h", "m"].map(String::from).to_vec(),
+            columns: vec![seconds, h, m],
+            decimals: vec![Some(0); 3],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("m");
+        assert_eq!(d.formula_text, "(seconds mod 3600) div 60");
     }
 
     #[test]

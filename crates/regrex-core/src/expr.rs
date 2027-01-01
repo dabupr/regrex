@@ -460,7 +460,12 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: Option<&[String]>) ->
             // and `(2 * x) div 3` keep their parentheses.
             let integer = |o: &BinaryOp| matches!(o, BinaryOp::IntDiv | BinaryOp::Mod);
             let mixed = |child: &Expr| match child {
-                Expr::Binary(c, _, _) => c.precedence() == 2 && p == 2 && integer(c) != integer(op),
+                // `(s mod 3600) div 60` too: two different integer operators.
+                Expr::Binary(c, _, _) => {
+                    c.precedence() == 2
+                        && p == 2
+                        && (integer(c) != integer(op) || integer(c) && c != op)
+                }
                 _ => false,
             };
             let left_min = if mixed(a) { p + 1 } else { left_min };
