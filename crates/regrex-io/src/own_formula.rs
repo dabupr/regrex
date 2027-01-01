@@ -86,6 +86,53 @@ fn find_named(names: &[String], name: &str) -> Option<usize> {
     })
 }
 
+/// `text` with the unit after a column name left out, as the header
+/// writes it: `distance (km) = speed (km/h) * time (min) / 60` is
+/// `distance = speed * time / 60`. Only a bracket that reads as a unit
+/// (`(km/h)`, `[EUR]`) right after a column's name goes.
+fn without_header_units(text: &str, names: &[String]) -> String {
+    let mut names: Vec<&String> = names.iter().filter(|n| !n.is_empty()).collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'scan: while i < text.len() {
+        let rest = &text[i..];
+        let boundary = text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if boundary {
+            for name in &names {
+                let Some(after) = rest.strip_prefix(name.as_str()) else {
+                    continue;
+                };
+                let spaced = after.trim_start();
+                let close = match spaced.chars().next() {
+                    Some('(') => ')',
+                    Some('[') => ']',
+                    _ => continue,
+                };
+                let Some(end) = spaced[1..].find(close) else {
+                    continue;
+                };
+                let inside = &spaced[1..1 + end];
+                if inside.trim().is_empty()
+                    || regrex_core::units::parse_unit(inside.trim()).is_err()
+                {
+                    continue;
+                }
+                out.push_str(name);
+                i += name.len() + (after.len() - spaced.len()) + end + 2;
+                continue 'scan;
+            }
+        }
+        let c = rest.chars().next().expect("not at the end");
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
 /// Parses `text`, a formula over the columns of `names` for the column
 /// `target` (a name, or `None` when the text is `column = formula`).
 ///
@@ -98,6 +145,7 @@ pub fn parse_own_formula(
     target: Option<&str>,
     text: &str,
 ) -> Result<OwnFormula, String> {
+    let text = &without_header_units(text, names);
     let (left, formula) = split_target(text);
     let target_name = match (target, left) {
         (Some(t), Some(l)) => {
@@ -333,6 +381,23 @@ pub fn check_own_formula(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn units_after_names_are_left_out() {
+        let names: Vec<String> = ["speed", "time", "distance", "price"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            without_header_units("distance (km) = speed (km/h) * time [min] / 60", &names),
+            "distance = speed * time / 60"
+        );
+        // A bracket that is no unit stays.
+        assert_eq!(
+            without_header_units("price (1 + time)", &names),
+            "price (1 + time)"
+        );
+    }
 
     fn names() -> Vec<String> {
         ["total_bill", "tip", "size"]
