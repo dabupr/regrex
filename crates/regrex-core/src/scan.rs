@@ -861,6 +861,122 @@ fn in_a_cycle(d: &DerivedColumn, found: &[DerivedColumn]) -> bool {
     all && other_relation
 }
 
+/// The columns of a formula, its target among them, sorted.
+fn relation_columns(d: &DerivedColumn) -> Vec<usize> {
+    let mut c = d.inputs.clone();
+    c.push(d.target);
+    c.sort_unstable();
+    c
+}
+
+/// Share of rows on the commonest value for [`untangle`] to search a
+/// column again as one relation found twice.
+const UNTANGLE_COMMON_SHARE: f64 = 0.2;
+
+/// Share of the finite values equal to the commonest one.
+fn commonest_share(x: &[f64]) -> f64 {
+    let mut v: Vec<f64> = x.iter().copied().filter(|v| v.is_finite()).collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    let (mut best, mut run) = (1, 1);
+    for w in v.windows(2) {
+        run = if w[0] == w[1] { run + 1 } else { 1 };
+        best = best.max(run);
+    }
+    best as f64 / v.len() as f64
+}
+
+/// Two found formulas that read each other, searched again apart (#511):
+///
+/// - One relation found twice, for two of its columns (`pay = rate *
+///   (hours + 0.5 * overtime)` and `overtime = 2 * (pay / rate - hours)`):
+///   the second column may have a formula of its own without the first
+///   (`overtime = max(hours - 40, 0)`), which then takes the place of the
+///   restatement.
+/// - A formula that holds on only some rows and reads a column whose exact
+///   formula reads it back (`hours = 4.4 * log(rate / pay)^2 - 20.5` on 82
+///   of 90 rows, for `pay` from `hours`): it only bends the exact one
+///   around. It is searched again without that column, and dropped when
+///   nothing else explains it.
+fn untangle(
+    table: &Table,
+    config: &ScanConfig,
+    copies: &[Option<DerivedColumn>],
+    found: &mut Vec<DerivedColumn>,
+    explain: &Explain,
+) {
+    let exact = |d: &DerivedColumn| d.matched == d.checked && d.checked > 0;
+    let mut i = 0;
+    while i < found.len() {
+        if config.search.stop.is_stopped() {
+            return;
+        }
+        let d = found[i].clone();
+        if d.copy {
+            i += 1;
+            continue;
+        }
+        let own = relation_columns(&d);
+        // Only a column that sits on one value on many rows (an overtime of
+        // 0) is likely to have a formula of its own, of a bend or a cap:
+        // searching every other form again costs too much.
+        let same = found.iter().find(|e| {
+            commonest_share(&table.columns[d.target]) >= UNTANGLE_COMMON_SHARE
+                && e.target != d.target
+                && !e.copy
+                && exact(e)
+                && e.inputs.contains(&d.target)
+                && relation_columns(e) == own
+        });
+        // A second formula set by a rule (`vat = 0.1 * net where year >=
+        // 2023`) is a change of regime, not a bent curve.
+        let ruled = d.regime.is_some() || d.other.as_ref().is_some_and(|o| o.split.is_some());
+        let bent = if exact(&d) || ruled {
+            None
+        } else {
+            found.iter().find(|e| {
+                e.target != d.target
+                    && !e.copy
+                    && exact(e)
+                    && d.inputs.contains(&e.target)
+                    && e.inputs.contains(&d.target)
+                    && relation_columns(e) != own
+            })
+        };
+        let is_same = same.is_some();
+        let Some(other) = same.or(bent).cloned() else {
+            i += 1;
+            continue;
+        };
+        let mut skip = copies.to_vec();
+        if skip[other.target].is_none() {
+            skip[other.target] = Some(other.clone());
+        }
+        // For one relation found twice, only a formula of fewer of its
+        // columns, all of them given, takes the restatement's place: any
+        // other is a second relation put together from the first.
+        let given = |c: &usize| !found.iter().any(|e| e.target == *c && !e.copy);
+        let again = explain(d.target, &skip).filter(|n| {
+            explained_well(Some(n))
+                && !n.inputs.contains(&other.target)
+                && (exact(n) || !exact(&d))
+                && (!is_same || n.inputs.iter().all(|c| own.contains(c) && given(c)))
+        });
+        match again {
+            Some(n) => {
+                found[i] = n;
+                i += 1;
+            }
+            None if !is_same => {
+                found.remove(i);
+            }
+            None => i += 1,
+        }
+    }
+}
+
 /// Searches one column again, with some columns left out as copies.
 type Explain<'a> = dyn Fn(usize, &[Option<DerivedColumn>]) -> Option<DerivedColumn> + 'a;
 
@@ -877,6 +993,7 @@ fn break_cycles(
     explain: &Explain,
 ) {
     use crate::profile::Role;
+    untangle(table, config, copies, found, explain);
     let mut cycles: Vec<usize> = found
         .iter()
         .filter(|d| in_a_cycle(d, found))
@@ -3527,6 +3644,52 @@ fn larger_or_smaller(
                 consider(Expr::binary(op, Expr::Var(a), Expr::Const(cap)));
             }
         }
+    }
+    // The largest or smallest of three or more columns (`best_q = max(q1,
+    // q2, q3, q4)`, #512): the columns the target never falls below (or
+    // rises above) and equals alone on a fair share of the rows.
+    for op in [BinaryOp::Max, BinaryOp::Min] {
+        let beyond = |v: f64, r: usize| match op {
+            BinaryOp::Max => v > y[r] + tolerance(r),
+            _ => v < y[r] - tolerance(r),
+        };
+        let bound: Vec<usize> = cols
+            .iter()
+            .copied()
+            .filter(|&c| {
+                let x = &table.columns[c];
+                rows.iter().all(|&r| x[r].is_finite() && !beyond(x[r], r))
+            })
+            .collect();
+        if bound.len() < 3 {
+            continue;
+        }
+        // Rows each column alone equals the target on.
+        let members: Vec<usize> = bound
+            .iter()
+            .copied()
+            .filter(|&c| {
+                let alone = rows
+                    .iter()
+                    .filter(|&&r| {
+                        let x = |c: usize| table.columns[c][r];
+                        near(r, x(c))
+                            && bound
+                                .iter()
+                                .all(|&o| o == c || (x(o) - x(c)).abs() > tolerance(r))
+                    })
+                    .count();
+                alone >= side
+            })
+            .collect();
+        if members.len() < 3 {
+            continue;
+        }
+        let e = members
+            .iter()
+            .map(|&c| Expr::Var(c))
+            .reduce(|a, b| Expr::binary(op, a, b))?;
+        consider(e);
     }
     best
 }
@@ -7006,6 +7169,88 @@ mod tests {
         assert_eq!(text(2), "max(bid_a, bid_b)");
         assert_eq!(text(3), "min(bid_a, bid_b)");
         assert_eq!(text(5), "min(claim, 500)");
+    }
+
+    #[test]
+    fn the_largest_of_four_columns_is_found() {
+        // best_q = max(q1, q2, q3, q4); year = q1 + q2 + q3 + q4 is never
+        // the largest (#512).
+        let mut seed = 9u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (100 + (seed >> 33) % 900) as f64
+        };
+        let mut columns = vec![vec![]; 6];
+        for _ in 0..60 {
+            let q = [next(), next(), next(), next()];
+            let row = [
+                q[0],
+                q[1],
+                q[2],
+                q[3],
+                q.iter().sum(),
+                q.iter().copied().fold(0.0, f64::max),
+            ];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["q1", "q2", "q3", "q4", "year", "best_q"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0); 6],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let best = found.iter().find(|d| d.target == 5).expect("best_q");
+        assert_eq!(best.formula_text, "max(q1, q2, q3, q4)");
+        assert_eq!(best.matched, 60);
+    }
+
+    #[test]
+    fn overtime_is_found_apart_from_the_pay() {
+        // pay = rate * (hours + 0.5 * overtime), overtime = max(hours - 40,
+        // 0): overtime is not the pay turned around, and hours no bent
+        // function of pay / rate (#511).
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..90 {
+            let hours = 20.0 + next(36);
+            let rate = 10.0 + next(3000) / 100.0;
+            let overtime = (hours - 40.0f64).max(0.0);
+            let pay = (rate * (hours.min(40.0) + 1.5 * overtime) * 100.0).round() / 100.0;
+            for (col, v) in columns.iter_mut().zip([hours, rate, overtime, pay]) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["hours", "rate", "overtime", "pay"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+        };
+        assert_eq!(text(2).as_deref(), Some("max(hours - 40, 0)"));
+        assert_eq!(text(0), None, "{found:?}");
+        assert!(text(3).is_some_and(|t| t.contains("overtime")));
     }
 
     #[test]

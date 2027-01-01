@@ -503,11 +503,26 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write_operand(f, &rest, names, BinaryOp::Div.precedence())?;
             write!(f, " / {d}")
         }
-        Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), a, b) => {
+        Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), _, _) => {
+            // `max(max(a, b), c)` is written `max(a, b, c)`.
+            fn args<'a>(op: BinaryOp, e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                match e {
+                    Expr::Binary(o, a, b) if *o == op => {
+                        args(op, a, out);
+                        args(op, b, out);
+                    }
+                    other => out.push(other),
+                }
+            }
+            let mut list = Vec::new();
+            args(*op, e, &mut list);
             write!(f, "{}(", op.symbol())?;
-            write_expr(f, a, names)?;
-            write!(f, ", ")?;
-            write_expr(f, b, names)?;
+            for (i, a) in list.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write_expr(f, a, names)?;
+            }
             write!(f, ")")
         }
         Expr::Binary(op, a, b) => {
