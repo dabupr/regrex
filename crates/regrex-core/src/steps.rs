@@ -382,6 +382,52 @@ fn running_total(
             best = Some((names[c].clone(), vec![c], rows, failed));
         }
     }
+    // One column times a constant step (`velocity = previous velocity + 0.5
+    // * accel`, readings every half second).
+    if best.is_none() {
+        let t = &table.columns[target];
+        for &c in candidates {
+            let x = &table.columns[c];
+            let mut ratios: Vec<f64> = steps
+                .iter()
+                .filter(|&&(a, b)| {
+                    x[b].is_finite() && t[a].is_finite() && t[b].is_finite() && x[b].abs() > 1e-9
+                })
+                .map(|&(a, b)| (t[b] - t[a]) / x[b])
+                .collect();
+            if ratios.len() < MIN_STRETCH {
+                continue;
+            }
+            ratios.sort_by(f64::total_cmp);
+            let median = ratios[ratios.len() / 2];
+
+            let short = |v: &f64| crate::expr::constant_complexity(*v) == 1;
+            let Some(k) = std::iter::once(median)
+                .chain(crate::fit::nice_values(median))
+                .find(short)
+            else {
+                continue;
+            };
+            if !k.is_finite() || k == 0.0 || k.abs() == 1.0 {
+                continue;
+            }
+            let Some((rows, failed)) = running_total_of(
+                table,
+                target,
+                &[c],
+                &|r| k * x[r],
+                k.abs() * rounding(table, c),
+                steps,
+                config,
+            ) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                let text = format!("{} * {}", crate::expr::format_number(k), names[c]);
+                best = Some((text, vec![c], rows, failed));
+            }
+        }
+    }
     // Two columns: what comes in and what goes out (`stock = previous stock
     // + received - shipped`).
     if best.is_none() && candidates.len() <= MAX_PAIR_CANDIDATES {
@@ -1439,6 +1485,28 @@ mod tests {
         );
         let d = explain(&t, "stock").expect("stock");
         assert_eq!(d.formula_text, "previous stock + received - shipped");
+    }
+
+    #[test]
+    fn a_running_total_times_a_constant_step() {
+        // velocity = previous velocity + 0.5 * accel, every half second.
+        let mut seed = 8u64;
+        let (mut t, mut accel, mut velocity) = (vec![], vec![], vec![]);
+        let mut v = 0.0;
+        for i in 0..80 {
+            let a = (lcg(&mut seed, 401) - 200.0) / 100.0;
+            v = round(v + 0.5 * a, 3);
+            t.push(0.5 * i as f64);
+            accel.push(a);
+            velocity.push(v);
+        }
+        let tb = table(
+            &["t", "accel", "velocity"],
+            vec![t, accel, velocity],
+            vec![Some(1), Some(2), Some(3)],
+        );
+        let d = explain(&tb, "velocity").expect("velocity");
+        assert_eq!(d.formula_text, "previous velocity + 0.5 * accel");
     }
 
     #[test]

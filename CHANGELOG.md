@@ -107,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bands are found: a line in one column that bends at a few break points, as tax by income bands, `tax = 0.1 * income + 0.1 * max(income - 20000, 0) + 0.15 * max(income - 60000, 0)`, or a tariff by blocks of use (#441).
 - A digit group in the middle of a whole number is found: `m = (seconds mod 3600) div 60` instead of a fitted line that stays within rounding. `mod` and `div` side by side are written with parentheses (#447).
 - A formula that leaves out a given column of another one's relation and holds only within rounding gives way to that relation solved for it: no more `people = 1.15 * bill / each` when the tip varies. `a - -100` is written `a + 100` (#448).
-- A running total of two columns is found: `stock = previous stock + received - shipped` (#449).
+- A running total of two columns is found: `stock = previous stock + received - shipped`, and of one column times a constant step: `velocity = previous velocity + 0.5 * accel` (#449).
 - A loan's payment is found: `payment = principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))`, with the rate per year paid monthly, in percent or in units (#430).
 - On tables of up to 4 columns, where a column has at most two inputs and no formula yet, one more search looks for longer formulas without constants: `distance = sqrt(dx^2 + dy^2)` and `r_parallel = r1 * r2 / (r1 + r2)` on rounded values (#450).
 - A rate is reported besides the total: on `net, vat, gross`, `vat = 0.21 * net` is found as well as `gross = net + vat`, instead of `vat = gross - net`, which only restates the total. A plain difference of columns gives way to a formula of fewer columns with short constants that holds on as many rows (#376).
