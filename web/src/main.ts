@@ -2044,14 +2044,14 @@ function renderRechecked(r: RecheckReport) {
   ui.recheckedTitle.textContent = `Formulas of ${r.report}`;
   const from = r.report_file ? `, found in ${r.report_file},` : "";
   ui.recheckedSummary.textContent =
-    `The ${r.checks.length} formulas of the saved report${from} checked on this file as they were written, without searching: ` +
+    `${r.checks.length === 1 ? "The formula" : `The ${r.checks.length} formulas`} of the saved report${from} checked on this file as they were written, without searching: ` +
     `${count("holds")} still ${verb(count("holds"), "holds", "hold")}, ` +
     `${count("worse")} ${verb(count("worse"), "holds", "hold")} on fewer rows, ` +
     `${count("broken")} ${verb(count("broken"), "is", "are")} broken` +
     (count("missing_columns")
       ? `, ${count("missing_columns")} ${verb(count("missing_columns"), "uses", "use")} columns this file does not have`
       : "") +
-    (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from their text` : "") +
+    (count("not_checkable") ? `, ${count("not_checkable")} cannot be checked from ${verb(count("not_checkable"), "its", "their")} text` : "") +
     "." +
     (r.tolerance ? ` Rows match within ${100 * r.tolerance} % of their value, as in the report.` : "");
   // What needs a look first: broken, then fewer rows, then the rest.

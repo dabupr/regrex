@@ -259,65 +259,6 @@ fn explained_well(found: Option<&DerivedColumn>) -> bool {
     found.is_some_and(|d| d.exceptions.len() as f64 <= 0.05 * d.checked as f64)
 }
 
-/// Whether `name` reads as one name in a formula: letters, digits, `_`
-/// and `#`, not starting with a digit.
-fn plain_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
-        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '#')
-}
-
-/// Parses a formula as the scan writes it, with column names as they are:
-/// `line total / qty (pcs)`, `sum - stats.b`. Names that are not plain
-/// words stand in for placeholders first, the longest first, where they
-/// are not part of a longer word.
-fn parse_shown(
-    text: &str,
-    names: &[&str],
-) -> Result<regrex_core::Expr, regrex_core::parse::ParseError> {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '#';
-    let mut odd: Vec<usize> = (0..names.len())
-        .filter(|&i| !plain_name(names[i]) && names[i].trim().parse::<f64>().is_err())
-        .collect();
-    if odd.is_empty() {
-        return parse_expr(text, names);
-    }
-    odd.sort_by_key(|&i| std::cmp::Reverse(names[i].len()));
-    let placeholder = |i: usize| format!("regrex_column_{i}_");
-    let mut shown = text.to_string();
-    for &i in &odd {
-        let name = names[i];
-        let mut out = String::with_capacity(shown.len());
-        let mut rest = shown.as_str();
-        while let Some(at) = rest.find(name) {
-            let before = rest[..at].chars().next_back();
-            let after = rest[at + name.len()..].chars().next();
-            let alone = !(before.is_some_and(word) && name.starts_with(word))
-                && !(after.is_some_and(word) && name.ends_with(word));
-            out.push_str(&rest[..at]);
-            if alone {
-                out.push_str(&placeholder(i));
-            } else {
-                out.push_str(name);
-            }
-            rest = &rest[at + name.len()..];
-        }
-        out.push_str(rest);
-        shown = out;
-    }
-    let holders: Vec<String> = (0..names.len())
-        .map(|i| {
-            if odd.contains(&i) {
-                placeholder(i)
-            } else {
-                names[i].to_string()
-            }
-        })
-        .collect();
-    let holders: Vec<&str> = holders.iter().map(String::as_str).collect();
-    parse_expr(&shown, &holders)
-}
-
 /// Options for [`Dataset::review`], as JSON.
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -373,7 +314,7 @@ impl ReviewItem {
             .and_then(|r| self.formula.strip_suffix(r.as_str()))
             .and_then(|f| f.strip_suffix(", "))
             .unwrap_or(&self.formula);
-        let formula = parse_shown(text, &names).ok()?;
+        let formula = regrex_io::shown::parse_shown(text, &names).ok()?;
         let rows = |r: &[usize]| {
             r.iter()
                 .filter_map(|r| r.checked_sub(1))
@@ -382,7 +323,7 @@ impl ReviewItem {
         let other_formula = |o: &ReviewOther| {
             Some(regrex_core::scan::OtherFormula {
                 formula_text: o.formula.clone(),
-                formula: parse_shown(&o.formula, &names).ok()?,
+                formula: regrex_io::shown::parse_shown(&o.formula, &names).ok()?,
                 rows: rows(&o.rows),
                 split: None,
             })
@@ -590,7 +531,7 @@ impl Dataset {
         });
         if let Some(formula) = &options.failing {
             let names: Vec<&str> = full.names.iter().map(String::as_str).collect();
-            let expr = parse_shown(formula, &names).map_err(js_error)?;
+            let expr = regrex_io::shown::parse_shown(formula, &names).map_err(js_error)?;
             let target = index_of(&full, column)?;
             let failing = check_formula(&full, target, &expr, &options.scan_config()?).exceptions;
             wanted = Some(match wanted {
@@ -1192,26 +1133,6 @@ mod tests {
 
     const CSV: &str =
         "id,price,qty,total\n1,2.5,2,5\n2,1.25,4,5\n3,3,3,9\n4,10,1,10\n5,0.5,8,4\n6,7,2,14\n";
-
-    #[test]
-    fn formulas_as_shown_read_back_with_any_column_names() {
-        let names = [
-            "unit price",
-            "qty (pcs)",
-            "stats.b",
-            "qty",
-            "line total",
-            "2020",
-        ];
-        let row = [4.0, 3.0, 10.0, 7.0, 12.0, 1.0];
-        let eval = |t: &str| parse_shown(t, &names).unwrap().eval_row(&row, &[]);
-        assert_eq!(eval("line total / qty (pcs)"), 4.0);
-        assert_eq!(eval("unit price * qty - stats.b"), 18.0);
-        assert_eq!(eval("sqrt(qty (pcs) + 1) * qty"), 14.0);
-        // A number stays a number, even when a column has it as its name.
-        assert_eq!(eval("2020 * qty"), 14140.0);
-        assert!(parse_shown("unit * qty", &names).is_err());
-    }
 
     #[test]
     fn info_lists_columns() {
