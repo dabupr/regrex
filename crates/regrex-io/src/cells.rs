@@ -9,6 +9,11 @@ use crate::parse_number_with;
 /// Whether a cell stands for a missing value: empty, `-`, `NA`, `null`...
 pub fn is_missing(s: &str) -> bool {
     let s = s.trim();
+    // No marker is longer than 7 bytes or starts with a digit: most cells
+    // are told at once.
+    if s.len() > 7 || s.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
     s.is_empty()
         || matches!(
             s,
@@ -98,8 +103,15 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
             .filter(|s| !is_missing(s) && parse_stamp(s, day_first).is_some())
             .count()
     };
-    let (by_day, by_month) = (read(true), read(false));
-    if enough(by_day.max(by_month)) {
+    // Counted in full only when one of the two reads enough of the cells.
+    let either = reads_enough(&|s| parse_stamp(s, true).is_some())
+        || reads_enough(&|s| parse_stamp(s, false).is_some());
+    let (by_day, by_month) = if either {
+        (read(true), read(false))
+    } else {
+        (0, 0)
+    };
+    if either && enough(by_day.max(by_month)) {
         let parsed = stamps(by_month <= by_day);
         if let Some(reading) = stamp_column(&parsed) {
             return Some(reading);
@@ -107,9 +119,12 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
     }
 
     // Numbers followed by the same unit: `24.1 km`, `5 min`.
+    // Only cells in the first unit found count, so one found after more
+    // than a tenth of the cells failed can't be the column's.
     let unit = cells
         .iter()
         .filter(|s| !is_missing(s))
+        .take(present / 10 + 1)
         .find_map(|s| number_and_unit(s, comma_decimal))
         .map(|(_, _, u)| u)?;
     let in_unit = |s: &str| {

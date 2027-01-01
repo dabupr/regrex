@@ -14,7 +14,7 @@ export interface Example {
   finds: string;
   /** Where the data comes from. */
   source: string;
-  /** Takes about 20 seconds instead of a few. */
+  /** Takes about 10 seconds instead of a few. */
   slow?: boolean;
   /** Advanced settings the example needs, such as a tolerance for measured data. */
   advanced?: { min_match?: number; rel_tolerance?: number };

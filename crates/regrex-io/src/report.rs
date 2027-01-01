@@ -182,7 +182,16 @@ pub struct TrendJson {
 impl TrendJson {
     /// The trends of the columns of `table` that `derived` does not explain.
     pub fn all(table: &Table, derived: &[DerivedColumn]) -> Vec<TrendJson> {
-        regrex_core::trends::trends(table, derived)
+        Self::with_profile(table, derived, &regrex_core::profile(table))
+    }
+
+    /// [`TrendJson::all`] with the profile of `table` already made.
+    pub fn with_profile(
+        table: &Table,
+        derived: &[DerivedColumn],
+        profile: &regrex_core::Profile,
+    ) -> Vec<TrendJson> {
+        regrex_core::trends::trends_with_profile(table, derived, profile)
             .iter()
             .map(|t| TrendJson {
                 column: table.names[t.target].clone(),
@@ -244,8 +253,12 @@ pub struct PlaceholderJson {
 impl PlaceholderJson {
     /// The placeholders of every column of `table`.
     pub fn all(table: &Table) -> Vec<PlaceholderJson> {
-        let profile = regrex_core::profile(table);
-        regrex_core::placeholders::find(table, &profile)
+        Self::with_profile(table, &regrex_core::profile(table))
+    }
+
+    /// [`PlaceholderJson::all`] with the profile of `table` already made.
+    pub fn with_profile(table: &Table, profile: &regrex_core::Profile) -> Vec<PlaceholderJson> {
+        regrex_core::placeholders::find(table, profile)
             .into_iter()
             .map(|p| PlaceholderJson {
                 column: table.names[p.column].clone(),
@@ -457,7 +470,11 @@ pub struct RoleJson {
 impl StructureJson {
     /// The structure of `table`.
     pub fn new(table: &regrex_core::Table) -> Self {
-        let p = regrex_core::profile(table);
+        Self::with_profile(table, &regrex_core::profile(table))
+    }
+
+    /// [`StructureJson::new`] with the profile of `table` already made.
+    pub fn with_profile(table: &regrex_core::Table, p: &regrex_core::Profile) -> Self {
         let names = &table.names;
         StructureJson {
             groups: p.groups.iter().map(|&g| names[g].clone()).collect(),
@@ -1359,6 +1376,35 @@ fn not_found(table: &Table, derived: &[DerivedColumn], stopped: &[usize]) -> Vec
         .collect()
 }
 
+/// The results of four independent parts of a report, each on a thread of
+/// its own where there are threads (not in WebAssembly).
+fn side_by_side<A: Send, B: Send, C: Send, D: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+    c: impl FnOnce() -> C + Send,
+    d: impl FnOnce() -> D + Send,
+) -> (A, B, C, D) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::scope(|s| {
+            let (a, b, c) = (s.spawn(a), s.spawn(b), s.spawn(c));
+            let d = d();
+            // A panic in a part is the report's own.
+            let join = std::panic::resume_unwind;
+            (
+                a.join().unwrap_or_else(|e| join(e)),
+                b.join().unwrap_or_else(|e| join(e)),
+                c.join().unwrap_or_else(|e| join(e)),
+                d,
+            )
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (a(), b(), c(), d())
+    }
+}
+
 impl ScanReport {
     /// Builds the report for `derived` columns found in `loaded`.
     pub fn new(file: &str, loaded: &Loaded, derived: &[DerivedColumn]) -> Self {
@@ -1374,6 +1420,38 @@ impl ScanReport {
         stopped: &[usize],
     ) -> Self {
         let names = &loaded.table.names;
+        let table = &loaded.table;
+        // The parts of the report don't depend on each other: on 2 million
+        // rows each takes a second or more, so they're made side by side.
+        // The profile is made once for the structure, the placeholders and
+        // the trends (3 s on 2 million rows).
+        let (text_relations, not_found, rules, (profile, trends)) = side_by_side(
+            || TextRelationJson::all(loaded),
+            || not_found(table, derived, stopped),
+            || RuleJson::all(table),
+            || {
+                let profile = regrex_core::profile(table);
+                let trends = TrendJson::with_profile(table, derived, &profile);
+                (profile, trends)
+            },
+        );
+        // An approximation (`within 1`) of a column that a relation of the
+        // text gives on every row (`year = year of date`) is a curve
+        // through it, not a formula (#383).
+        // So is a formula of a date (`year = 1.90449e-6 * date + 1969.5`)
+        // for the year, month or day of that date: it holds only on the
+        // dates of the file.
+        let exactly = |d: &DerivedColumn| {
+            text_relations.iter().any(|t| {
+                t.column == names[d.target]
+                    && t.matched_rows == t.checked_rows
+                    && (d.within.is_some()
+                        || crate::text_relations::is_date_part(&t.formula)
+                            && t.inputs
+                                .iter()
+                                .any(|i| d.inputs.iter().any(|&c| names[c] == *i)))
+            })
+        };
         ScanReport {
             schema_version: SCHEMA_VERSION,
             file: file.to_string(),
@@ -1388,7 +1466,7 @@ impl ScanReport {
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
-            structure: StructureJson::new(&loaded.table),
+            structure: StructureJson::with_profile(&loaded.table, &profile),
             converted_columns: loaded
                 .converted
                 .iter()
@@ -1399,21 +1477,22 @@ impl ScanReport {
                 .collect(),
             derived: relations(&loaded.table, derived)
                 .into_iter()
+                .filter(|(i, _)| !exactly(&derived[*i]))
                 .map(|(i, equivalent)| DerivedJson {
                     equivalent,
                     with_dates: crate::dates::with_dates(loaded, &derived[i]),
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
-            not_found: not_found(&loaded.table, derived, stopped),
-            text_relations: TextRelationJson::all(loaded),
-            rules: RuleJson::all(&loaded.table),
-            placeholders: PlaceholderJson::all(&loaded.table),
+            not_found,
+            text_relations,
+            rules,
+            placeholders: PlaceholderJson::with_profile(&loaded.table, &profile),
             quick: None,
             tolerance: None,
             joined: None,
             near_misses: Vec::new(),
-            trends: TrendJson::all(&loaded.table, derived),
+            trends,
             not_searched: Vec::new(),
         }
     }
@@ -1512,6 +1591,23 @@ impl ScanReport {
             }
         }
         s.push_str("```\n");
+        s
+    }
+
+    /// The text relations, for [`ScanReport::to_text`].
+    fn text_relations_text(&self) -> String {
+        let mut s = String::new();
+        if !self.text_relations.is_empty() {
+            let _ = writeln!(s, "\nText relations:");
+            for r in &self.text_relations {
+                let rows = if r.matched_rows == r.checked_rows {
+                    String::new()
+                } else {
+                    format!(" ({}/{} rows)", r.matched_rows, r.checked_rows)
+                };
+                let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
+            }
+        }
         s
     }
 
@@ -1627,6 +1723,7 @@ impl ScanReport {
         let _ = writeln!(s);
         if self.derived.is_empty() {
             let _ = writeln!(s, "No derived columns found.");
+            s += &self.text_relations_text();
             s += &self.rules_text();
             s += &self.near_misses_text();
             s += &self.trends_text();
@@ -1774,17 +1871,7 @@ impl ScanReport {
             let _ = writeln!(s, "\nCopies of other columns:");
             s += &copies_text(&copies);
         }
-        if !self.text_relations.is_empty() {
-            let _ = writeln!(s, "\nText relations:");
-            for r in &self.text_relations {
-                let rows = if r.matched_rows == r.checked_rows {
-                    String::new()
-                } else {
-                    format!(" ({}/{} rows)", r.matched_rows, r.checked_rows)
-                };
-                let _ = writeln!(s, "  {} = {}{rows}", r.column, r.formula);
-            }
-        }
+        s += &self.text_relations_text();
         s += &self.rules_text();
         if !self.placeholders.is_empty() {
             let _ = writeln!(s, "\nPlaceholders for missing values:");

@@ -38,7 +38,8 @@ test("on a phone the reason of a suspicious row is in view", async ({ page }) =>
 
 test("a formula says how many rows of the file it could not check", async ({ page }) => {
   const lines = ["a,b,c"];
-  for (let i = 1; i <= 40; i++) lines.push(i % 10 === 0 ? `${i},,${i}` : `${i},${i * 3},${i * 4}`);
+  // c is empty on 4 rows: c = 4 * a can't be checked there.
+  for (let i = 1; i <= 40; i++) lines.push(i % 10 === 0 ? `${i},${i * 3},` : `${i},${i * 3},${i * 4}`);
   await page.goto("./");
   await page.locator("#file").setInputFiles({ name: "gaps.csv", mimeType: "text/csv", buffer: Buffer.from(lines.join("\n") + "\n") });
   await page.getByRole("button", { name: "Find derived columns" }).click();
@@ -189,7 +190,7 @@ test("an error from the panel under the table is brought into view", async ({ pa
   await page.getByText("Two files or a saved report").click();
   await page.locator("#more-tools").scrollIntoViewIfNeeded();
   await page.locator("#other-file").setInputFiles({ name: "other.csv", mimeType: "text/csv", buffer: Buffer.from("x,y\n1,2\n3,4\n") });
-  await expect(page.locator("#error")).toContainText("has no column with the same name as one of the first file");
+  await expect(page.locator("#error")).toContainText("no column has the same name in both files");
   await expect(page.locator("#error")).toBeInViewport();
 });
 

@@ -18,3 +18,24 @@ test("a shared link has a title, a description and a picture", async ({ page, re
   }
   expect((await request.get("./social.png")).status()).toBe(200);
 });
+
+test("the library shows 50 formulas at a time, and a link opens on its formula", async ({ page }) => {
+  await page.goto("./library.html");
+  await expect(page.locator("#list article")).toHaveCount(50);
+  const more = page.locator(".more-formulas");
+  await expect(more).toHaveText(/^Show 50 more \(\d+ left\)$/);
+  await more.click();
+  await expect(page.locator("#list article")).toHaveCount(100);
+  await expect(page.locator("#list article").nth(50)).toBeFocused();
+  await page.locator("#q").fill("kinetic energy");
+  await expect(more).toBeHidden();
+  // A formula far down the list, linked from a result card, is shown and scrolled to.
+  await page.locator("#q").fill("");
+  await expect(page.locator("#list article")).toHaveCount(50);
+  const domains = await page.locator("#domain option").evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value));
+  await page.locator("#domain").selectOption(domains[domains.length - 1]);
+  const far = await page.locator("#list article").last().getAttribute("id");
+  await page.goto("about:blank");
+  await page.goto(`./library.html#${far}`);
+  await expect(page.locator(`[id="${far}"]`)).toBeInViewport();
+});
