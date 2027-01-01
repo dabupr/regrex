@@ -44,6 +44,7 @@ pub(crate) mod error;
 pub mod expr;
 pub(crate) mod fit;
 pub(crate) mod linear;
+pub mod offsets;
 pub mod parse;
 pub mod placeholders;
 pub mod profile;

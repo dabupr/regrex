@@ -90,6 +90,72 @@ pub struct ScanReport {
     /// [`regrex_core::unrelated_in_wide_table`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unrelated: Vec<String>,
+    /// Columns with no formula that are a sum of other columns plus one of
+    /// a few amounts (see [`regrex_core::offsets`]): a surcharge, a fee.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offsets: Vec<OffsetJson>,
+}
+
+/// A column that is a sum of other columns plus one of a few amounts.
+#[derive(Debug, Clone, Serialize)]
+pub struct OffsetJson {
+    /// The column.
+    pub column: String,
+    /// The columns summed.
+    pub inputs: Vec<String>,
+    /// The amounts, most rows first, with the rows of each.
+    pub amounts: Vec<AmountJson>,
+    /// Rows where the column is the sum plus one of the amounts.
+    pub matched_rows: usize,
+    /// Rows where the column and the inputs all have values.
+    pub checked_rows: usize,
+}
+
+/// One amount of an [`OffsetJson`].
+#[derive(Debug, Clone, Serialize)]
+pub struct AmountJson {
+    /// The amount.
+    pub amount: f64,
+    /// Rows with it.
+    pub rows: usize,
+}
+
+impl OffsetJson {
+    /// The JSON of `o`, found in `table`.
+    pub fn new(table: &Table, o: &regrex_core::offsets::Offset) -> Self {
+        OffsetJson {
+            column: table.names[o.target].clone(),
+            inputs: o.inputs.iter().map(|&c| table.names[c].clone()).collect(),
+            amounts: o
+                .amounts
+                .iter()
+                .map(|&(amount, rows)| AmountJson { amount, rows })
+                .collect(),
+            matched_rows: o.matched,
+            checked_rows: o.checked,
+        }
+    }
+
+    /// `total = fare + tip + tolls + one of 3.3, 3.8 or 0.8   6377/6433 rows`.
+    pub fn text(&self) -> String {
+        let amounts: Vec<String> = self
+            .amounts
+            .iter()
+            .map(|a| format_number(a.amount))
+            .collect();
+        let (last, rest) = amounts
+            .split_last()
+            .expect("an offset has two amounts or more");
+        format!(
+            "{} = {} + one of {} or {}   {}/{} rows",
+            self.column,
+            self.inputs.join(" + "),
+            rest.join(", "),
+            last,
+            self.matched_rows,
+            self.checked_rows
+        )
+    }
 }
 
 /// A column asked for that the scan does not search for a formula.
@@ -1411,6 +1477,10 @@ impl ScanReport {
             trends,
             not_searched: Vec::new(),
             unrelated: unrelated.iter().map(|&c| names[c].clone()).collect(),
+            offsets: regrex_core::offsets::offsets(table, derived, &unrelated)
+                .iter()
+                .map(|o| OffsetJson::new(table, o))
+                .collect(),
         }
     }
 
@@ -1607,6 +1677,7 @@ impl ScanReport {
             let _ = writeln!(s, "No derived columns found.");
             s += &self.text_relations_text();
             s += &self.rules_text();
+            s += &self.offsets_text();
             s += &self.near_misses_text();
             s += &self.trends_text();
             return s;
@@ -1754,8 +1825,21 @@ impl ScanReport {
                 let _ = writeln!(s, "  {}", p.text());
             }
         }
+        s += &self.offsets_text();
         s += &self.near_misses_text();
         s += &self.trends_text();
+        s
+    }
+
+    /// The sums with an amount of a few values, or nothing.
+    fn offsets_text(&self) -> String {
+        if self.offsets.is_empty() {
+            return String::new();
+        }
+        let mut s = String::from("\nSums plus one of a few amounts (a fee, a surcharge):\n");
+        for o in &self.offsets {
+            let _ = writeln!(s, "  {}", o.text());
+        }
         s
     }
 
