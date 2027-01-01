@@ -1693,6 +1693,7 @@ fn explain_column_inner(
         &matched,
         &row_tolerance(table, target, config),
     );
+    let (formula, matched) = shorter_constants(table, target, formula, &rows, matched, config);
     let mut found = derived(table, target, formula, &rows, &matched);
     // A map fitted on two inputs beat every look-alike; its small terms
     // (a tiny rotation) are the rule, not a stand-in.
@@ -1878,6 +1879,80 @@ pub(crate) fn with_rounding_rule(
         }
     }
     found
+}
+
+/// Most a constant may move when it is written shorter: 0.1%.
+const SHORTER_CONSTANT_MOVE: f64 = 1e-3;
+
+/// `formula` with each long constant written with fewer significant
+/// digits (`1000162` as `1000000`, `0.210004` as `0.21`) when that
+/// matches at least as many of `rows`: a constant fitted on a sample takes
+/// in its noise, and the data says no more than the short one.
+fn shorter_constants(
+    table: &Table,
+    target: usize,
+    mut formula: Expr,
+    rows: &[usize],
+    mut matched: Vec<usize>,
+    config: &ScanConfig,
+) -> (Expr, Vec<usize>) {
+    fn constants(e: &Expr, out: &mut Vec<f64>) {
+        match e {
+            Expr::Const(c) => out.push(*c),
+            Expr::Unary(_, a) => constants(a, out),
+            Expr::Binary(_, a, b) => {
+                constants(a, out);
+                constants(b, out);
+            }
+            Expr::Var(_) | Expr::Param(_) => {}
+        }
+    }
+    fn replaced(e: &Expr, from: f64, to: f64) -> Expr {
+        match e {
+            Expr::Const(c) if *c == from => Expr::Const(to),
+            Expr::Unary(op, a) => Expr::unary(*op, replaced(a, from, to)),
+            Expr::Binary(op, a, b) => {
+                Expr::binary(*op, replaced(a, from, to), replaced(b, from, to))
+            }
+            _ => e.clone(),
+        }
+    }
+    // Whole numbers are given to within half a unit, which a much shorter
+    // constant keeps to as well: `congress = 0.00137 * termstart + 91.5`
+    // says less than `0.00136894` (a congress every 730.5 days).
+    if table
+        .decimals
+        .get(target)
+        .copied()
+        .flatten()
+        .is_none_or(|d| d == 0)
+    {
+        return (formula, matched);
+    }
+    let mut values = Vec::new();
+    constants(&formula, &mut values);
+    let tolerance = row_tolerance(table, target, config);
+    let y = &table.columns[target];
+    for c in values {
+        if c == 0.0 || !c.is_finite() || crate::expr::constant_complexity(c) < 3 {
+            continue;
+        }
+        let magnitude = c.abs().log10().floor() as i32;
+        for digits in 1..=3 {
+            let scale = 10f64.powi(digits - 1 - magnitude);
+            let short = (c * scale).round() / scale;
+            if short == c || short == 0.0 || ((short - c) / c).abs() > SHORTER_CONSTANT_MOVE {
+                continue;
+            }
+            let candidate = replaced(&formula, c, short);
+            let now = matching_rows(&candidate, table, rows, y, &tolerance);
+            if now.len() >= matched.len() {
+                (formula, matched) = (candidate, now);
+                break;
+            }
+        }
+    }
+    (formula, matched)
 }
 
 /// The main formula of a derived column.
@@ -4037,6 +4112,16 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
         .map(|(a, b)| if *b != 0.0 { a / b } else { f64::NAN })
         .collect();
     let residual = linear_residual(x0, y);
+    let differences: Vec<Vec<f64>> = ranked
+        .iter()
+        .take(taken)
+        .map(|&c| {
+            y.iter()
+                .zip(&table.columns[c])
+                .map(|(a, b)| a - b)
+                .collect()
+        })
+        .collect();
     // Only the next few are looked at: wide files have hundreds of columns,
     // and among so many one would follow the leftover by chance.
     let shortlist = ranked.len().min(taken * 4);
@@ -4048,6 +4133,14 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
             let score = [
                 correlation(x, &ratio).abs(),
                 residual.as_ref().map_or(0.0, |r| correlation(x, r).abs()),
+                // What one of the inputs taken leaves, as in a plain sum
+                // (`total = offense + defense`) whose parts both rank below
+                // columns that look like the total.
+                differences
+                    .iter()
+                    .map(|d| correlation(x, d).abs())
+                    .filter(|v| v.is_finite())
+                    .fold(0.0, f64::max),
             ]
             .into_iter()
             .filter(|v| v.is_finite())
@@ -5647,6 +5740,81 @@ mod tests {
             columns,
             ..Table::default()
         }
+    }
+
+    #[test]
+    fn a_long_fitted_constant_is_written_short_when_it_matches_as_well() {
+        // Per capita to three decimals: `1000162 * co2 / population`, fitted
+        // on a sample, matches no more rows than a million.
+        let n = 200;
+        let co2: Vec<f64> = (0..n).map(|i| 1.0 + f64::from(i * 37 % 101)).collect();
+        let population: Vec<f64> = (0..n).map(|i| 1e5 * f64::from(3 + i * 13 % 47)).collect();
+        let per_capita: Vec<f64> = co2
+            .iter()
+            .zip(&population)
+            .map(|(c, p)| (1e6 * c / p * 1000.0).round() / 1000.0)
+            .collect();
+        let table = Table {
+            names: vec!["co2".into(), "population".into(), "per_capita".into()],
+            columns: vec![co2, population, per_capita],
+            decimals: vec![Some(0), Some(0), Some(3)],
+            ..Table::default()
+        };
+        let fitted = Expr::Binary(
+            BinaryOp::Div,
+            Box::new(Expr::Binary(
+                BinaryOp::Mul,
+                Box::new(Expr::Const(1_000_162.0)),
+                Box::new(Expr::Var(0)),
+            )),
+            Box::new(Expr::Var(1)),
+        );
+        let config = ScanConfig::default();
+        let rows: Vec<usize> = (0..n as usize).collect();
+        let y = &table.columns[2];
+        let matched = matching_rows(
+            &fitted,
+            &table,
+            &rows,
+            y,
+            &row_tolerance(&table, 2, &config),
+        );
+        let (formula, now) = shorter_constants(&table, 2, fitted, &rows, matched.clone(), &config);
+        assert_eq!(
+            formula.display_with(&table.names).to_string(),
+            "1000000 * co2 / population"
+        );
+        assert!(now.len() >= matched.len() && now.len() == n as usize);
+    }
+
+    #[test]
+    fn both_parts_of_a_sum_are_inputs_when_lookalikes_of_the_total_rank_higher() {
+        // `total = offense + defense`: look-alikes of the total fill the
+        // first slots, then offense; defense ranks below them all, and no
+        // fit of the total on a look-alike leaves it.
+        let n = 80;
+        let offense: Vec<f64> = (0..n)
+            .map(|i| 3.0 * (((i * 17) % 23) as f64 - 11.0))
+            .collect();
+        let defense: Vec<f64> = (0..n).map(|i| ((i * 29) % 13) as f64 - 6.0).collect();
+        let total: Vec<f64> = offense.iter().zip(&defense).map(|(a, b)| a + b).collect();
+        let mut table = with_lookalikes(
+            vec!["offense", "defense", "total"],
+            vec![offense, defense, total],
+            2,
+            4,
+        );
+        // Unrelated columns, some ranked above defense: it is not the
+        // only one left.
+        for k in 0..6 {
+            table.names.push(format!("other{k}"));
+            table
+                .columns
+                .push((0..n).map(|i| ((i * (k + 5) * 11) % 19) as f64).collect());
+            table.decimals.push(None);
+        }
+        let inputs = select_inputs(&table, 2, 5, &[]);
+        assert!(inputs.contains(&0) && inputs.contains(&1), "{inputs:?}");
     }
 
     #[test]

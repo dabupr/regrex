@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A long constant fitted on a sample is written with fewer digits when that matches at least as many rows: Our World in Data's CO₂ table gives `cement_co2_per_capita = 1000000 * cement_co2 / population` instead of `1000162 * …`, on more rows. Not for whole-number columns, where half a unit lets a much shorter constant through ([#535](https://github.com/dabupr/regrex/issues/535)).
+- A sum of two columns is found when both parts rank below columns that look like the total: `raptor_total = raptor_offense + raptor_defense` in FiveThirtyEight's RAPTOR ratings (before, only a trend), `Women = Total - Men` in recent-grads. A column is also taken as an input when it follows what one of the inputs already taken leaves ([#536](https://github.com/dabupr/regrex/issues/536)).
+
 - Codes are compared as their numbers only when they are mostly that number (`L1`, `01`, `No. 7`), so a number shared inside long texts no longer makes a text relation: FiveThirtyEight's Marvel characters gave `name = segment 2 of urlslug, as numbers` on 96% of rows, from the 616 of `(Earth-616)` in both ([#529](https://github.com/dabupr/regrex/issues/529)).
 
 - A sum of two columns is found when their values are written padded with zeros (`8.00`, `17.10`, `0.60`, as a report prints one decimal): the rounding of the parts is now taken from the decimals the values need, not the ones written, so `total fruits = fresh + processed` holds on all 50 rows of plotly's US agricultural exports, where the scan found nothing ([#520](https://github.com/dabupr/regrex/issues/520)).
