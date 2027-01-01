@@ -8,7 +8,6 @@ mod chart;
 
 use regrex_io::library_search;
 
-use regrex_core::parse::parse_expr;
 use regrex_core::{
     check_formula, explain_column_detailed, find_copies, search, DerivedColumn, Explanation,
     NearMiss, ScanConfig, ScanEvent, SearchConfig,
