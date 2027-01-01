@@ -550,6 +550,18 @@ fn delimiter_of(line: &str) -> u8 {
 /// Parses CSV text, guessing the delimiter (`,`, `;`, tab or `|`) from the
 /// header line. Returns the header and the rows as text.
 pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
+    // A table pasted from Markdown or a text tool: its rules and borders
+    // are no rows, and a border above the header is no title.
+    let unruled;
+    let text = if text.lines().any(rule_line) {
+        unruled = text
+            .split_inclusive('\n')
+            .filter(|l| !rule_line(l))
+            .collect::<String>();
+        unruled.as_str()
+    } else {
+        text
+    };
     // Skip a title, a date or blank lines above the header.
     let skip = header_line(text);
     let text = if skip > 0 {
@@ -618,6 +630,15 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     }
     rows.shrink_to_fit();
     Ok((header, rows))
+}
+
+/// Whether `line` only draws a table: the rule under a Markdown header
+/// (`|---|--:|`), the borders of a text table (`+-----+-----+`), or a line
+/// of `===`.
+fn rule_line(line: &str) -> bool {
+    let line = line.trim();
+    line.chars().all(|c| "-=:+| \t".contains(c))
+        && line.chars().filter(|&c| c == '-' || c == '=').count() >= 3
 }
 
 type Parsed = (Vec<String>, TextRows, Vec<String>);
@@ -1857,6 +1878,19 @@ mod tests {
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
         assert_eq!(loaded.header, ["#", "name", "won"]);
         assert_eq!(loaded.rows.len(), 2);
+    }
+
+    #[test]
+    fn markdown_and_text_tables_are_read_without_their_rules() {
+        let markdown = "| item | price | qty |\n|------|------:|:---:|\n| pen | 2.50 | 2 |\n| book | 12.10 | 3 |\n";
+        let boxed = "+------+-------+\n| item | price |\n+------+-------+\n| pen  |  2.50 |\n| book | 12.10 |\n+------+-------+\n";
+        let psql = " item | price\n------+-------\n pen  |  2.50\n book | 12.10\n";
+        for text in [markdown, boxed, psql] {
+            let loaded = load_bytes("t.txt", text.as_bytes(), None).unwrap();
+            assert_eq!(&loaded.header[..2], ["item", "price"], "{text}");
+            assert_eq!(loaded.table.n_rows(), 2, "{text}");
+            assert_eq!(loaded.table.columns[0][1], 12.1, "{text}");
+        }
     }
 
     #[test]
