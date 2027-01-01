@@ -715,18 +715,38 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
     if parts.len() != 3 {
         return None;
     }
+    // A year at the end may be written with two digits (`11/07/25`,
+    // `01-Mar-25`): 00 to 68 are 2000 to 2068, 69 to 99 are 1969 to 1999, as
+    // spreadsheets and Python read them.
+    // Only where it can't be a score or a version: `1/7/25`, `11.07.25`, or
+    // with the month's name (`01-Mar-25`); not `10-2-13` or `2.1.15`.
+    let named = month_name(parts[0]).is_some() || month_name(parts[1]).is_some();
+    let two_digit_year_ok = parts[0].len() <= 2
+        && parts[1].len() <= 3
+        && (named
+            || s.contains('/') && !s.contains(['-', '.'])
+            || s.contains('.') && parts[0].len() == 2 && parts[1].len() == 2);
+    let last_year = |p: &str| -> Option<i64> {
+        let y = number(p)?;
+        match p.len() {
+            4 => Some(y),
+            2 if two_digit_year_ok => Some(if y < 69 { 2000 + y } else { 1900 + y }),
+            _ => None,
+        }
+    };
     let (y, m, d) = if let Some(m) = month_name(parts[0]) {
-        (number(parts[2])?, m, number(parts[1])?)
+        (last_year(parts[2])?, m, number(parts[1])?)
     } else if let Some(m) = month_name(parts[1]) {
-        (number(parts[2])?, m, number(parts[0])?)
+        (last_year(parts[2])?, m, number(parts[0])?)
     } else if parts[0].len() == 4 {
         (number(parts[0])?, number(parts[1])?, number(parts[2])?)
-    } else if parts[2].len() == 4 {
+    } else if parts[2].len() == 4 || (parts[2].len() == 2 && parts[1].len() <= 2) {
         let (a, b) = (number(parts[0])?, number(parts[1])?);
+        let y = last_year(parts[2])?;
         if day_first {
-            (number(parts[2])?, b, a)
+            (y, b, a)
         } else {
-            (number(parts[2])?, a, b)
+            (y, a, b)
         }
     } else {
         return None;
@@ -801,6 +821,14 @@ mod tests {
         assert_eq!(minutes("12:05 AM"), Some(5.0));
         assert_eq!(minutes("12:05 PM"), Some(725.0));
         assert_eq!(minutes("13:05 PM"), None);
+        let day = |s: &str| parse_date(s, true);
+        assert_eq!(day("01/03/24"), Some(19_783));
+        assert_eq!(day("1/3/24"), Some(19_783));
+        assert_eq!(day("01.03.24"), Some(19_783));
+        assert_eq!(day("01-Mar-24"), Some(19_783));
+        assert_eq!(day("01/03/70"), Some(59));
+        assert_eq!(day("10-2-13"), None);
+        assert_eq!(day("2.1.15"), None);
         let stamp = parse_stamp("03/01/2024 8:15 PM", false).unwrap();
         assert_eq!((stamp.days, stamp.minutes), (Some(19_783), Some(1215.0)));
     }
