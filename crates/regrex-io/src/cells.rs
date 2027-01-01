@@ -359,6 +359,9 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
         .split(['-', '/', '.', ' ', ','])
         .filter(|p| !p.is_empty())
         .collect();
+    if parts.len() == 2 && !s.contains('.') {
+        return parse_month(&parts, number, month_name);
+    }
     if parts.len() != 3 {
         return None;
     }
@@ -382,6 +385,28 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
         return None;
     }
     Some(days_from_civil(y, m, d))
+}
+
+/// A month without a day (`2024-01`, `2024/01`, `01/2024`, `Jan 2024`,
+/// `2024 Jan`): its first day, as days since 1970-01-01. Only years from
+/// 1800 to 2200, so that codes such as `4532-05` stay codes.
+fn parse_month(
+    parts: &[&str],
+    number: impl Fn(&str) -> Option<i64>,
+    month_name: impl Fn(&str) -> Option<i64>,
+) -> Option<i64> {
+    let year = |p: &str| number(p).filter(|y| p.len() == 4 && (1800..=2200).contains(y));
+    let month = |p: &str| number(p).filter(|m| p.len() <= 2 && (1..=12).contains(m));
+    let (y, m) = if let (Some(y), Some(m)) = (year(parts[0]), month(parts[1])) {
+        (y, m)
+    } else if let (Some(m), Some(y)) = (month(parts[0]), year(parts[1])) {
+        (y, m)
+    } else if let (Some(m), Some(y)) = (month_name(parts[0]), year(parts[1])) {
+        (y, m)
+    } else {
+        (year(parts[0])?, month_name(parts[1])?)
+    };
+    Some(days_from_civil(y, m, 1))
 }
 
 /// Days since 1970-01-01 of a date in the proleptic Gregorian calendar.
@@ -439,6 +464,26 @@ mod tests {
         assert_eq!(r.values[0], Some(days_from_civil(2026, 2, 1) as f64));
         let r = read(&["01/02/2026", "01/13/2026"]).unwrap();
         assert_eq!(r.values[0], Some(days_from_civil(2026, 1, 2) as f64));
+    }
+
+    #[test]
+    fn months_without_a_day() {
+        let first = |y, m| Some(days_from_civil(y, m, 1) as f64);
+        let r = read(&["2024-01", "2024-02", "2024-12"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![first(2024, 1), first(2024, 2), first(2024, 12)]
+        );
+        assert_eq!(r.note, DATES_NOTE);
+        let r = read(&["01/2024", "Feb 2024", "2024 Mar"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![first(2024, 1), first(2024, 2), first(2024, 3)]
+        );
+        // Codes and numbers stay what they are.
+        assert!(read(&["4532-05", "4533-06"]).is_none_or(|r| !r.timestamp));
+        assert!(read(&["2024.5", "2025.5"]).is_none_or(|r| !r.timestamp));
+        assert!(read(&["2024-13", "2024-14"]).is_none_or(|r| !r.timestamp));
     }
 
     #[test]

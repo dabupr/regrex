@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Months without a day (`2024-01`, `01/2024`, `Jan 2024`) are read as dates, the first day of the month, instead of a code and a number ([#433](https://github.com/dabupr/regrex/issues/433)).
 - Any column of the file can be ignored, a text one too (it failed with "no numeric column named"), and a name that is no column proposes the closest one among all the columns ([#432](https://github.com/dabupr/regrex/issues/432)).
 - The CLI answers common first guesses with the command to write: a formula given to `check` or `fit` without `--formula`, a column given to `fit` without `--target`, and `regrex export`, which is `scan --export` ([#427](https://github.com/dabupr/regrex/issues/427)).
 - Columns left out with `--ignore` are said to be ignored (`Ignored: order_id, paid`, `ignored_columns` in the JSON) and no longer listed as categories, free text, columns read as numbers, or among `describe`'s columns; the count of numeric columns no longer takes an ignored category off twice ([#425](https://github.com/dabupr/regrex/issues/425)).
