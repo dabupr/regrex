@@ -1695,22 +1695,45 @@ fn max_of_formulas(
     }
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
-    let mut best: Option<(Expr, Vec<usize>)> = None;
-    for op in [BinaryOp::Max, BinaryOp::Min] {
-        let both = Expr::binary(op, found.formula.clone(), other.clone());
-        let m = matching_rows(&both, table, rows, y, &tolerance);
-        let better = best.as_ref().is_none_or(|(_, b)| m.len() > b.len());
-        if (m.len() as f64) >= config.min_match * rows.len() as f64 && better {
-            best = Some((both, m));
-        }
+    let needed = config.min_match * rows.len() as f64;
+    // A second formula that holds on its own almost everywhere needs no
+    // first one.
+    if matching_rows(other, table, rows, y, &tolerance).len() as f64 >= needed {
+        return None;
     }
-    let (both, m) = best?;
-    // `max(a - b, b - a)` is `abs(a - b)`.
     let n = table.n_rows();
     let (f, g) = (
         found.formula.eval(&table.columns, &[], n),
         other.eval(&table.columns, &[], n),
     );
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for op in [BinaryOp::Max, BinaryOp::Min] {
+        let both = Expr::binary(op, found.formula.clone(), other.clone());
+        let m = matching_rows(&both, table, rows, y, &tolerance);
+        // Each formula must be the one taken on a fair share of the rows
+        // (apart from those where the two agree), or the other one is
+        // just a stand-in.
+        let side = |first: bool| {
+            m.iter()
+                .filter(|&&r| {
+                    let apart = (f[r] - g[r]).abs() > tolerance(r);
+                    let takes_first = if op == BinaryOp::Max {
+                        f[r] > g[r]
+                    } else {
+                        f[r] < g[r]
+                    };
+                    apart && takes_first == first
+                })
+                .count()
+        };
+        let fair = |k: usize| k >= MIN_OTHER_ROWS && k as f64 >= 0.04 * m.len() as f64;
+        let better = best.as_ref().is_none_or(|(_, b)| m.len() > b.len());
+        if (m.len() as f64) >= needed && better && fair(side(true)) && fair(side(false)) {
+            best = Some((both, m));
+        }
+    }
+    let (both, m) = best?;
+    // `max(a - b, b - a)` is `abs(a - b)`.
     let opposite = rows
         .iter()
         .all(|&r| !f[r].is_finite() || (f[r] + g[r]).abs() <= 1e-9 * f[r].abs().max(1.0));
