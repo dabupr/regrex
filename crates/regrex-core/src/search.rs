@@ -273,6 +273,16 @@ pub fn search(
         }
     }
 
+    // A target near a power law may be one but for a piece of one or two
+    // inputs.
+    if config.decompose && !stop.is_stopped() && !candidates.iter().any(|c| c.within_noise) {
+        for e in near_power_law_pieces(inputs, target, config) {
+            if let Some(e) = ctx.refit(&e) {
+                candidates.extend(ctx.affine_variants(&e, &mut front));
+            }
+        }
+    }
+
     // With units on every column, the relation is one between fewer
     // dimensionless groups (Buckingham π): search those.
     if let (Some(dims), Some(target_dim)) = (&config.input_dims, config.target_dim) {
@@ -305,6 +315,23 @@ pub fn search(
         candidates.extend(near_linear);
     }
 
+    // Noise the smooth model could not measure (it fits the target no
+    // better than a formula does) still makes every formula miss a little,
+    // and the cost per node of exact data would then rank a constant first
+    // (#225). A formula this close is taken to miss by the noise alone.
+    if config.local_search && ctx.noise == 0.0 && !candidates.iter().any(|c| c.exact) {
+        let best = candidates
+            .iter()
+            .map(|c| c.nmse)
+            .filter(|&e| e > 0.0 && e <= NOISE_FROM_BEST)
+            .fold(f64::INFINITY, f64::min);
+        if best.is_finite() {
+            ctx.set_noise(best * ctx.scale / NOISE_MARGIN);
+            for c in &mut candidates {
+                ctx.rescore(c);
+            }
+        }
+    }
     let mut front = pareto_front(candidates, config.exact_tolerance);
     front.sort_by(|a, b| {
         a.score
@@ -610,7 +637,15 @@ fn rows_of_one_sign(target: &[f64]) -> Option<Vec<usize>> {
     (few && small && !dropped.is_empty()).then_some(kept)
 }
 
-fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<Expr> {
+/// The exponents (halves and whole numbers up to ±5) of the power law
+/// `y = c · Π x_i^a_i` fitted by least squares on `ln |y| = ln c + Σ a_i
+/// ln x_i`, and the share of the variance of `ln |y|` it leaves; `None` if
+/// the data has zeros or mixed signs, or an exponent is not a simple one.
+fn power_law_exponents(
+    inputs: &[Vec<f64>],
+    target: &[f64],
+    noisy_zeros: bool,
+) -> Option<(Vec<f64>, f64)> {
     let k = inputs.len();
     let same_sign = |v: &[f64]| v.iter().all(|&x| x > 0.0) || v.iter().all(|&x| x < 0.0);
     if !inputs.iter().all(|c| same_sign(c)) {
@@ -626,7 +661,7 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<E
             .map(|c| rows.iter().map(|&r| c[r]).collect())
             .collect();
         let target: Vec<f64> = rows.iter().map(|&r| target[r]).collect();
-        return power_law(&inputs, &target, false);
+        return power_law_exponents(&inputs, &target, false);
     }
     let n = target.len();
     if k < 2 || n < 2 * (k + 1) {
@@ -665,7 +700,7 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<E
             w[r] * (ly[r] - pred).powi(2)
         })
         .sum();
-    if total <= 0.0 || residual > 1e-3 * total {
+    if total <= 0.0 {
         return None;
     }
     let mut exponents = Vec::with_capacity(k);
@@ -676,7 +711,111 @@ fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<E
         }
         exponents.push(snapped);
     }
+    Some((exponents, residual / total))
+}
+
+/// Looks for `y = c · Π x_i^a_i` with simple exponents: see
+/// [`power_law_exponents`]. Returns the product without the constant, for
+/// the affine fit to scale; `None` if the data has zeros or mixed signs, or
+/// does not follow a power law closely.
+fn power_law(inputs: &[Vec<f64>], target: &[f64], noisy_zeros: bool) -> Option<Expr> {
+    let (exponents, left) = power_law_exponents(inputs, target, noisy_zeros)?;
+    if left > POWER_LAW_LEFT {
+        return None;
+    }
     product_of_powers(&exponents)
+}
+
+/// Share of the (weighted) variance of `ln |y|` a power law may leave.
+const POWER_LAW_LEFT: f64 = 1e-3;
+
+/// A power law that leaves at most this share is near one: some inputs
+/// enter as a product of powers, the rest in a piece of their own.
+const NEAR_POWER_LAW_LEFT: f64 = 1e-2;
+
+/// Inputs searched for the piece that is not a power law, at most.
+const PIECE_INPUTS: usize = 2;
+
+/// The piece is searched on this fraction (one in so many) of the rows,
+/// where the product of powers is largest.
+const PIECE_SHARE: usize = 10;
+
+/// The largest size searched for that piece.
+const PIECE_SIZE: usize = 7;
+
+/// Formulas `c · Π x_i^a_i · g(rest)` for a target near a power law
+/// (`p_d * z * sqrt(x^2 + y^2) / (epsilon * r^5)`): for each choice of one
+/// or two inputs as the rest, the target is divided by the product of
+/// powers of the others and `g` searched on the rows where that product is
+/// largest, where noise added to the target moves the quotient least.
+fn near_power_law_pieces(inputs: &[Vec<f64>], target: &[f64], config: &SearchConfig) -> Vec<Expr> {
+    let k = inputs.len();
+    if k < PIECE_INPUTS + 1 {
+        return Vec::new();
+    }
+    let Some((exponents, left)) = power_law_exponents(inputs, target, true) else {
+        return Vec::new();
+    };
+    if left <= POWER_LAW_LEFT || left > NEAR_POWER_LAW_LEFT {
+        return Vec::new();
+    }
+    let n = target.len();
+    let mut rests: Vec<Vec<usize>> = (0..k).map(|i| vec![i]).collect();
+    for i in 0..k {
+        for j in i + 1..k {
+            rests.push(vec![i, j]);
+        }
+    }
+    let sub = SearchConfig {
+        max_size: config.max_size.min(PIECE_SIZE),
+        decompose: false,
+        local_search: false,
+        relative: false,
+        input_dims: None,
+        target_dim: None,
+        max_results: 3,
+        noise_variance: None,
+        ..config.clone()
+    };
+    let mut out = Vec::new();
+    for rest in rests {
+        if config.stop.is_stopped() {
+            break;
+        }
+        let powers: Vec<f64> = (0..k)
+            .map(|i| if rest.contains(&i) { 0.0 } else { exponents[i] })
+            .collect();
+        let Some(factor) = product_of_powers(&powers) else {
+            continue;
+        };
+        let f = factor.eval(inputs, &[], n);
+        let mut rows: Vec<usize> = (0..n)
+            .filter(|&r| f[r].is_finite() && f[r] != 0.0)
+            .collect();
+        rows.sort_by(|&a, &b| f[b].abs().total_cmp(&f[a].abs()));
+        rows.truncate(
+            (n / PIECE_SHARE)
+                .max(crate::decompose::MIN_ROWS)
+                .min(rows.len()),
+        );
+        if rows.len() < crate::decompose::MIN_ROWS {
+            continue;
+        }
+        let xs: Vec<Vec<f64>> = rest
+            .iter()
+            .map(|&i| rows.iter().map(|&r| inputs[i][r]).collect())
+            .collect();
+        let ys: Vec<f64> = rows.iter().map(|&r| target[r] / f[r]).collect();
+        let Ok(found) = search(&xs, &ys, &sub) else {
+            continue;
+        };
+        for c in found.into_iter().take(sub.max_results) {
+            let map: Vec<Expr> = rest.iter().map(|&i| Expr::Var(i)).collect();
+            let piece = substitute_vars(&c.expr, &map);
+            out.push(Expr::binary(BinaryOp::Mul, factor.clone(), piece));
+        }
+    }
+    out
 }
 
 /// Share of the target's standard deviation within which a row matches
@@ -1416,6 +1555,10 @@ impl<'a> Context<'a> {
 /// variance is as good as exact: the noise measured is the sum of the noise
 /// and part of the model's error, and is measured on 500 rows at most.
 pub(crate) const NOISE_MARGIN: f64 = 1.25;
+/// When the noise was not measured, a formula left with at most this share
+/// of the target's variance is taken to miss by the noise (see
+/// [`search`]).
+const NOISE_FROM_BEST: f64 = 1e-2;
 /// On noisy data, the cost of a node is the usual one times this many rows
 /// over the number of rows (when there are more).
 const NOISY_ROWS: f64 = 50.0;
@@ -2051,6 +2194,44 @@ mod tests {
             .map(|(i, v)| v + 0.01 * rms * (((i * 7919) % 1000) as f64 / 500.0 - 1.0))
             .collect();
         let inputs = vec![u, k, d];
+        let config = SearchConfig {
+            max_size: 5,
+            local_search: true,
+            ..SearchConfig::default()
+        };
+        let found = search(&inputs, &y, &config).unwrap();
+        let shown: Vec<String> = found.iter().map(|c| c.expr.to_string()).collect();
+        assert!(found[0].r2 > 0.999, "{shown:?}");
+        assert_eq!(found[0].expr.vars(), vec![0, 1, 2], "{shown:?}");
+    }
+
+    #[test]
+    fn a_wave_of_unknown_frequency_with_noise_comes_first() {
+        // y = sin(2 * π * e * t / h)^2 plus noise of 1 % of its RMS
+        // (SRBench III_8_54, #225): the frequency 4 * π of the wave is
+        // found by a scan of frequencies, and the noise the smooth model
+        // can't measure no longer puts a constant first.
+        let n = 400usize;
+        let at = |i: usize, k: usize, lo: f64, hi: f64| {
+            lo + (hi - lo) * (((i * k) % 997) as f64 / 997.0)
+        };
+        let e: Vec<f64> = (0..n).map(|i| at(i, 37, 1.0, 2.0)).collect();
+        let t: Vec<f64> = (0..n).map(|i| at(i, 53, 1.0, 2.0)).collect();
+        let h: Vec<f64> = (0..n).map(|i| at(i, 29, 1.0, 4.0)).collect();
+        let clean: Vec<f64> = (0..n)
+            .map(|i| {
+                (2.0 * std::f64::consts::PI * e[i] * t[i] / h[i])
+                    .sin()
+                    .powi(2)
+            })
+            .collect();
+        let rms = (clean.iter().map(|y| y * y).sum::<f64>() / n as f64).sqrt();
+        let y: Vec<f64> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.01 * rms * (((i * 7919) % 1000) as f64 / 500.0 - 1.0))
+            .collect();
+        let inputs = vec![e, t, h];
         let config = SearchConfig {
             max_size: 5,
             local_search: true,
