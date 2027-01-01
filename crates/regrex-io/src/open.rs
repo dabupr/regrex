@@ -355,6 +355,11 @@ mod tests {
         let asked = open_any(path, Some("resum"), None, &[]).unwrap().loaded;
         assert_eq!(asked.sheet_read, None);
         assert_eq!(asked.sheet.as_deref(), Some("Resum"));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn a_table_of_ids_gives_way_to_the_next_table_with_numbers() {
         // customers has only an ID for numbers; orders has qty, price and
         // total (the database the web app's tests open).
         let path = Path::new(concat!(
