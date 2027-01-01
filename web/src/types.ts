@@ -23,6 +23,11 @@ export interface DatasetInfo {
   skipped: string[];
   /** Lines above the header that were left out (a title, a date, a blank line). */
   lines_above_header: number;
+  total_row_left_out: boolean;
+  header_rows_left_out: number;
+  lines_below_data: number;
+  second_header_line: boolean;
+  formulas_without_values: { column: string; formula: string }[];
   /** Text columns read as categories: they decide which formula applies. */
   categories: string[];
   /** How the table is laid out and what each column is for. */

@@ -87,6 +87,16 @@ struct Info<'a> {
     /// Lines above the header that were left out (a title, a date, a blank
     /// line), see [`regrex_io::header_line`].
     lines_above_header: usize,
+    /// Whether the last row, the totals of the rows above, was left out.
+    total_row_left_out: bool,
+    /// Rows repeating the header that were left out.
+    header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`) that were left out.
+    lines_below_data: usize,
+    /// Whether the header takes two lines, joined in the names.
+    second_header_line: bool,
+    /// Columns of a workbook with formulas but no saved values.
+    formulas_without_values: Vec<regrex_io::report::SheetFormula>,
     header: &'a [String],
     preview: Vec<regrex_io::Row<'a>>,
     sheets: &'a [String],
@@ -428,6 +438,11 @@ impl Dataset {
         let info = Info {
             rows: t.n_rows(),
             lines_above_header: self.loaded.lines_above_header,
+            total_row_left_out: self.loaded.total_row_left_out,
+            header_rows_left_out: self.loaded.header_rows_left_out,
+            lines_below_data: self.loaded.lines_below_data,
+            second_header_line: self.loaded.second_header_line,
+            formulas_without_values: regrex_io::report::SheetFormula::of(&self.loaded),
             header: &self.loaded.header,
             preview: self.loaded.rows.iter().take(PREVIEW_ROWS).collect(),
             sheets: &self.loaded.sheets,
