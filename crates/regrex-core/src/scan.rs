@@ -1685,6 +1685,18 @@ fn explain_column_inner(
             }
         }
     }
+    // A plain sum of many columns (`total = mon + tue + wed + thu + fri`),
+    // of columns with a few values each.
+    if short(matched.len()) && !stopped() {
+        if let Some((sum, sum_rows)) = sum_of_columns(table, target, &rows, config, skip) {
+            if more(sum_rows.len(), &sum, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &sum, &rows, sum_rows.len())
+            {
+                formula = sum;
+                matched = sum_rows;
+            }
+        }
+    }
     // A quotient of two such sums (`(u + v) / (1 + u * v / c^2)`).
     if short(matched.len()) && !stopped() {
         if let Some((quotient, quotient_rows)) =
@@ -3619,6 +3631,76 @@ fn without_fitted_shifts(e: &Expr) -> Option<Expr> {
     }
     let x = strip(e);
     (x != *e && !matches!(x, Expr::Const(_))).then_some(x)
+}
+
+/// Columns [`sum_of_columns`] looks at, best ranked first.
+const SUM_OF_COLUMNS: usize = 16;
+/// Rows the weights of [`sum_of_columns`] are fitted on.
+const SUM_FIT_ROWS: usize = 400;
+
+/// The target as a sum and difference of three or more columns, each
+/// once: `total = mon + tue + wed + thu + fri` (#501). The weights are
+/// fitted on all the columns at once and must come out as 1, -1 or 0.
+fn sum_of_columns(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    skip: &[bool],
+) -> Option<(Expr, Vec<usize>)> {
+    if table.is_timestamp(target) {
+        return None;
+    }
+    let cols: Vec<usize> = ranked_inputs(table, target, skip)
+        .into_iter()
+        .filter(|&c| !table.is_timestamp(c))
+        .take(SUM_OF_COLUMNS)
+        .collect();
+    if cols.len() < 3 {
+        return None;
+    }
+    let y = &table.columns[target];
+    let usable: Vec<usize> = rows
+        .iter()
+        .copied()
+        .filter(|&r| cols.iter().all(|&c| table.columns[c][r].is_finite()))
+        .collect();
+    let fit = spread(&usable, SUM_FIT_ROWS);
+    if fit.len() < 2 * cols.len() + 10 {
+        return None;
+    }
+    let a: Vec<Vec<f64>> = cols
+        .iter()
+        .map(|&c| fit.iter().map(|&r| table.columns[c][r]).collect())
+        .collect();
+    let b: Vec<f64> = fit.iter().map(|&r| y[r]).collect();
+    let weights = crate::sums::least_squares(&a, &b)?;
+    let mut terms: Vec<(usize, f64)> = Vec::new();
+    for (&c, &w) in cols.iter().zip(&weights) {
+        let r = w.round();
+        if (w - r).abs() > 0.02 || r.abs() > 1.0 {
+            return None;
+        }
+        if r != 0.0 {
+            terms.push((c, r));
+        }
+    }
+    if terms.len() < 3 || !terms.iter().any(|t| t.1 > 0.0) {
+        return None;
+    }
+    terms.sort_by_key(|&(c, w)| (w < 0.0, c));
+    let mut sum = Expr::Var(terms[0].0);
+    for &(c, w) in &terms[1..] {
+        let op = if w > 0.0 {
+            BinaryOp::Add
+        } else {
+            BinaryOp::Sub
+        };
+        sum = Expr::binary(op, sum, Expr::Var(c));
+    }
+    let tolerance = row_tolerance(table, target, config);
+    let m = matching_rows(&sum, table, rows, y, &tolerance);
+    (!m.is_empty()).then_some((sum, m))
 }
 
 /// Values the target of [`longer_plain`] takes at least: a column of a
@@ -6807,6 +6889,39 @@ mod tests {
             found.iter().any(|d| d.matched == 60 && d.inputs.len() == 3),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn a_total_of_five_columns_of_a_few_values() {
+        // total = mon + tue + wed + thu + fri, hours of 0, 4, 6, 7.5, 8 or
+        // 9 (#501).
+        let mut seed = 41u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as usize
+        };
+        let hours = [0.0, 4.0, 6.0, 7.5, 8.0, 9.0];
+        let mut columns = vec![vec![]; 6];
+        for _ in 0..80 {
+            let days: Vec<f64> = (0..5).map(|_| hours[next(6)]).collect();
+            for (col, v) in columns.iter_mut().zip(&days) {
+                col.push(*v);
+            }
+            columns[5].push(days.iter().sum());
+        }
+        let table = Table {
+            names: ["mon", "tue", "wed", "thu", "fri", "total"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(1); 6],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(texts.contains(&"mon + tue + wed + thu + fri"), "{texts:?}");
     }
 
     #[test]

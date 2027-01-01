@@ -62,19 +62,32 @@ pub(crate) fn explain_by_steps_in(
     {
         return None;
     }
-    let candidates: Vec<usize> = (0..table.columns.len())
-        .filter(|&c| {
-            c != target
-                && c != order.column
-                && !skip.get(c).copied().unwrap_or(false)
-                && !table.is_category(c)
-                && profile.columns[c].role == Role::Measurement
-                && profile.columns[c].distinct >= 3
-        })
-        .collect();
+    let candidates_with = |skipped: bool| -> Vec<usize> {
+        (0..table.columns.len())
+            .filter(|&c| {
+                c != target
+                    && c != order.column
+                    && skipped == skip.get(c).copied().unwrap_or(false)
+                    && !table.is_category(c)
+                    && profile.columns[c].role == Role::Measurement
+                    && profile.columns[c].distinct >= 3
+            })
+            .collect()
+    };
+    let candidates = candidates_with(false);
     let steps = steps(table, order);
+    // A column left out as a copy of another (`principal = 300 -
+    // interest`) may be the one a running total adds: `balance = previous
+    // balance - principal` (#502).
+    let copies = candidates_with(true);
+    let with_copies = || {
+        (!copies.is_empty())
+            .then(|| running_total(table, target, &copies, &steps, config))
+            .flatten()
+    };
     distance(table, target, &candidates, &steps, config)
         .or_else(|| running_total(table, target, &candidates, &steps, config))
+        .or_else(with_copies)
         .or_else(|| running_total_per_label(table, target, &candidates, order, profile, config))
         .or_else(|| change(table, target, &candidates, &steps, config))
         .or_else(|| window(table, target, &candidates, order, config))
@@ -368,19 +381,28 @@ fn running_total(
     let mut best: Option<Found> = None;
     for &c in candidates {
         let x = &table.columns[c];
-        let Some((rows, failed)) = running_total_of(
-            table,
-            target,
-            &[c],
-            &|r| x[r],
-            rounding(table, c),
-            steps,
-            config,
-        ) else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
-            best = Some((names[c].clone(), vec![c], rows, failed));
+        // What is added, or taken away (`balance = previous balance -
+        // principal`, #502).
+        for sign in [1.0, -1.0] {
+            let Some((rows, failed)) = running_total_of(
+                table,
+                target,
+                &[c],
+                &|r| sign * x[r],
+                rounding(table, c),
+                steps,
+                config,
+            ) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                let text = if sign > 0.0 {
+                    names[c].clone()
+                } else {
+                    format!("-{}", names[c])
+                };
+                best = Some((text, vec![c], rows, failed));
+            }
         }
     }
     // One column times a constant step (`velocity = previous velocity + 0.5
@@ -466,9 +488,13 @@ fn running_total(
         }
     }
     let (text, inputs, rows, failed) = best?;
+    let added = match text.strip_prefix('-') {
+        Some(taken) => format!("- {taken}"),
+        None => format!("+ {text}"),
+    };
     Some(derived(
         target,
-        format!("previous {} + {}", names[target], text),
+        format!("previous {} {added}", names[target]),
         inputs,
         rows,
         failed,
@@ -1605,6 +1631,31 @@ mod tests {
             d.formula_text,
             "previous region_total of the same region + units"
         );
+    }
+
+    #[test]
+    fn a_balance_that_goes_down_by_a_column() {
+        // balance = previous balance - principal, principal = 300 -
+        // interest (#502).
+        let (mut month, mut interest, mut principal, mut balance) =
+            (vec![], vec![], vec![], vec![]);
+        let mut b: f64 = 10000.0;
+        for i in 0..80 {
+            let int = round(b * 0.01, 2);
+            let p = round(300.0 - int, 2);
+            b = round(b - p, 2);
+            month.push(i as f64);
+            interest.push(int);
+            principal.push(p);
+            balance.push(b);
+        }
+        let t = table(
+            &["month", "interest", "principal", "balance"],
+            vec![month, interest, principal, balance],
+            vec![Some(0), Some(2), Some(2), Some(2)],
+        );
+        let d = explain(&t, "balance").expect("balance");
+        assert_eq!(d.formula_text, "previous balance - principal");
     }
 
     #[test]

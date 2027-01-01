@@ -209,7 +209,11 @@ fn linear(e: &Expr) -> Option<(Vec<(usize, f64)>, f64)> {
 pub(crate) fn uneven_weighted_sum(e: &Expr) -> Option<Expr> {
     let (terms, _) = linear(e)?;
     let first = terms.first()?.1;
-    if terms.len() < 3 || terms.iter().all(|t| (t.1 - first).abs() <= 1e-9 * first.abs()) {
+    if terms.len() < 3
+        || terms
+            .iter()
+            .all(|t| (t.1 - first).abs() <= 1e-9 * first.abs())
+    {
         return None;
     }
     // Already a plain sum of terms.
