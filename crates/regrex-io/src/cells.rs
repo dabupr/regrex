@@ -208,13 +208,28 @@ struct Stamp {
 }
 
 fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
+    let all: Vec<Stamp> = stamps.iter().flatten().copied().collect();
+    let dated = all.iter().filter(|s| s.days.is_some()).count();
+    // Dates in some rows and bare times in others cannot be compared. A few
+    // bare times among dates (`11:34` for today's row above a column of
+    // dates, in a stock export) are left out as cells of another kind.
+    let mixed = dated != 0 && dated != all.len();
+    if mixed && dated * 10 < all.len() * 9 {
+        return None;
+    }
+    let kept: Vec<Option<Stamp>>;
+    let stamps = if mixed {
+        kept = stamps
+            .iter()
+            .map(|s| s.filter(|s| s.days.is_some()))
+            .collect();
+        &kept[..]
+    } else {
+        stamps
+    };
     let present: Vec<Stamp> = stamps.iter().flatten().copied().collect();
     let with_date = present.iter().filter(|s| s.days.is_some()).count();
     let with_time = present.iter().filter(|s| s.minutes.is_some()).count();
-    // Dates in some rows and bare times in others cannot be compared.
-    if with_date != 0 && with_date != present.len() {
-        return None;
-    }
     let (values, note): (Vec<Option<f64>>, &str) = if with_time == 0 {
         let values = stamps
             .iter()
@@ -449,6 +464,21 @@ mod tests {
         assert_eq!(r.values[0], Some(days_from_civil(2026, 2, 1) as f64));
         let r = read(&["01/02/2026", "01/13/2026"]).unwrap();
         assert_eq!(r.values[0], Some(days_from_civil(2026, 1, 2) as f64));
+    }
+
+    #[test]
+    fn a_bare_time_among_dates_is_left_out() {
+        // A stock export's first row is today's, with the time of the last
+        // trade instead of a date.
+        let mut cells = vec!["11:34"];
+        let days: Vec<String> = (1..=12).map(|d| format!("2018/10/{d:02}")).collect();
+        cells.extend(days.iter().map(String::as_str));
+        let r = read(&cells).unwrap();
+        assert_eq!(r.values[0], None);
+        assert_eq!(r.values[1], Some(days_from_civil(2018, 10, 1) as f64));
+        assert_eq!(r.note, "dates as days since 1970-01-01");
+        // Half and half can't be compared.
+        assert!(read(&["11:34", "12:00", "2018/10/01", "2018/10/02"]).is_none());
     }
 
     #[test]
