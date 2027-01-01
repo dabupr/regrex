@@ -65,7 +65,8 @@ pub struct AgentReport {
     /// none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignored_columns: Vec<String>,
-    /// The sheet read in place of the first one, which has no numbers;
+    /// The sheet read in place of the first one, which has fewer than two
+    /// numeric columns;
     /// absent when the first sheet, or the one asked for, was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_read: Option<String>,

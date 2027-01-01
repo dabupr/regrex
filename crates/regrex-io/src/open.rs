@@ -242,16 +242,19 @@ pub fn open_any(
         loaded.converted.retain(|(c, _)| !is_ignored(c));
         loaded.ignored = ignore.to_vec();
     }
-    // The first sheet is a cover or a summary: when one other sheet alone
-    // has numbers, it is the table.
-    if sheet.is_none() && loaded.table.columns.is_empty() && loaded.sheets.len() > 1 {
+    // The first sheet is a cover, a summary or a list of customers with an
+    // ID: with fewer than the two numeric columns a formula needs, the
+    // first sheet that has them is the table (as the web app opens it).
+    // Numbers read out of codes (`c12` as `name#num`) don't count.
+    let numeric = |l: &Loaded| l.table.names.iter().filter(|n| !n.contains('#')).count();
+    if sheet.is_none() && numeric(&loaded) < 2 && loaded.sheets.len() > 1 {
         let mut with_numbers = loaded.sheets[1..].iter().filter_map(|name| {
             open_any(path, Some(name), with, ignore)
                 .ok()
-                .filter(|o| !o.loaded.table.columns.is_empty())
+                .filter(|o| numeric(&o.loaded) >= 2)
                 .map(|o| (name, o))
         });
-        if let (Some((name, mut found)), None) = (with_numbers.next(), with_numbers.next()) {
+        if let Some((name, mut found)) = with_numbers.next() {
             found.loaded.sheet_read = Some(name.clone());
             found.loaded.sheet = Some(name.clone());
             return Ok(found);
@@ -352,5 +355,13 @@ mod tests {
         let asked = open_any(path, Some("resum"), None, &[]).unwrap().loaded;
         assert_eq!(asked.sheet_read, None);
         assert_eq!(asked.sheet.as_deref(), Some("Resum"));
+        // customers has only an ID for numbers; orders has qty, price and
+        // total (the database the web app's tests open).
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/tables.sqlite"
+        ));
+        let loaded = open(path, None, None, &[]).unwrap().loaded;
+        assert_eq!(loaded.sheet_read.as_deref(), Some("orders"));
     }
 }

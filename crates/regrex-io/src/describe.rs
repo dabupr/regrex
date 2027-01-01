@@ -48,7 +48,8 @@ pub struct Description {
     /// none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignored_columns: Vec<String>,
-    /// The sheet read in place of the first one, which has no numbers;
+    /// The sheet read in place of the first one, which has fewer than two
+    /// numeric columns;
     /// absent when the first sheet, or the one asked for, was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_read: Option<String>,
@@ -146,7 +147,10 @@ impl Description {
             );
         }
         if let (Some(read), Some(first)) = (&self.sheet_read, self.sheets.first()) {
-            let _ = writeln!(s, "Read the sheet {read}: {first} has no numbers.");
+            let _ = writeln!(
+                s,
+                "Read the sheet {read}: {first} has fewer than two numeric columns."
+            );
         }
         if !self.ignored_columns.is_empty() {
             let _ = writeln!(s, "Ignored: {}", self.ignored_columns.join(", "));

@@ -101,8 +101,8 @@ pub struct Loaded {
     pub second_header_line: bool,
     /// Columns left out on request (`--ignore`), as they were asked for.
     pub ignored: Vec<String>,
-    /// The sheet read in place of the first one, which has no numbers,
-    /// when no sheet was asked for and only this one has numbers.
+    /// The sheet read in place of the first one, which has fewer than the
+    /// two numeric columns a formula needs, when no sheet was asked for.
     pub sheet_read: Option<String>,
     /// The sheet or table read, when the file has two or more.
     pub sheet: Option<String>,
