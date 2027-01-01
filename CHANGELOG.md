@@ -92,6 +92,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Codes are compared as their numbers only when they are mostly that number (`L1`, `01`, `No. 7`), so a number shared inside long texts no longer makes a text relation: FiveThirtyEight's Marvel characters gave `name = segment 2 of urlslug, as numbers` on 96% of rows, from the 616 of `(Earth-616)` in both ([#529](https://github.com/dabupr/regrex/issues/529)).
+
 - A sum of two columns is found when their values are written padded with zeros (`8.00`, `17.10`, `0.60`, as a report prints one decimal): the rounding of the parts is now taken from the decimals the values need, not the ones written, so `total fruits = fresh + processed` holds on all 50 rows of plotly's US agricultural exports, where the scan found nothing ([#520](https://github.com/dabupr/regrex/issues/520)).
 - Steps of distance between consecutive points (`km = previous km + distance between consecutive (x, y)`) are ruled out as soon as their sample can no longer reach the share needed, with the same results: a table of 923 rows and 63 noisy columns (seaborn's brain_networks) scans in 31 s instead of 40 s (part of [#521](https://github.com/dabupr/regrex/issues/521)).
 
