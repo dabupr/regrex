@@ -45,6 +45,8 @@
 
 body {
   margin: 0;
+  /* A long column name breaks rather than pushing the page wider than the screen. */
+  overflow-wrap: break-word;
   background: var(--bg);
   color: var(--text);
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -84,7 +86,7 @@ button:hover { border-color: var(--accent); }
 button:disabled { opacity: .6; cursor: progress; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 button.link { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; }
-select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); max-width: 100%; }
 
 section { margin: 24px 0; }
 .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
@@ -143,6 +145,7 @@ td.rownum { color: var(--muted); text-align: right; }
 .formula { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 17px; overflow-wrap: anywhere; }
 .formula b { color: var(--accent); }
 .meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; font-size: 14px; }
+.meta > * { min-width: 0; overflow-wrap: anywhere; }
 .ok { color: var(--good); font-weight: 600; }
 .warn { color: var(--warn); font-weight: 600; }
 .card details { margin-top: 8px; font-size: 14px; }
@@ -168,6 +171,8 @@ td.rownum { color: var(--muted); text-align: right; }
 .lib-card h2 { font-size: 18px; }
 .lib-card p { margin: 6px 0; }
 .lib-card.target { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.more-formulas { display: block; margin: 16px auto 0; }
+.more-formulas[hidden] { display: none; }
 
 .summary {
   display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center;
@@ -210,7 +215,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .panel [hidden] { display: none; }
 .other { margin-top: 8px; font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
 .other-badge { color: var(--good); }
-.formula-inline { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.formula-inline { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .formula-inline b { color: var(--accent); }
 .formats { max-width: 640px; margin: 12px auto 0; }
 .formats-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -226,8 +231,8 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .chart .grid { stroke: var(--border); stroke-width: 1; }
 .chart .tick, .chart .axis-label { fill: var(--muted); font-size: 11px; }
 .fchart-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
-.fchart-views { display: inline-flex; }
-.fchart-views button { font-size: 13px; padding: 3px 10px; border-radius: 0; }
+.fchart-views { display: inline-flex; max-width: 100%; }
+.fchart-views button { font-size: 13px; padding: 3px 10px; border-radius: 0; min-width: 0; overflow-wrap: anywhere; }
 .fchart-views button:first-child { border-radius: 6px 0 0 6px; }
 .fchart-views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
 .fchart-views button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -291,7 +296,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 
 /* How the table is laid out, and the second file. */
 .structure { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 10px 0 0; font-size: 14px; }
-.structure li { background: var(--code); border-radius: 999px; padding: 3px 12px; cursor: help; }
+.structure li { background: var(--code); border-radius: 999px; padding: 3px 12px; cursor: help; min-width: 0; overflow-wrap: anywhere; }
 .join { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
 .join button { font-size: 14px; }
 
@@ -399,3 +404,5 @@ article.card:focus:not(:focus-visible) { outline: none; }
 /* A large file being read. */
 .reading { text-align: center; margin: 0.5rem 0 0; }
 .drop.busy { opacity: 0.6; pointer-events: none; }
+.table-scroll { overflow-x: auto; }
+.only select { min-width: 0; max-width: 100%; flex: 1 1 auto; }

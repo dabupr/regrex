@@ -385,6 +385,7 @@ pub(crate) fn sparse_waves_gated(
             angles.push(Expr::binary(BinaryOp::Sub, Expr::Var(a), Expr::Var(b)));
         }
     }
+    angles.extend(tuned_angles(table, &inputs, target, &fit));
     let n = table.n_rows();
     let k = inputs.len();
     // A small table: the inputs, the column, then the waves.
@@ -626,6 +627,154 @@ fn map_vars(e: &Expr, to: &dyn Fn(usize) -> Expr) -> Expr {
     }
 }
 
+/// Fewest turns over the rows a tuned wave must make: fewer, and the
+/// other terms of the sum make it.
+const TUNED_TURNS: f64 = 2.0 * std::f64::consts::TAU;
+
+/// Share of the column's variance a tuned wave must explain on its own.
+const TUNED_SHARE: f64 = 0.99;
+
+/// The angles `w * u` whose wave, with a constant, explains the column
+/// nearly alone, where `u` is an input or a product or quotient of up to
+/// three of them and the frequency `w` is not 1 (#225: `sin(2 * π * E_n * t
+/// / h)^2`). The frequency is taken from a scan of frequencies, then
+/// polished, and written as a multiple of π when it is one.
+fn tuned_angles(table: &Table, inputs: &[usize], target: usize, rows: &[usize]) -> Vec<Expr> {
+    use std::f64::consts::PI;
+    let v = |c: usize| Expr::Var(c);
+    let mul = |a: Expr, b: Expr| Expr::binary(BinaryOp::Mul, a, b);
+    let div = |a: Expr, b: Expr| Expr::binary(BinaryOp::Div, a, b);
+    let mut bases: Vec<Expr> = inputs.iter().map(|&a| v(a)).collect();
+    for (i, &a) in inputs.iter().enumerate() {
+        for &b in &inputs[i + 1..] {
+            bases.push(mul(v(a), v(b)));
+            bases.push(div(v(a), v(b)));
+            bases.push(div(v(b), v(a)));
+            for &c in inputs {
+                if c != a && c != b {
+                    bases.push(div(mul(v(a), v(b)), v(c)));
+                    bases.push(div(v(c), mul(v(a), v(b))));
+                }
+            }
+        }
+    }
+    let y: Vec<f64> = rows.iter().map(|&r| table.columns[target][r]).collect();
+    let mean = y.iter().sum::<f64>() / y.len() as f64;
+    let total: f64 = y.iter().map(|x| (x - mean).powi(2)).sum();
+    if total.is_nan() || total <= 0.0 {
+        return Vec::new();
+    }
+    // Share of the variance `c0 + c1 cos(w u) + c2 sin(w u)` leaves.
+    let ones = vec![1.0; y.len()];
+    let left = |u: &[f64], w: f64| -> f64 {
+        let cos: Vec<f64> = u.iter().map(|x| (w * x).cos()).collect();
+        let sin: Vec<f64> = u.iter().map(|x| (w * x).sin()).collect();
+        let a = [ones.clone(), cos, sin];
+        let Some(c) = least_squares(&a, &y) else {
+            return 1.0;
+        };
+        let sse: f64 = (0..y.len())
+            .map(|j| (y[j] - c[0] - c[1] * a[1][j] - c[2] * a[2][j]).powi(2))
+            .sum();
+        sse / total
+    };
+    let mut found = Vec::new();
+    let mut row = vec![0.0; table.columns.len()];
+    for base in bases {
+        let u: Vec<f64> = rows
+            .iter()
+            .map(|&r| {
+                for (c, x) in row.iter_mut().enumerate() {
+                    *x = table.columns[c][r];
+                }
+                base.eval_row(&row, &[])
+            })
+            .collect();
+        let (lo, hi) = u
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            });
+        let span = hi - lo;
+        if !span.is_finite() || span <= 0.0 {
+            continue;
+        }
+        // Frequencies from a few turns to a turn every 8 rows' spread.
+        let (w_lo, w_hi) = (
+            TUNED_TURNS / span,
+            std::f64::consts::TAU * y.len() as f64 / 8.0 / span,
+        );
+        let step = PI / span / 4.0;
+        let mut best = (1.0, 0.0);
+        let mut w = w_lo;
+        while w <= w_hi.min(w_lo + 2000.0 * step) {
+            let l = left(&u, w);
+            if l < best.0 {
+                best = (l, w);
+            }
+            w += step;
+        }
+        // Polish by golden section around the best frequency.
+        let (mut a, mut b) = (best.1 - step, best.1 + step);
+        for _ in 0..40 {
+            let (m1, m2) = (b - 0.618 * (b - a), a + 0.618 * (b - a));
+            if left(&u, m1) < left(&u, m2) {
+                b = m2;
+            } else {
+                a = m1;
+            }
+        }
+        let w = (a + b) / 2.0;
+        if left(&u, w) > 1.0 - TUNED_SHARE || (w - 1.0).abs() < 1e-3 {
+            continue;
+        }
+        let k = w / PI;
+        let w = if (k - k.round()).abs() < 1e-3 * k.max(1.0) {
+            mul(Expr::Const(k.round()), Expr::Const(PI))
+        } else {
+            Expr::Const(w)
+        };
+        found.push(mul(w, base));
+    }
+    found
+}
+
+/// Refits of a sum or quotient on the rows it is nearest, after a few
+/// wrong cells pulled the first fit off.
+const TRIM_ROUNDS: usize = 3;
+
+/// Share of the rows such a refit is made on.
+const TRIM_KEEP: f64 = 0.75;
+
+/// The [`TRIM_KEEP`] share of `n` rows with the smallest `off`, or `None`
+/// when that leaves too few rows.
+fn nearest_rows(n: usize, off: &dyn Fn(usize) -> f64) -> Option<Vec<usize>> {
+    let keep = (TRIM_KEEP * n as f64) as usize;
+    if keep < ROWS_PER_TERM {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&p, &q| off(p).total_cmp(&off(q)));
+    order.truncate(keep);
+    Some(order)
+}
+
+/// The least-squares fit of `y` on the columns `a`, on the rows where the
+/// fit `coef` is nearest, each row's distance taken in its tolerance.
+fn trimmed_fit(a: &[Vec<f64>], y: &[f64], coef: &[f64], tolerance: &[f64]) -> Option<Vec<f64>> {
+    let off = |j: usize| {
+        let p: f64 = a.iter().zip(coef).map(|(col, c)| c * col[j]).sum();
+        (p - y[j]).abs() / tolerance[j].max(f64::MIN_POSITIVE)
+    };
+    let keep = nearest_rows(y.len(), &off)?;
+    let sub: Vec<Vec<f64>> = a
+        .iter()
+        .map(|col| keep.iter().map(|&j| col[j]).collect())
+        .collect();
+    let ys: Vec<f64> = keep.iter().map(|&j| y[j]).collect();
+    least_squares(&sub, &ys)
+}
+
 /// How far a value of the sum inside `outer` may be off, per unit of the
 /// column's own tolerance at value `v`.
 fn slack(outer: Option<UnaryOp>, v: f64) -> f64 {
@@ -758,13 +907,34 @@ fn sparse_sum_inside(
     // row.
     let check = |set: &[usize]| -> Option<(Expr, Vec<usize>)> {
         let a: Vec<Vec<f64>> = set.iter().map(|&i| library[i].1.clone()).collect();
-        let coef = least_squares(&a, &y)?;
-        let close = (0..fit.len())
-            .filter(|&j| {
-                let p: f64 = a.iter().zip(&coef).map(|(col, c)| c * col[j]).sum();
-                (p - y[j]).abs() <= fit_tolerance[j]
-            })
-            .count();
+        let mut coef = least_squares(&a, &y)?;
+        let near = |coef: &[f64]| -> Vec<usize> {
+            (0..fit.len())
+                .filter(|&j| {
+                    let p: f64 = a.iter().zip(coef).map(|(col, c)| c * col[j]).sum();
+                    (p - y[j]).abs() <= fit_tolerance[j]
+                })
+                .collect()
+        };
+        let mut close_rows = near(&coef);
+        // A few wrong cells pull the fit off every row (#284): refit on the
+        // rows it is nearest, and keep the refit while it holds on more.
+        for _ in 0..TRIM_ROUNDS {
+            // Only a fit already near on most rows can be a few cells off.
+            if close_rows.len() == fit.len() || close_rows.len() * 2 < fit.len() {
+                break;
+            }
+            let Some(refit) = trimmed_fit(&a, &y, &coef, &fit_tolerance) else {
+                break;
+            };
+            let again = near(&refit);
+            if again.len() <= close_rows.len() {
+                break;
+            }
+            coef = refit;
+            close_rows = again;
+        }
+        let close = close_rows.len();
         if (close as f64) < config.min_match * fit.len() as f64 {
             return None;
         }
@@ -951,18 +1121,55 @@ fn sparse_quotient_inside(
     let zz: f64 = z.iter().map(|x| x * x).sum();
     let mut check = |set: &[usize]| -> Option<(Expr, Vec<usize>, bool)> {
         let a: Vec<Vec<f64>> = set.iter().map(|&i| vectors[i].clone()).collect();
-        let coef = least_squares(&a, &z)?;
+        let mut coef = least_squares(&a, &z)?;
         // Only a near-exact fit is worth the check on the rows.
-        let sse: f64 = (0..z.len())
-            .map(|r| (z[r] - a.iter().zip(&coef).map(|(v, c)| v[r] * c).sum::<f64>()).powi(2))
-            .sum();
+        let residual =
+            |coef: &[f64], r: usize| z[r] - a.iter().zip(coef).map(|(v, c)| v[r] * c).sum::<f64>();
+        let sse: f64 = (0..z.len()).map(|r| residual(&coef, r).powi(2)).sum();
         let near = if noisy {
             sse <= z.len() as f64
         } else {
             sse <= NEAR_EXACT * zz
         };
         if !near {
-            return None;
+            // A few wrong cells spoil the fit (#284): refit on the rows it
+            // is nearest, and take it when it is near exact there. Only a
+            // fit that is already near on half the rows can be that.
+            let mut squares: Vec<f64> = (0..z.len()).map(|r| residual(&coef, r).powi(2)).collect();
+            let middle = squares.len() / 2;
+            let (_, median, _) = squares.select_nth_unstable_by(middle, f64::total_cmp);
+            let limit = if noisy {
+                1.0
+            } else {
+                NEAR_EXACT * zz / z.len() as f64
+            };
+            if *median > limit {
+                return None;
+            }
+            let mut ok = false;
+            for _ in 0..TRIM_ROUNDS {
+                let Some(keep) = nearest_rows(z.len(), &|r| residual(&coef, r).abs()) else {
+                    break;
+                };
+                let sub: Vec<Vec<f64>> = a
+                    .iter()
+                    .map(|v| keep.iter().map(|&r| v[r]).collect())
+                    .collect();
+                let zs: Vec<f64> = keep.iter().map(|&r| z[r]).collect();
+                let Some(refit) = least_squares(&sub, &zs) else {
+                    break;
+                };
+                coef = refit;
+                let sse: f64 = keep.iter().map(|&r| residual(&coef, r).powi(2)).sum();
+                let zz: f64 = zs.iter().map(|x| x * x).sum();
+                if noisy && sse <= keep.len() as f64 || !noisy && sse <= NEAR_EXACT * zz {
+                    ok = true;
+                    break;
+                }
+            }
+            if !ok {
+                return None;
+            }
         }
         if !coef.iter().all(|c| (1e-12..=1e12).contains(&c.abs())) {
             return None;
@@ -1157,6 +1364,9 @@ fn square_of_two(numerator: &[&(f64, Term, bool)]) -> Option<((f64, Term), (f64,
 /// The unit-length `vectors`, their Gram matrix and their products with
 /// `y`: the squared error of the best fit of `y` on any subset is then
 /// found in k^3 steps.
+/// A set of columns for [`Normal::beam`]: its sorted columns, with its size.
+type Set = ([usize; MAX_TERMS], usize);
+
 struct Normal {
     gram: Vec<Vec<f64>>,
     ty: Vec<f64>,
@@ -1189,26 +1399,35 @@ impl Normal {
             .collect();
         let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
         let mut gram = vec![vec![0.0; l]; l];
-        for a in 0..l {
-            // Four sums at a time, each added up in the same order as one
-            // alone, so the values are the same but the processor works on
-            // four at once instead of waiting for each addition (#75).
-            let mut b = a;
-            while b + 4 <= l {
-                let g = dot4(
-                    &unit[a],
-                    [&unit[b], &unit[b + 1], &unit[b + 2], &unit[b + 3]],
-                );
-                for (i, g) in g.into_iter().enumerate() {
-                    gram[a][b + i] = g;
-                    gram[b + i][a] = g;
+        // In tiles of columns that stay in the cache together (#260): a
+        // library of 1,700 terms of 400 rows is too large for it.
+        const TILE: usize = 64;
+        for a0 in (0..l).step_by(TILE) {
+            for b0 in (a0..l).step_by(TILE) {
+                for a in a0..(a0 + TILE).min(l) {
+                    // Four sums at a time, each added up in the same order
+                    // as one alone, so the values are the same but the
+                    // processor works on four at once instead of waiting
+                    // for each addition (#75).
+                    let mut b = a.max(b0);
+                    let end = (b0 + TILE).min(l);
+                    while b + 4 <= end {
+                        let g = dot4(
+                            &unit[a],
+                            [&unit[b], &unit[b + 1], &unit[b + 2], &unit[b + 3]],
+                        );
+                        for (i, g) in g.into_iter().enumerate() {
+                            gram[a][b + i] = g;
+                            gram[b + i][a] = g;
+                        }
+                        b += 4;
+                    }
+                    for b in b..end {
+                        let g = dot(&unit[a], &unit[b]);
+                        gram[a][b] = g;
+                        gram[b][a] = g;
+                    }
                 }
-                b += 4;
-            }
-            for b in b..l {
-                let g = dot(&unit[a], &unit[b]);
-                gram[a][b] = g;
-                gram[b][a] = g;
             }
         }
         let ty = unit.iter().map(|u| dot(u, y)).collect();
@@ -1272,12 +1491,9 @@ impl Normal {
         from: &[usize],
         max_terms: usize,
         width: usize,
-        mut check: impl FnMut(&[usize]) -> Option<R>,
+        check: impl FnMut(&[usize]) -> Option<R>,
     ) -> Option<R> {
-        let max_terms = max_terms.min(MAX_TERMS);
-        // A set as its sorted columns, with its size.
-        type Set = ([usize; MAX_TERMS], usize);
-        let mut beam: Vec<(f64, Set)> = seeds
+        let beam: Vec<(f64, Set)> = seeds
             .into_iter()
             .filter_map(|seed| {
                 let mut set = [0; MAX_TERMS];
@@ -1285,6 +1501,51 @@ impl Normal {
                 Some((self.sse(&seed)?, (set, seed.len())))
             })
             .collect();
+        self.beam_from(beam, from, max_terms, width, check)
+    }
+
+    /// Every pair of the `l` columns with its error, as seeds for
+    /// [`Normal::beam_from`]: only the best `keep`, by error and then in
+    /// the order of the pairs, which is what the beam keeps of them all.
+    /// A library of 1,700 terms has 1.4 million pairs (#260).
+    fn best_pairs(&self, l: usize, keep: usize) -> Vec<(f64, Set)> {
+        let by =
+            |a: &(f64, usize, Set), b: &(f64, usize, Set)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        let mut best: Vec<(f64, usize, Set)> = Vec::with_capacity(2 * keep + 1);
+        let mut order = 0;
+        for a in 0..l {
+            for b in a + 1..l {
+                let mut set = [0; MAX_TERMS];
+                set[0] = a;
+                set[1] = b;
+                if let Some(e) = self.sse(&set[..2]) {
+                    best.push((e, order, (set, 2)));
+                    order += 1;
+                    if keep > 0 && best.len() >= 2 * keep {
+                        best.select_nth_unstable_by(keep - 1, by);
+                        best.truncate(keep);
+                    }
+                }
+            }
+        }
+        if keep > 0 && best.len() > keep {
+            best.select_nth_unstable_by(keep - 1, by);
+            best.truncate(keep);
+        }
+        best.sort_unstable_by_key(|p| p.1);
+        best.into_iter().map(|(e, _, set)| (e, set)).collect()
+    }
+
+    /// [`Normal::beam`] from seeds whose errors are known.
+    fn beam_from<R>(
+        &self,
+        mut beam: Vec<(f64, Set)>,
+        from: &[usize],
+        max_terms: usize,
+        width: usize,
+        mut check: impl FnMut(&[usize]) -> Option<R>,
+    ) -> Option<R> {
+        let max_terms = max_terms.min(MAX_TERMS);
         loop {
             if beam.is_empty() {
                 return None;
@@ -1347,11 +1608,10 @@ fn beam_search<R>(
     check: impl FnMut(&[usize]) -> Option<R>,
 ) -> Option<R> {
     let l = vectors.len();
-    let pairs = (0..l)
-        .flat_map(|a| (a + 1..l).map(move |b| vec![a, b]))
-        .collect();
     let all: Vec<usize> = (0..l).collect();
-    Normal::new(vectors, y).beam(pairs, &all, max_terms, BEAM, check)
+    let normal = Normal::new(vectors, y);
+    let pairs = normal.best_pairs(l, BEAM * MAX_TERMS);
+    normal.beam_from(pairs, &all, max_terms, BEAM, check)
 }
 
 #[cfg(test)]

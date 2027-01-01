@@ -206,7 +206,7 @@ pub fn recheck(
             checks.push(check);
             continue;
         }
-        let Some(target) = table.names.iter().position(|n| *n == s.column) else {
+        let Some(target) = column_ignoring_case(&names, &s.column) else {
             check.status = "missing_columns";
             check.reason = Some(missing(format!("no numeric column {:?}", s.column)));
             checks.push(check);
@@ -223,8 +223,24 @@ pub fn recheck(
                 .trim(),
             None => s.formula.trim(),
         };
-        let expr = match parse_template(plain, &names) {
-            Ok((expr, unknown)) if unknown.is_empty() => expr,
+        // A column written in another case in this file (`vat` saved,
+        // `VAT` now) is that column.
+        let aliases: Vec<(String, usize)> = match parse_template(plain, &names) {
+            Ok((_, unknown)) => unknown
+                .iter()
+                .filter_map(|u| column_ignoring_case(&names, u).map(|c| (u.clone(), c)))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        let mut extended = names.clone();
+        extended.extend(aliases.iter().map(|(a, _)| a.as_str()));
+        let map: Vec<usize> = (0..names.len())
+            .chain(aliases.iter().map(|&(_, c)| c))
+            .collect();
+        let expr = match parse_template(plain, &extended) {
+            Ok((expr, unknown)) if unknown.is_empty() => {
+                crate::own_formula::remap_vars(&expr, &map)
+            }
             Ok((_, unknown)) => {
                 check.status = "missing_columns";
                 check.reason = Some(missing(format!("no numeric column {}", quoted(&unknown))));
@@ -446,5 +462,36 @@ impl RecheckReport {
             }
         }
         s
+    }
+}
+
+/// The column named `name`, or the only one named so ignoring case.
+fn column_ignoring_case(names: &[&str], name: &str) -> Option<usize> {
+    names.iter().position(|n| *n == name).or_else(|| {
+        let mut found = names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_written_in_another_case_is_that_column() {
+        let loaded =
+            crate::load_bytes("t.csv", b"NET,Vat\n100,21\n200,42\n50,10.5\n10,2.1\n", None)
+                .unwrap();
+        let saved = serde_json::json!({
+            "derived": [{ "column": "vat", "formula": "0.21 * net", "match_ratio": 1.0 }]
+        });
+        let r = recheck("t.csv", &loaded, &saved, "saved.json").unwrap();
+        assert_eq!(r.checks[0].status, "holds", "{:?}", r.checks[0].reason);
     }
 }

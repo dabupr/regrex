@@ -83,7 +83,101 @@ pub fn text_relations(loaded: &Loaded) -> Vec<TextRelation> {
     ));
     let known = out.clone();
     out.extend(parts(rows.len(), &text, n, &cell, header, &known));
+    out.extend(date_parts(loaded));
     out
+}
+
+/// Columns that are the year, month or day of a date column on every row
+/// (#383): `year = year of date`. No formula gives a calendar year from a
+/// count of days, so the formula search can't find these.
+fn date_parts(loaded: &Loaded) -> Vec<TextRelation> {
+    let table = &loaded.table;
+    let mut out = Vec::new();
+    for (name, note) in &loaded.converted {
+        let per_day = match note.as_str() {
+            "dates as days since 1970-01-01" => 1.0,
+            "dates and times as minutes since 1970-01-01" => 1440.0,
+            _ => continue,
+        };
+        let Some(d) = table.names.iter().position(|n| n == name) else {
+            continue;
+        };
+        let dates: Vec<Option<(i64, u32, u32)>> = table.columns[d]
+            .iter()
+            .map(|&v| {
+                v.is_finite()
+                    .then(|| civil_from_days((v / per_day).floor() as i64))
+            })
+            .collect();
+        for (c, values) in table.columns.iter().enumerate() {
+            if c == d || table.is_timestamp(c) {
+                continue;
+            }
+            let pairs: Vec<((i64, u32, u32), f64)> = dates
+                .iter()
+                .zip(values)
+                .filter_map(|(date, &v)| Some(((*date)?, v)).filter(|p| p.1.is_finite()))
+                .collect();
+            if pairs.len() < MIN_ROWS || pairs.iter().any(|p| p.1.fract() != 0.0) {
+                continue;
+            }
+            let distinct = |f: &PartOf| {
+                let mut seen: Vec<i64> = pairs.iter().map(|p| f(&p.0)).collect();
+                seen.sort_unstable();
+                seen.dedup();
+                seen.len()
+            };
+            let parts: [(&str, &PartOf); 3] = [
+                ("year", &|p| p.0),
+                ("month", &|p| i64::from(p.1)),
+                ("day", &|p| i64::from(p.2)),
+            ];
+            for (part, of) in parts {
+                // A part that takes one value says nothing (dates of one
+                // year and a column of 2024s).
+                if distinct(of) < 2 {
+                    continue;
+                }
+                let matched = pairs.iter().filter(|p| of(&p.0) as f64 == p.1).count();
+                if matched as f64 >= MIN_SHARE * pairs.len() as f64 {
+                    out.push(TextRelation {
+                        column: table.names[c].clone(),
+                        formula: format!("{part} of {name}"),
+                        inputs: vec![name.clone()],
+                        matched,
+                        checked: pairs.len(),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a relation's formula is one [`date_parts`] gives (`year of date`).
+pub(crate) fn is_date_part(formula: &str) -> bool {
+    ["year of ", "month of ", "day of "]
+        .iter()
+        .any(|p| formula.starts_with(p))
+}
+
+/// A part of a calendar date (year, month, day), for [`date_parts`].
+type PartOf = dyn Fn(&(i64, u32, u32)) -> i64;
+
+/// The calendar date of a count of days since 1970-01-01: year, month
+/// (1 to 12) and day (1 to 31), by Howard Hinnant's `civil_from_days`.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// Separators a code is split on.
@@ -607,6 +701,38 @@ fn maps_one_to_one<'a>(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_year_column_is_the_year_of_a_date_column() {
+        // #383: `year` next to `date`, and a `month` with a wrong row.
+        let mut csv = String::from("date,year,month,amount\n");
+        for i in 0..60 {
+            let (y, m, d) = (1984 + i % 7, 1 + i % 12, 1 + i % 28);
+            let month = if i == 5 { 3 } else { m };
+            csv += &format!("{y}-{m:02}-{d:02},{y},{month},{}\n", 10 + i * 3);
+        }
+        let l = crate::load_bytes("d.csv", csv.as_bytes(), None).unwrap();
+        let found: Vec<(String, String, usize, usize)> = text_relations(&l)
+            .into_iter()
+            .map(|r| (r.column, r.formula, r.matched, r.checked))
+            .collect();
+        assert!(
+            found.contains(&("year".into(), "year of date".into(), 60, 60)),
+            "{found:?}"
+        );
+        // 59 of 60 rows is below the 99% a relation needs.
+        assert!(!found.iter().any(|f| f.0 == "month"), "{found:?}");
+        assert!(!found.iter().any(|f| f.0 == "amount"), "{found:?}");
+    }
+
+    #[test]
+    fn days_since_1970_are_calendar_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(5307), (1984, 7, 13));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+    }
     use super::*;
 
     fn loaded(header: &[&str], rows: &[&[&str]]) -> Loaded {

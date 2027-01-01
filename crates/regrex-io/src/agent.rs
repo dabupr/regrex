@@ -362,6 +362,7 @@ impl AgentReport {
                 inputs_tried: inputs.iter().map(|&i| table.names[i].clone()).collect(),
             })
             .collect();
+        let profile = regrex_core::profile(table);
         AgentReport {
             agent_schema_version: AGENT_SCHEMA_VERSION,
             file: file.to_string(),
@@ -376,10 +377,10 @@ impl AgentReport {
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: out_columns,
-            structure: StructureJson::new(table),
+            structure: StructureJson::with_profile(table, &profile),
             text_relations: TextRelationJson::all(loaded),
             rules: crate::report::RuleJson::all(table),
-            placeholders: crate::report::PlaceholderJson::all(table),
+            placeholders: crate::report::PlaceholderJson::with_profile(table, &profile),
             joined: None,
             quick: None,
             tolerance: None,
