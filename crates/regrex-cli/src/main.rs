@@ -157,7 +157,8 @@ enum Command {
         /// `--agent`) instead of scanning (`-` reads it from standard input).
         #[arg(long, value_name = "REPORT")]
         report: Option<PathBuf>,
-        /// Where to write the repaired CSV.
+        /// Where to write the repaired CSV (`.csv`, or `.tsv` for tabs). A file
+        /// with decimal commas is written with `;` between cells.
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
         /// Add a `<column>_regrex` column per formula saying, for each row,
@@ -195,7 +196,7 @@ enum Command {
 
 #[derive(Args)]
 struct FileArgs {
-    /// A CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row, a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). A gzipped file (data.csv.gz) is read as the file inside, and `-` reads standard input.
+    /// A CSV file or a spreadsheet (.xlsx, .xls, .ods) with column names in the first row, a JSON file (.json, .ndjson, .jsonl) with one object per row or a GeoJSON file (.geojson), a Parquet or Arrow file (.parquet, .arrow, .feather), or a SQLite database (.sqlite, .db). A gzipped file (data.csv.gz) is read as the file inside, and `-` reads standard input.
     file: PathBuf,
     /// Sheet of a spreadsheet, or table of a SQLite database, to read (default: the first one).
     #[arg(long)]
@@ -227,6 +228,10 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
+            if let Some(hint) = usage_hint(&e, &std::env::args().collect::<Vec<_>>()) {
+                eprintln!("{hint}");
+                return ExitCode::FAILURE;
+            }
             // `regrex scan *.csv`: one file at a time, said plainly.
             if e.kind() == clap::error::ErrorKind::UnknownArgument {
                 if let Some(extra) = e.get(clap::error::ContextKind::InvalidArg) {
@@ -251,6 +256,61 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The way to write a command that a new user is likely to guess wrong:
+/// a formula or a column given without its option (`regrex check data.csv
+/// "total = price * qty"`, `regrex fit data.csv total`), or an `export`
+/// command, which is an option of `scan`.
+fn usage_hint(e: &clap::Error, args: &[String]) -> Option<String> {
+    use clap::error::{ContextKind, ErrorKind};
+    let command = args.get(1).map(String::as_str).unwrap_or("");
+    let file = args
+        .iter()
+        .skip(2)
+        .find(|a| !a.starts_with('-') && std::path::Path::new(a.as_str()).exists())
+        .map_or("data.csv", String::as_str);
+    match e.kind() {
+        ErrorKind::UnknownArgument => {
+            let extra = e.get(ContextKind::InvalidArg)?.to_string();
+            if extra.starts_with('-') || std::path::Path::new(&extra).exists() {
+                return None;
+            }
+            match command {
+                "check" | "fit" if extra.contains('=') => Some(format!(
+                    "error: give the formula with --formula: regrex check {file} --formula \"{extra}\""
+                )),
+                "fit" if !extra.contains('=') => Some(format!(
+                    "error: give the column to explain with --target: regrex fit {file} --target {extra}"
+                )),
+                _ => None,
+            }
+        }
+        ErrorKind::InvalidSubcommand => {
+            let wrong = e.get(ContextKind::InvalidSubcommand)?.to_string();
+            let language = args
+                .iter()
+                .skip(2)
+                .find(|a| matches!(a.to_ascii_lowercase().as_str(), "sql" | "python" | "excel"))
+                .map_or("python", String::as_str);
+            matches!(wrong.as_str(), "export" | "code" | "formulas").then(|| {
+                format!(
+                    "error: there is no `{wrong}` command: the formulas are written as code by scan, \
+                     with --export sql, python or excel: regrex scan {file} --export {language}"
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
+/// How a file is named in a report: `-` is standard input.
+fn shown(path: &std::path::Path) -> String {
+    if path == std::path::Path::new("-") {
+        "standard input".to_string()
+    } else {
+        path.display().to_string()
     }
 }
 
@@ -297,7 +357,12 @@ pub(crate) fn check_report(
     report: &std::path::Path,
 ) -> Result<regrex_io::recheck::RecheckReport, String> {
     let saved = read_report(report)?;
-    regrex_io::recheck::recheck(source, loaded, &saved, &report.display().to_string())
+    let name = if report == std::path::Path::new("-") {
+        "the report on standard input".to_string()
+    } else {
+        shown(report)
+    };
+    regrex_io::recheck::recheck(source, loaded, &saved, &name)
 }
 
 /// The most formulas per column a scan may look for.
@@ -615,7 +680,8 @@ fn partial_text(table: &Table, stopped: &[usize]) -> String {
     }
     let names: Vec<&str> = stopped.iter().map(|&c| table.names[c].as_str()).collect();
     format!(
-        "\nTime limit reached: not searched to the end: {}\n",
+        "\nTime limit reached: not searched to the end: {}\n\
+         They may still have a formula: give more time, or search some of them alone with --columns.\n",
         names.join(", ")
     )
 }
@@ -697,7 +763,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let joined = opened.joined.as_ref();
             let table = &loaded.table;
             let columns = own_names(table, &columns)?;
-            let name = file.file.display().to_string();
+            let name = shown(&file.file);
             let stopped: Vec<usize>;
             let export_json: Option<serde_json::Value>;
             let mut report = if quick {
@@ -898,7 +964,7 @@ fn run(cli: Cli) -> Result<(), String> {
             for w in &own.warnings {
                 println!("Warning: {w}");
             }
-            let name = file.file.display().to_string();
+            let name = shown(&file.file);
             let mut report = output::ScanReport::new(&name, loaded, std::slice::from_ref(&found))
                 .with_tolerance(tolerance);
             // Only the formula asked about.
@@ -920,7 +986,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Check { file, report, .. } => {
             let report = report.ok_or("give --formula or --report")?;
             let opened = load(&file)?;
-            let r = check_report(&file.file.display().to_string(), &opened.loaded, &report)?;
+            let r = check_report(&shown(&file.file), &opened.loaded, &report)?;
             if file.json {
                 println!("{}", r.to_json());
             } else {
@@ -938,6 +1004,21 @@ fn run(cli: Cli) -> Result<(), String> {
         } => {
             if file.with.is_some() {
                 return Err("fill works on one file: --with is not supported".into());
+            }
+            // The repaired file is text: a CSV (or tab-separated) name.
+            let extension = output
+                .as_ref()
+                .and_then(|p| p.extension())
+                .map(|e| e.to_string_lossy().to_lowercase());
+            if let Some(ext) = &extension {
+                if !["csv", "tsv", "txt", "tab"].contains(&ext.as_str()) {
+                    let path = output.as_ref().expect("has an extension");
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    return Err(format!(
+                        "regrex fill writes a CSV file, not .{ext}: name the output {}",
+                        path.with_file_name(format!("{stem}.csv")).display()
+                    ));
+                }
             }
             let opened = load(&file)?;
             let loaded = &opened.loaded;
@@ -958,7 +1039,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            let csv = filled.to_csv()?;
+            let delimiter = match extension.as_deref() {
+                Some("tsv" | "tab") => b'\t',
+                _ if filled.decimal_comma => b';',
+                _ => b',',
+            };
+            let csv = filled.to_csv_with(delimiter)?;
             match &output {
                 Some(path) => {
                     std::fs::write(path, csv)
@@ -975,7 +1061,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Describe { file } => {
             let opened = load_with(&file, regrex_io::open::open_any)?;
             let d = regrex_io::describe::Description::new(
-                &file.file.display().to_string(),
+                &shown(&file.file),
                 &opened.loaded,
                 opened.joined.as_ref(),
             );

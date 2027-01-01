@@ -43,6 +43,7 @@ print(report["found"], report.get("partial"))
 # Candidate formulas for one column of a file, simplest first.
 for c in regrex.fit_file("invoices.csv", "vat", results=3)["candidates"]:
     print(c["formula"], c["r2"])
+regrex.fit(df, "vat")  # the same for a DataFrame, a dict of columns or a list of records
 
 # Check a formula you suspect; names that are not columns are fitted.
 result = regrex.check(df, "vat", "rate * net")
@@ -53,7 +54,7 @@ regrex.fit_shape(df, "period", "a * axis^b")["constants"]
 fixed = regrex.fill_file("invoices_gaps.csv", report=report, overwrite=True)
 print(fixed["changes"])  # [{'row': 3, 'column': 'total', 'status': 'filled', 'after': '8.39'}, ...]
 df_fixed = pd.DataFrame(fixed["rows"], columns=fixed["header"])
-regrex.fill(df)  # the same for a DataFrame, a dict of columns or a list of records
+df_fixed = regrex.fill(df)["data"]  # for a DataFrame (or a dict of columns, a list of records): a repaired copy of the same kind
 
 # Only the formulas of the built-in library (fast, and each has a name).
 regrex.scan(df, library_only=True, domain="finance")

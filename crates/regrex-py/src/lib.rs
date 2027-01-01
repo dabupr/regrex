@@ -172,6 +172,9 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         sheet_origin: (0, 0),
         file_columns: Vec::new(),
         second_header_line: false,
+        ignored: Vec::new(),
+        sheet_read: None,
+        sheet: None,
         formulas_without_values: Vec::new(),
     }
 }
@@ -583,6 +586,53 @@ fn fit_file_json(
     results: usize,
     time_limit: Option<f64>,
 ) -> PyResult<String> {
+    let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
+        .map_err(value_error)?;
+    fit_loaded(
+        py,
+        &opened.loaded,
+        &target,
+        &inputs,
+        max_size,
+        results,
+        time_limit,
+    )
+}
+
+/// fit_rows(header, rows, target, inputs, ignore, max_size, results, time_limit) -> JSON
+///
+/// Like fit_file, for a table given as text cells (a data frame).
+#[pyfunction]
+#[pyo3(signature = (header, rows, target, inputs=Vec::new(), ignore=Vec::new(), max_size=7, results=10, time_limit=None))]
+#[allow(clippy::too_many_arguments)]
+fn fit_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    target: String,
+    inputs: Vec<String>,
+    ignore: Vec<String>,
+    max_size: usize,
+    results: usize,
+    time_limit: Option<f64>,
+) -> PyResult<String> {
+    let mut loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    for name in &ignore {
+        let c = regrex_io::open::column_index(&loaded.table, name).map_err(value_error)?;
+        loaded.table.remove_column(c);
+    }
+    fit_loaded(py, &loaded, &target, &inputs, max_size, results, time_limit)
+}
+
+fn fit_loaded(
+    py: Python<'_>,
+    loaded: &regrex_io::Loaded,
+    target: &str,
+    inputs: &[String],
+    max_size: usize,
+    results: usize,
+    time_limit: Option<f64>,
+) -> PyResult<String> {
     check_range("max_size", max_size, 1..=MAX_FORMULA_SIZE)?;
     check_range("results", results, 1..=50)?;
     let stop = match time_limit {
@@ -592,12 +642,9 @@ fn fit_file_json(
         }
         Some(t) => return Err(value_error(format!("time_limit must be above 0, got {t}"))),
     };
-    let opened = regrex_io::open(&path, sheet.as_deref(), with_path.as_deref(), &ignore)
-        .map_err(value_error)?;
-    let loaded = &opened.loaded;
     let report = py
         .detach(|| {
-            regrex_io::fit::fit_column(loaded, &target, &inputs, max_size, results, &stop, true)
+            regrex_io::fit::fit_column(loaded, target, inputs, max_size, results, &stop, true)
         })
         .map_err(value_error)?;
     Ok(report.to_json())
@@ -856,6 +903,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fill_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(fill_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_file_json, m)?)?;

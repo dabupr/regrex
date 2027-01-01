@@ -185,7 +185,8 @@ export interface Derived {
   /** The same relation solved for its other columns, which get no card of their own. */
   equivalent?: { column: string; formula: string }[];
   /** For a product with a 0/1 column, the formula where that column is 1 (it is 0 elsewhere). */
-  when?: { column: string; formula: string };
+  /** `formula` where `column` is 1; `otherwise` (absent: 0) where it is 0. */
+  when?: { column: string; formula: string; otherwise?: string };
   /** The formula as code, for the "Copy as" menu (set by the engine for formulas found on all rows). */
   export?: Partial<Record<ExportTarget, Exported>>;
 }

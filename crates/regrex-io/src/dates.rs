@@ -42,7 +42,7 @@ impl Kind {
 fn kind(loaded: &Loaded, c: usize) -> Option<Kind> {
     let name = &loaded.table.names[c];
     let (_, note) = loaded.converted.iter().find(|(header, _)| {
-        header == name || regrex_core::units::split_header(header).0 == *name
+        header == name || crate::one_line(regrex_core::units::split_header(header).0) == *name
     })?;
     match note.as_str() {
         cells::DATES_NOTE => Some(Kind::Days),

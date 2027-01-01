@@ -84,9 +84,15 @@ pub fn export_on(
         table,
         target,
     };
+    // A formula that is another one rearranged (`net = gross - vat` beside
+    // `gross = net + vat`) is left out, as in the report: written into a
+    // sheet, the two would make a circular reference.
+    let same = regrex_core::same_relations(table, derived);
     derived
         .iter()
-        .map(|d| {
+        .zip(&same)
+        .filter(|(_, same)| same.is_none())
+        .map(|(d, _)| {
             let column = table.names[d.target].clone();
             match w.derived(d) {
                 Ok((code, note)) => Exported {
@@ -340,6 +346,15 @@ impl Writer<'_> {
                     format!("{} {sign} {}", at(self.term(a)?, Sum), number(-c)),
                     Sum,
                 )
+            }
+            // `-1 * x / y + 1` is written `1 - x / y`.
+            Expr::Binary(BinaryOp::Add, a, b) if minus_one_times(a).is_some() => {
+                let x = minus_one_times(a).expect("checked");
+                self.term(&Expr::binary(BinaryOp::Sub, (**b).clone(), x))?
+            }
+            Expr::Binary(BinaryOp::Add, a, b) if minus_one_times(b).is_some() => {
+                let x = minus_one_times(b).expect("checked");
+                self.term(&Expr::binary(BinaryOp::Sub, (**a).clone(), x))?
             }
             Expr::Binary(op, a, b) => {
                 let (a, b) = (self.term(a)?, self.term(b)?);
@@ -821,6 +836,20 @@ fn column_letters(position: usize) -> String {
     letters.iter().rev().collect()
 }
 
+/// `x` for a term `-1 * x` (also `-1 * x / y` and `-1 * x * y`, as
+/// `x / y` and `x * y`).
+fn minus_one_times(e: &Expr) -> Option<Expr> {
+    match e {
+        Expr::Binary(BinaryOp::Mul, a, b) if matches!(**a, Expr::Const(c) if c == -1.0) => {
+            Some((**b).clone())
+        }
+        Expr::Binary(op @ (BinaryOp::Mul | BinaryOp::Div), a, b) => {
+            minus_one_times(a).map(|x| Expr::binary(*op, x, (**b).clone()))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -849,6 +878,9 @@ mod tests {
             sheet_origin: (0, 0),
             file_columns: Vec::new(),
             second_header_line: false,
+            ignored: Vec::new(),
+            sheet_read: None,
+            sheet: None,
             formulas_without_values: Vec::new(),
         }
     }
@@ -876,6 +908,24 @@ mod tests {
             .code
             .clone()
             .unwrap()
+    }
+
+    #[test]
+    fn a_term_times_minus_one_is_subtracted() {
+        use regrex_core::{BinaryOp, Expr};
+        let names = ["x".to_string(), "y".to_string()];
+        let term = Expr::binary(
+            BinaryOp::Mul,
+            Expr::Const(-1.0),
+            Expr::binary(BinaryOp::Div, Expr::Var(0), Expr::Const(2.0)),
+        );
+        let expr = Expr::binary(BinaryOp::Add, term, Expr::Const(1.0));
+        let d = DerivedColumn::new(1, expr, &names, 2, 2);
+        let code = export(&loaded(), &[d], Target::Excel)[0]
+            .code
+            .clone()
+            .unwrap();
+        assert_eq!(code, "1 - B2 / 2");
     }
 
     #[test]

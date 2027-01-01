@@ -31,9 +31,36 @@ pub struct OwnFormula {
 /// the column when the text has no `=` at the top.
 pub fn split_target(text: &str) -> (Option<&str>, &str) {
     match text.split_once('=') {
-        Some((left, right)) if !left.trim().is_empty() => (Some(left.trim()), right.trim()),
+        // `total == price * qty`, as a programmer writes it.
+        // A name in backticks or quotes, as formulas write `2024`.
+        Some((left, right)) if !left.trim().is_empty() => (
+            Some(unquoted(left.trim())),
+            right.strip_prefix('=').unwrap_or(right).trim(),
+        ),
         _ => (None, text.trim()),
     }
+}
+
+/// `name` without the backticks or double quotes around it.
+fn unquoted(name: &str) -> &str {
+    for q in ['`', '"'] {
+        if let Some(inner) = name.strip_prefix(q).and_then(|n| n.strip_suffix(q)) {
+            if !inner.is_empty() {
+                return inner;
+            }
+        }
+    }
+    name
+}
+
+/// Whether `text` holds `name` as a whole word (not inside a longer name).
+fn uses_name(text: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let lower = text.to_lowercase();
+    let name = name.to_lowercase();
+    lower
+        .match_indices(&name)
+        .any(|(i, m)| !lower[..i].ends_with(is_word) && !lower[i + m.len()..].starts_with(is_word))
 }
 
 /// The column named `name`, or the only one named so ignoring case, or
@@ -86,10 +113,16 @@ pub fn parse_own_formula(
         (Some(t), None) => t,
         (None, Some(l)) => l,
         (None, None) => {
+            // The only column the formula doesn't use is likely the one.
+            let unused: Vec<&String> = names.iter().filter(|n| !uses_name(text, n)).collect();
+            let column = match unused.as_slice() {
+                [one] => one.as_str(),
+                _ => "column",
+            };
             return Err(format!(
-                "say which column the formula computes, as in \"column = {}\"",
+                "say which column the formula computes, as in \"{column} = {}\"",
                 text.trim()
-            ))
+            ));
         }
     };
     let target = find_column(names, target_name).ok_or_else(|| {
@@ -363,6 +396,20 @@ mod tests {
         // A word of two columns: no guess.
         let names: Vec<String> = ["unit_price", "list price"].map(String::from).into();
         assert_eq!(likely_column("price", &names), None);
+    }
+
+    #[test]
+    fn double_equals_and_a_formula_without_its_column() {
+        let names: Vec<String> = ["price", "qty", "total"].map(String::from).into();
+        let f = parse_own_formula(&names, None, "total == price * qty").unwrap();
+        assert_eq!(names[f.target], "total");
+        let e = parse_own_formula(&names, None, "price * qty")
+            .err()
+            .unwrap();
+        assert!(e.contains("\"total = price * qty\""), "{e}");
+        // Two columns left: no guess.
+        let e = parse_own_formula(&names, None, "2 * qty").err().unwrap();
+        assert!(e.contains("\"column = 2 * qty\""), "{e}");
     }
 
     #[test]

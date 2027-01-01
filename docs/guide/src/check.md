@@ -15,9 +15,9 @@ examples/data/tax_change.csv: 60 rows, formulas of invoices-report.json
   missing_columns discount_pct = 100 - 100 * net / subtotal   (no numeric column "discount_pct")
   missing_columns subtotal = price * quantity   (no numeric column "subtotal")
   worse           vat = 0.21 * net   60% of rows (was 98%)
-      row 4: 3.09 instead of 6.489 (used 0.1 instead of 0.21)
-      row 5: 6.72 instead of 14.112 (used 0.1 instead of 0.21)
-      row 9: 11.44 instead of 24.024 (used 0.1 instead of 0.21)
+      row 4: 3.09 instead of 6.49 (used 0.1 instead of 0.21)
+      row 5: 6.72 instead of 14.11 (used 0.1 instead of 0.21)
+      row 9: 11.44 instead of 24.02 (used 0.1 instead of 0.21)
       and 21 more rows
   missing_columns total = net + vat   (no numeric column "total")
 ```
@@ -36,7 +36,7 @@ examples/data/invoices.csv: 60 rows, 8 numeric columns
 Text read as categories: product
 Rows in order of invoice. Codes: product.
 
-  vat = 0.21 * net   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+  vat = 0.21 * net   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.94 (used 0.1 instead of 0.21)
         known formula: Tax amount with t = 0.21
 
 Fitted constants: rate = 0.21
@@ -103,8 +103,8 @@ repaired.csv: 60 rows, formulas of invoices-report.json
   holds           discount_pct = 100 - 100 * net / subtotal   100% of rows (was 100%)
   holds           subtotal = price * quantity   100% of rows (was 100%)
   holds           vat = 0.21 * net   98% of rows (was 98%)
-      row 42: 29.97 instead of 62.937 (used 0.1 instead of 0.21)
+      row 42: 29.97 instead of 62.94 (used 0.1 instead of 0.21)
   holds           total = net + vat   100% of rows (was 98%)
 ```
 
-Without `--report`, `regrex fill` scans the file first. Only formulas at least `likely` change cells (`--min-confidence sure` for the surest only), and formulas that link a row to the previous one or whose constants change from run to run are left as they are, with the reason.
+Without `--report`, `regrex fill` scans the file first. Only formulas at least `likely` change cells (`--min-confidence sure` for the surest only), and formulas that link a row to the previous one or whose constants change from run to run are left as they are, with the reason. A column with empty cells that no formula gives, but that a formula reads, is filled by solving that formula for it: with `discount = 1 - total / (units * price)`, an empty total becomes `(1 - discount) * units * price`, kept only where it gives the discount back and, when the discount is rounded, where no other total would.

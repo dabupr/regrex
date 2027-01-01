@@ -257,3 +257,21 @@ fn excel_formulas_skip_an_empty_column_of_the_file() {
     );
     assert!(code.contains("A2 * C2"), "{code}");
 }
+
+#[test]
+fn a_rearranged_formula_is_not_exported_as_a_circular_reference() {
+    let mut text = String::from("net,vat,gross\n");
+    for i in 0..40u32 {
+        let net = 10.0 + f64::from((i * 37) % 97) * 1.37;
+        let vat = (net * 0.21 * 100.0).round() / 100.0;
+        text.push_str(&format!("{net:.2},{vat:.2},{:.2}\n", net + vat));
+    }
+    let loaded = regrex_io::load_bytes("sales.csv", text.as_bytes(), None).unwrap();
+    let derived = scan_detailed(&loaded.table, &ScanConfig::default(), &|_| {}).derived;
+    let exported = export(&loaded, &derived, Target::Excel);
+    let columns: Vec<&str> = exported.iter().map(|e| e.column.as_str()).collect();
+    // `gross = net + vat` and `vat = 0.21 * net`; not `net = gross - vat`
+    // as well, which would point the sheet back at itself.
+    assert!(!columns.contains(&"net"), "{columns:?}");
+    assert!(columns.contains(&"gross"), "{columns:?}");
+}
