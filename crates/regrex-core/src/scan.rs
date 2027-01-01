@@ -3623,6 +3623,7 @@ fn input_rounding(formula: &Expr, table: &Table) -> (f64, bool) {
                 .get(c)
                 .copied()
                 .flatten()
+                .map(|d| given_decimals(&table.columns[c], d))
                 // Whole numbers are mostly counts, given exactly.
                 .filter(|&d| d > 0)
                 .map_or(0.0, |d| w.abs() * 0.5 * 10f64.powi(-(d as i32)))
@@ -3646,6 +3647,18 @@ fn constants_are_short(formula: &Expr) -> bool {
         Expr::Unary(_, a) => constants_are_short(a),
         Expr::Binary(_, a, b) => constants_are_short(a) && constants_are_short(b),
     }
+}
+
+/// The decimals a column really gives, of the `written` ones: fewer when
+/// every value ends in zeros (`8.00`, `17.10`, `0.60`), padded to a width
+/// as a report prints them. The sum of two such columns is off by up to
+/// 0.1, not 0.01. Only on columns of at least 20 values: fewer end in
+/// zeros by chance.
+fn given_decimals(values: &[f64], written: u32) -> u32 {
+    if written == 0 || values.iter().filter(|v| v.is_finite()).count() < 20 {
+        return written;
+    }
+    infer_decimals(values).map_or(written, |d| d.min(written))
 }
 
 /// [`count_matching`] with the compiled formula, a block of rows at a
@@ -5899,6 +5912,38 @@ mod tests {
         assert!(found
             .iter()
             .all(|d| !d.formula_text.contains("abs") || d.target == 2));
+    }
+
+    #[test]
+    fn a_sum_of_columns_padded_with_zeros_takes_their_real_rounding() {
+        // Parts given to one decimal but written with two (`8.00`, `17.10`),
+        // totals to two: the rounded parts add up to within 0.1.
+        let fresh: Vec<f64> = (0..30)
+            .map(|i| f64::from(i * 7 % 23) + 0.1 * f64::from(i % 10))
+            .collect();
+        let processed: Vec<f64> = (0..30)
+            .map(|i| f64::from(i * 11 % 17) + 0.1 * f64::from(i * 3 % 10))
+            .collect();
+        let total: Vec<f64> = fresh
+            .iter()
+            .zip(&processed)
+            .enumerate()
+            .map(|(i, (f, p))| {
+                ((f + p + 0.04 * (f64::from(i as u32 % 5) - 2.0)) * 100.0).round() / 100.0
+            })
+            .collect();
+        let table = Table {
+            names: vec!["fresh".into(), "processed".into(), "total".into()],
+            columns: vec![fresh, processed, total],
+            decimals: vec![Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let sum = Expr::Binary(
+            BinaryOp::Add,
+            Box::new(Expr::Var(0)),
+            Box::new(Expr::Var(1)),
+        );
+        assert!((input_rounding(&sum, &table) - 0.1).abs() < 1e-12);
     }
 
     #[test]
