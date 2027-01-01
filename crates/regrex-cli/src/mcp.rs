@@ -1211,8 +1211,14 @@ fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, ToolError> {
 fn strings(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
-        // One name for a list of one, as a model may write it.
-        Some(Value::String(one)) => Ok(vec![one.clone()]),
+        // One name for a list of one, or names separated by commas
+        // (`"price, qty"`), as a model may write them.
+        Some(Value::String(one)) => Ok(one
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect()),
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| v.as_str().map(str::to_owned))
@@ -1751,6 +1757,14 @@ mod tests {
         assert_eq!(r["isError"], true, "{r}");
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("cannot be one of its own inputs"), "{text}");
+        // Names separated by commas, as a model may write a list.
+        let r = call(
+            "fit_formula",
+            json!({ "path": path, "target": "total", "inputs": "net, vat" }),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(r#""inputs":["net","vat"]"#), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
