@@ -176,9 +176,13 @@ pub fn render_joined(
             }
         }
         Target::Python => {
-            out.push_str("import numpy as np\n");
             let codes = || exported.iter().filter_map(|e| e.code.as_deref());
             let numbers = codes().any(|c| c.contains("_number("));
+            let durations = codes().any(|c| c.contains("_minutes("));
+            out.push_str("import numpy as np\n");
+            if durations {
+                out.push_str("import re\n");
+            }
             // Columns of numbers with a unit, written as text, or of dates are read with pandas.
             if numbers
                 || codes().any(|c| {
@@ -192,6 +196,9 @@ pub fn render_joined(
             out.push_str("\n\n");
             if numbers {
                 out.push_str(PY_NUMBER);
+            }
+            if durations {
+                out.push_str(PY_MINUTES);
             }
 
             out.push_str("def add_regrex_columns(df):\n");
@@ -515,6 +522,16 @@ impl Writer<'_> {
         if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == name) {
             if let Some(code) = self.date_column(name, how) {
                 return code;
+            }
+            if how == "durations as minutes" {
+                let header = &self.loaded.header[self
+                    .loaded
+                    .header_position(name)
+                    .ok_or_else(|| format!("{name} is not a column of the file"))?];
+                return match self.target {
+                    Target::Python => Ok(format!("_minutes(df[{}])", py_string(header))),
+                    _ => Err(format!("{name} holds durations written as text (2h 30m), which {} can't read as numbers", if self.target == Target::Sql { "SQL" } else { "Excel" })),
+                };
             }
             return self
                 .without_unit(name, how)
@@ -915,6 +932,30 @@ const PY_NUMBER: &str = r#"def _number(column, decimal="."):
 
 "#;
 
+/// Reads durations written as text the way Regrex does (see
+/// `cells::parse_duration`), in minutes.
+const PY_MINUTES: &str = r#"_PER_UNIT = {
+    "d": 1440, "day": 1440, "days": 1440,
+    "h": 60, "hr": 60, "hrs": 60, "hour": 60, "hours": 60,
+    "m": 1, "min": 1, "mins": 1, "minute": 1, "minutes": 1,
+    "s": 1 / 60, "sec": 1 / 60, "secs": 1 / 60, "second": 1 / 60, "seconds": 1 / 60,
+}
+
+
+def _minutes(column):
+    """Durations written as text, as Regrex reads them, in minutes: 2h 30m, 45 min, 1 day 3 hours."""
+    def one(text):
+        text = str(text).strip()
+        parts = re.findall(r"(\d+(?:\.\d+)?)\s*([A-Za-z]+)", text)
+        if not parts:
+            return float("nan")
+        total = sum(float(n) * _PER_UNIT.get(unit.lower(), float("nan")) for n, unit in parts)
+        return -total if text.startswith("-") else total
+    return column.map(one)
+
+
+"#;
+
 fn sql_name(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -1282,6 +1323,30 @@ mod tests {
             .unwrap()
             .starts_with("pd.to_timedelta("));
         assert!(code(Target::Sql).code.is_none());
+    }
+
+    #[test]
+    fn durations_written_as_text_are_read_in_python() {
+        let csv =
+            b"task,duration,rate,cost\nA,2h 30m,40,100\nB,1h 15m,40,50\nC,45m,60,45\nD,3h,20,60\n";
+        let l = crate::load_bytes("t.csv", csv, None).unwrap();
+        let d = derived_on(&l, "duration * rate / 60");
+        let e = export(&l, std::slice::from_ref(&d), Target::Python);
+        assert!(
+            e[0].code
+                .as_deref()
+                .unwrap()
+                .contains("_minutes(df[\"duration\"])"),
+            "{e:?}"
+        );
+        let code = render(&e, Target::Python, "t");
+        assert!(
+            code.contains("import re") && code.contains("def _minutes(column):"),
+            "{code}"
+        );
+        assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
+            .code
+            .is_none());
     }
 
     #[test]
