@@ -235,10 +235,25 @@ fn parse_bool(s: &str) -> Option<f64> {
 
 /// A number followed by a unit, such as `24.1 km` or `120km/h`.
 /// Currency signs that can be written next to a number.
-const CURRENCIES: &str = "€$£¥";
+pub(crate) const CURRENCIES: &str = "€$£¥₹₩₽₺₴₦₱₫฿₪";
 
 fn number_and_unit(s: &str, comma_decimal: bool) -> Option<(f64, u32, std::borrow::Cow<'_, str>)> {
     let s = s.trim();
+    // A currency code before the amount, as banks and shops write it:
+    // `CHF 12.50` is 12.50 in CHF.
+    const CODES: [&str; 26] = [
+        "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "INR", "CAD", "AUD", "NZD", "SEK", "NOK", "DKK",
+        "PLN", "CZK", "HUF", "RUB", "BRL", "MXN", "ZAR", "KRW", "TRY", "HKD", "SGD", "ILS", "AED",
+    ];
+    if s.len() > 3 && s.is_char_boundary(3) && CODES.contains(&&s[..3]) {
+        let amount = s[3..].trim_start();
+        if amount.len() < s.len() - 3
+            && amount.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+        {
+            let (value, decimals) = parse_number_with(amount, comma_decimal)?;
+            return Some((value, decimals, s[..3].into()));
+        }
+    }
     let bytes = s.as_bytes();
     let mut end = s.len();
     for (i, c) in s.char_indices() {
@@ -654,5 +669,10 @@ mod tests {
         let r = read(&["$12/h", "$9.50/h"]).unwrap();
         assert_eq!(r.values, vec![Some(12.0), Some(9.5)]);
         assert_eq!(r.note, "numbers in $/h");
+        // A currency code before the amount (#532).
+        let r = read(&["CHF 12.50", "CHF 1'200.00"]).unwrap();
+        assert_eq!(r.values, vec![Some(12.5), Some(1200.0)]);
+        assert_eq!(r.note, "numbers in CHF");
+        assert_eq!(read(&["REF 12", "REF 13"]), None);
     }
 }

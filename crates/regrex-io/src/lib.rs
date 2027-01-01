@@ -884,10 +884,10 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     };
     // A minus sign before the currency sign: -$12.50.
     let (s, minus) = match s.strip_prefix('-') {
-        Some(rest) if rest.starts_with(|c: char| "€$£¥".contains(c)) => (rest, true),
+        Some(rest) if rest.starts_with(|c: char| cells::CURRENCIES.contains(c)) => (rest, true),
         _ => (s, false),
     };
-    let s = s.trim_matches(|c: char| "€$£¥ ".contains(c));
+    let s = s.trim_matches(|c: char| c == ' ' || cells::CURRENCIES.contains(c));
     // Some accounting exports write the minus after the amount: 123.45-.
     let (s, minus) = match s.strip_suffix('-') {
         Some(rest) if !minus && rest.starts_with(|c: char| c.is_ascii_digit()) => (rest, true),
@@ -1002,7 +1002,7 @@ pub(crate) fn clearly_decimal_comma(s: &str) -> bool {
     // The number before a unit or a currency: `121,1 g`, `0,419 g/cm³`.
     let s = s
         .trim()
-        .split(|c: char| c.is_alphabetic() || "€$£¥%°µ/".contains(c))
+        .split(|c: char| c.is_alphabetic() || "%°µ/".contains(c) || cells::CURRENCIES.contains(c))
         .next()
         .unwrap_or("")
         .trim()
@@ -1591,6 +1591,7 @@ mod tests {
             Some((1234567.0, 0))
         );
         assert_eq!(parse_number_with("12'34", false), None);
+        assert_eq!(parse_number_with("₹21,73,815.00", false), Some((2173815.0, 2)));
         assert_eq!(parse_number_with("1 234,500", false), Some((1234.5, 3)));
         assert_eq!(parse_number_with("12 34", false), None);
         assert_eq!(parse_number_with("123.45-", false), Some((-123.45, 2)));
