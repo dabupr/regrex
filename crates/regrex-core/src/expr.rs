@@ -396,6 +396,31 @@ fn negated_leading(e: &Expr) -> Option<Expr> {
     }
 }
 
+/// `n` for a constant `1 / n`, `n` a whole number from 3 with no short
+/// decimal for its inverse (`1 / 60`, not `0.5` or `0.25`).
+fn one_over_whole(e: &Expr) -> Option<f64> {
+    let Expr::Const(c) = e else { return None };
+    let r = 1.0 / c;
+    (*c > 0.0
+        && (3.0..=1e6).contains(&r)
+        && (r - r.round()).abs() <= 1e-9 * r
+        && constant_complexity(*c) >= 3)
+        .then(|| r.round())
+}
+
+/// For a product whose first factor is `1 / n` (see [`one_over_whole`]),
+/// `n` and the product of the other factors.
+fn leading_one_over_whole(e: &Expr) -> Option<(f64, Expr)> {
+    let Expr::Binary(BinaryOp::Mul, a, b) = e else {
+        return None;
+    };
+    if let Some(n) = one_over_whole(a) {
+        return Some((n, (**b).clone()));
+    }
+    let (n, rest) = leading_one_over_whole(a)?;
+    Some((n, Expr::binary(BinaryOp::Mul, rest, (**b).clone())))
+}
+
 /// Binding strength used to decide where parentheses are needed.
 fn binding(e: &Expr) -> u8 {
     match e {
@@ -442,6 +467,12 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write!(f, "{}(", op.name())?;
             write_expr(f, a, names)?;
             write!(f, ")")
+        }
+        // `1 / 60 * speed * time` as `speed * time / 60`.
+        Expr::Binary(BinaryOp::Mul, _, _) if leading_one_over_whole(e).is_some() => {
+            let (n, rest) = leading_one_over_whole(e).expect("checked");
+            write_operand(f, &rest, names, 2)?;
+            write!(f, " / {}", format_number(n))
         }
         // Show `a + (-3)` as `a - 3` and `a + -2 * b` as `a - 2 * b`.
         Expr::Binary(BinaryOp::Add, a, b) if negated_leading(b).is_some() => {

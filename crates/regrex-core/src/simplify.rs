@@ -191,7 +191,21 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
             let one = factors
                 .iter()
                 .any(|(_, f)| matches!(f, Expr::Const(c) if c.abs() == 1.0));
-            if constants < 2 && !flip && !one {
+            // `0.0166667 * speed * time` as `speed * time / 60`: a constant
+            // that is one over a whole number with no short decimal.
+            let reciprocal = |c: f64| {
+                let r = 1.0 / c.abs();
+                (c.abs() < 1.0
+                    && (3.0..=1e6).contains(&r)
+                    && (r - r.round()).abs() <= 1e-9 * r
+                    && crate::expr::constant_complexity(c) >= 3)
+                    .then(|| r.round())
+            };
+            let over_whole = constants == 1
+                && factors
+                    .iter()
+                    .any(|(up, f)| *up && matches!(f, Expr::Const(c) if reciprocal(*c).is_some()));
+            if constants < 2 && !flip && !one && !over_whole {
                 return rebuild_children(e);
             }
             if let (true, Some(i)) = (flip, difference) {
@@ -221,9 +235,15 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
             if !constant.is_finite() {
                 return rebuild_children(e);
             }
+            // One over a whole number divides: `speed * time / 60`.
+            if let (Some(r), false) = (reciprocal(constant), over.is_empty()) {
+                under.insert(0, Expr::Const(r));
+                constant = 1.0f64.copysign(constant);
+            }
             let mut over = over.into_iter();
             let mut out = match over.next() {
                 Some(f) if constant == 1.0 => f,
+                Some(f) if constant == -1.0 && !one => Expr::unary(UnaryOp::Neg, f),
                 Some(f) => Expr::binary(BinaryOp::Mul, Expr::Const(constant), f),
                 None => Expr::Const(constant),
             };
@@ -584,6 +604,10 @@ mod tests {
         assert_eq!(show("0.5 * x / dn"), "0.5 * x / dn");
         assert_eq!(show("1 - 1 * x / (dn * mavg)"), "1 - x / (dn * mavg)");
         assert_eq!(show("1 / dn"), "1 / dn");
+        assert_eq!(show("0.016666666666666666 * x * dn"), "x * dn / 60");
+        assert_eq!(show("0.5 * x"), "0.5 * x");
+        assert_eq!(show("-0.016666666666666666 * x"), "-x / 60");
+        assert_eq!(show("0.25 * x / dn"), "0.25 * x / dn");
         assert_eq!(show("-1 * x / (dn * mavg) + 1"), "1 - x / (dn * mavg)");
         assert_eq!(show("-60 * dn / (x - mavg)"), "60 * dn / (mavg - x)");
         assert_eq!(show("-0.1 * x * (mavg - 10)"), "0.1 * x * (10 - mavg)");

@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A constant that is one over a count of units (1/60, 1/24, 1/365, 1/3600...) is snapped to it when the formula still holds, and written as a division: `distance = speed * time / 60`, not `0.0166667 * speed * time` ([#493](https://github.com/dabupr/regrex/issues/493)).
 - MCP `check_units` says when the dimension matches but the units differ in size (`d = v * t` with km, km/h and min: `scale` 1/60, and what to multiply by), or when the formula adds km and m; `units` may be given as text, `"m: kg, v: m/s"` ([#492](https://github.com/dabupr/regrex/issues/492)).
 - Python `evaluate(formula, data)` works too, and an unknown name in the formula lists the columns ([#491](https://github.com/dabupr/regrex/issues/491)).
 - No near miss restates a formula found over the same columns (`m3 = (m2 + 0.001) / ratio23` next to `ratio23 = m2 / m3`) ([#489](https://github.com/dabupr/regrex/issues/489)).
