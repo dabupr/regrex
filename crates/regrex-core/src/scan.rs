@@ -809,7 +809,27 @@ pub fn scan_detailed(
         &|t, skip| explain_column_detailed_in(table, t, config, skip, &profile, &|_| {}).found,
     );
     solve_for_the_result(table, config, &profile, &mut out.derived);
+    drop_restated_near_misses(&out.derived, &mut out.near_misses);
     out
+}
+
+/// Leaves out a near miss over exactly the columns of a formula found
+/// (`m3 = (m2 + 0.001) / ratio23` for `ratio23 = m2 / m3`): the same
+/// relation solved for another column, worse, not a second finding (#489).
+fn drop_restated_near_misses(found: &[DerivedColumn], near_misses: &mut Vec<NearMiss>) {
+    let columns = |target: usize, inputs: &[usize]| {
+        let mut c = inputs.to_vec();
+        c.push(target);
+        c.sort_unstable();
+        c.dedup();
+        c
+    };
+    let relations: Vec<Vec<usize>> = found
+        .iter()
+        .filter(|d| !d.copy && d.regime.is_none())
+        .map(|d| columns(d.target, &d.inputs))
+        .collect();
+    near_misses.retain(|m| !relations.contains(&columns(m.target, &m.inputs)));
 }
 
 /// Whether `d` only reads columns computed from its own target (`net =
