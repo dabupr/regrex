@@ -401,6 +401,25 @@ def test_fit_writes_round_constants():
     assert result["candidates"][0]["formula"] == "10000 * w / h^2"
 
 
+def test_a_pandas_index_of_dates_is_a_column():
+    pd = pytest.importorskip("pandas")
+    # An index of dates is read as the first column, as to_csv writes it;
+    # fill gives the frame back with its index (#554).
+    idx = pd.date_range("2024-01-01", periods=40, freq="D", name="day")
+    df = pd.DataFrame({"visits": [100 + 3 * i for i in range(40)]}, index=idx)
+    df["orders"] = df["visits"] // 10
+    assert regrex.scan(df)["columns"] == ["day", "visits", "orders"]
+    holes = df.copy()
+    holes.iloc[3, 1] = float("nan")
+    repaired = regrex.fill(holes)["data"]
+    assert list(repaired.columns) == ["visits", "orders"]
+    assert repaired.index.equals(df.index)
+    assert repaired.iloc[3, 1] == df.iloc[3, 1]
+    # A model's inputs leave the index out.
+    model = regrex.Regressor().fit(df[["visits"]], df["orders"])
+    assert list(model.feature_names_in_) == ["visits"]
+
+
 def test_pandas_durations_are_minutes():
     # A Timedelta column was left out (#513).
     pd = pytest.importorskip("pandas")

@@ -198,8 +198,29 @@ fn solved_for(formula: &Expr, target: usize, c: usize) -> Option<Expr> {
 }
 
 /// Words of column names that say the column is a result.
-const RESULT_WORDS: [&str; 10] = [
-    "target", "y", "total", "subtotal", "sum", "result", "output", "amount", "outcome", "label",
+const RESULT_WORDS: [&str; 20] = [
+    "target",
+    "y",
+    "total",
+    "subtotal",
+    "sum",
+    "result",
+    "output",
+    "amount",
+    "outcome",
+    "label",
+    // Words of a computed measure (#564): `ratio = m5 / m6`, not
+    // `m5 = m6 * ratio`.
+    "ratio",
+    "share",
+    "average",
+    "avg",
+    "mean",
+    "difference",
+    "diff",
+    "change",
+    "growth",
+    "margin",
 ];
 
 fn named_like_a_result(name: &str) -> bool {
@@ -318,6 +339,15 @@ mod tests {
                 1.0 + 9.0 * ((state >> 11) as f64 / (1u64 << 53) as f64)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_ratio_is_shown_for_the_ratio() {
+        let n = 200;
+        let (a, b) = (noise(n, 5), noise(n, 6));
+        let ratio: Vec<f64> = (0..n).map(|i| a[i] / b[i]).collect();
+        let t = table(&["a", "b", "ratio"], vec![a, b, ratio]);
+        assert_eq!(shown(&t), ["ratio = a / b"]);
     }
 
     #[test]

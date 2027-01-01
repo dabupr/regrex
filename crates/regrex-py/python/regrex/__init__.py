@@ -225,11 +225,16 @@ class Description(_Description, total=False):
     formulas_without_values: "list[SheetFormula]"
 
 
-def _table(data: Any) -> Any:
+def _table(data: Any, index: bool = True) -> Any:
     """``data`` as a table this module reads: a polars LazyFrame is
     collected, a PyArrow Table or RecordBatch and a DuckDB relation become
     a pandas frame (or columns of values without pandas), and a Series
-    (pandas or polars) becomes a one-column frame."""
+    (pandas or polars) becomes a one-column frame.
+
+    A pandas index that holds data, one with a name or of dates (``day``
+    after ``set_index("day")`` or ``resample``), comes first as columns,
+    as ``to_csv`` writes it; not with ``index=False``, for the inputs of a
+    model (``X``), whose index only labels the rows."""
     kind = type(data).__name__
     module = type(data).__module__
     if kind == "LazyFrame" and hasattr(data, "collect"):
@@ -245,12 +250,25 @@ def _table(data: Any) -> Any:
         data = data.to_frame()
         kind = "DataFrame"
     if kind == "DataFrame" and type(data).__module__.startswith("pandas"):
+        if index and _index_holds_data(data):
+            data = data.reset_index()
         labels = list(data.columns)
         names = _column_names(labels)
         if names != labels:
             data = data.copy(deep=False)
             data.columns = names
     return data
+
+
+def _index_holds_data(frame: Any) -> bool:
+    """Whether a pandas frame's index is data (named, or dates) rather than
+    row numbers, and none of its names is already a column."""
+    idx = frame.index
+    names = [n for n in getattr(idx, "names", [idx.name]) if n is not None]
+    dates = getattr(idx.dtype, "kind", "") == "M"
+    if not names and not dates:
+        return False
+    return not any(n in frame.columns for n in names) and "index" not in frame.columns
 
 
 def _column_names(labels: "list[Any]") -> "list[str]":
@@ -587,7 +605,7 @@ def search(
     ``{"t": "s", "v": "m/s"}``) and ``target_unit`` to rule out formulas that
     mix incompatible units.
     """
-    inputs = _table(inputs)
+    inputs = _table(inputs, index=False)
     cols = _columns(inputs)
     y = [_float(v) for v in target]
     if any(math.isnan(v) for v in y):
@@ -1008,8 +1026,12 @@ def _repaired(original: Any, data: Any, result: Dict[str, Any]) -> Any:
     if kind == "DataFrame" and module.startswith("pandas"):
         out = original.to_frame() if type(original).__name__ == "Series" else original
         out = out.copy()
+        # Columns the index became (see _table) come first.
+        moved = len(data.columns) - len(out.columns)
         for c in changes:
-            j = header.index(c["column"])
+            j = header.index(c["column"]) - moved
+            if j < 0:
+                continue
             column = out.iloc[:, j]
             like = next((v for v in column if v == v and v is not None), None)
             value = _cell(c["after"], like) if like is not None else c["after"]
@@ -1360,7 +1382,7 @@ class Regressor:
             raise TypeError("sparse input is not supported: pass a dense array (X.toarray())")
         if isinstance(X, Mapping) or hasattr(X, "columns"):
             # Number labels (a frame made from an array) are x0, x1...
-            return _columns(_table(X))
+            return _columns(_table(X, index=False))
         X = _array_2d(X)
         rows = X.tolist() if hasattr(X, "tolist") else [list(r) for r in X]
         if rows and not isinstance(rows[0], (list, tuple)):
