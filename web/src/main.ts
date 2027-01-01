@@ -2157,9 +2157,29 @@ async function readFile(file: File, second?: File) {
   try {
     const first = await unpacked(file.name, await file.arrayBuffer());
     const other = second && (await unpacked(second.name, await second.arrayBuffer()));
+    if (isReport(first.name, first.bytes)) {
+      showError(
+        `${first.name} is a report saved by Regrex, not a table. To check its formulas on a file, open the file, ` +
+          "then under Two files or a saved report choose Check the formulas of a saved report.",
+      );
+      return;
+    }
     await openFile(first.name, first.bytes, undefined, other);
   } catch (e) {
     showError(`Could not open ${file.name}: ${(e as Error).message}.`);
+  }
+}
+
+/** Whether a JSON file is a report written by Download JSON or `regrex scan --json`. */
+function isReport(name: string, bytes: ArrayBuffer): boolean {
+  if (!name.toLowerCase().endsWith(".json") || bytes.byteLength > 50_000_000) return false;
+  const start = new TextDecoder().decode(bytes.slice(0, 200)).trimStart();
+  if (!start.startsWith("{") || !start.includes('"schema_version"')) return false;
+  try {
+    const json = JSON.parse(new TextDecoder().decode(bytes));
+    return Array.isArray(json.derived) && "schema_version" in json;
+  } catch {
+    return false;
   }
 }
 

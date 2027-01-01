@@ -316,3 +316,11 @@ test("a formula of your own written with Python's ** is read as a power", async 
   await expect(page.locator("#own-result")).toContainText("Read as side ^ 2.");
   await expect(page.locator("#own-result")).toContainText("all 20 rows");
 });
+
+test("a saved report opened as a table says what it is and where it goes", async ({ page }) => {
+  await page.goto("./");
+  const report = JSON.stringify({ schema_version: 1, file: "invoices.csv", rows: 60, columns: ["a"], derived: [] }, null, 2);
+  await page.locator("#file").setInputFiles({ name: "invoices.regrex.json", mimeType: "application/json", buffer: Buffer.from(report) });
+  await expect(page.getByRole("alert")).toContainText("invoices.regrex.json is a report saved by Regrex, not a table.");
+  await expect(page.getByRole("alert")).toContainText("Check the formulas of a saved report");
+});
