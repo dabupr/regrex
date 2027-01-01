@@ -30,22 +30,21 @@ examples/data/invoices.csv: 60 rows, 8 numeric columns
 Text read as categories: product
 Rows in order of invoice. Codes: product.
 
-  discount_pct = 100 - 100 * net / subtotal   60/60 rows
-                 known formula: Discount in percent
-  subtotal     = price * quantity             60/60 rows
-                 known formula: Line total (price × quantity)
-                 also: price = subtotal / quantity
-  vat          = 0.21 * net                   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
-                 known formula: Tax amount with t = 0.21
-  total        = net + vat                    59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
-                 also: net = total - vat
+  subtotal = price * quantity                         60/60 rows
+             known formula: Line total (price × quantity)
+             also: price = subtotal / quantity
+  net      = 0.01 * subtotal * (100 - discount_pct)   60/60 rows
+  vat      = 0.21 * net                               59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+             known formula: Tax amount with t = 0.21
+  total    = net + vat                                59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
 ```
 
 Each line is a column computed from others, with the rows it holds on. Read it from the bottom:
 
 - `total = net + vat` holds on 59 of 60 rows. Row 17 says 94.3 where the formula gives 89.3: a typing mistake, off by exactly 5.
 - `vat = 0.21 * net` breaks on row 42, and Regrex reproduced the mistake: that row used a rate of 0.1. When it can recompute the wrong value from a plausible slip (another constant, another column, swapped digits), it says so; otherwise it only gives the value the formula expects.
-- `also: net = total - vat` is the same relation solved for another column. Regrex lists it once instead of twice.
+- `net = 0.01 * subtotal * (100 - discount_pct)` is the subtotal less its discount in percent.
+- `also: price = subtotal / quantity` is the same relation solved for another column. Regrex lists it once instead of twice.
 - `known formula` means the formula is one of the [1,000+ formulas of the library](https://dabupr.github.io/regrex/library.html).
 
 ## When a column mixes two rules

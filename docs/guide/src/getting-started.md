@@ -20,15 +20,13 @@ examples/data/invoices.csv: 60 rows, 8 numeric columns
 Text read as categories: product
 Rows in order of invoice. Codes: product.
 
-  discount_pct = 100 - 100 * net / subtotal   60/60 rows
-                 known formula: Discount in percent
-  subtotal     = price * quantity             60/60 rows
-                 known formula: Line total (price × quantity)
-                 also: price = subtotal / quantity
-  vat          = 0.21 * net                   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
-                 known formula: Tax amount with t = 0.21
-  total        = net + vat                    59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
-                 also: net = total - vat
+  subtotal = price * quantity                         60/60 rows
+             known formula: Line total (price × quantity)
+             also: price = subtotal / quantity
+  net      = 0.01 * subtotal * (100 - discount_pct)   60/60 rows
+  vat      = 0.21 * net                               59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+             known formula: Tax amount with t = 0.21
+  total    = net + vat                                59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
 ```
 
 `regrex scan` reads CSV, Excel and LibreOffice spreadsheets, JSON, Parquet, Arrow and SQLite. `regrex --help` lists the other commands: `fit` for the formulas of one column, `check` to check a formula you suspect or a saved report on new data, `fill` to fill the empty cells of computed columns, `describe` to see what a table holds, and `mcp` for AI assistants.
