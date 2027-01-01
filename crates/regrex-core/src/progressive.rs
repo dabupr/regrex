@@ -184,7 +184,22 @@ pub fn confirm(
     if plain {
         let checked = check_formula(table, d.target, &d.formula, config);
         if checked.match_ratio() >= config.min_match {
-            return Some(checked);
+            // The rows it misses on all rows may follow a rule of writing
+            // the sample did not need (`within 0.015`, #422).
+            if checked.exceptions.is_empty() {
+                return Some(checked);
+            }
+            let y = &table.columns[d.target];
+            let rows: Vec<usize> = (0..table.n_rows())
+                .filter(|&r| {
+                    y[r].is_finite()
+                        && checked
+                            .inputs
+                            .iter()
+                            .all(|&c| table.columns[c][r].is_finite())
+                })
+                .collect();
+            return Some(crate::scan::with_rounding_rule(table, checked, &rows));
         }
     }
     if d.steps {
@@ -199,6 +214,45 @@ pub fn confirm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_formula_confirmed_on_all_rows_keeps_its_rule_of_writing() {
+        // z = 0.005 * depth * (x + y) from a depth with more decimals than
+        // written: a few rows miss by 0.01 on all rows, which `within` a
+        // margin explains, as the search on all rows says (#422).
+        let n = 2000;
+        let (mut depth, mut x, mut y, mut z) = (vec![], vec![], vec![], vec![]);
+        for i in 0..n {
+            let hidden = if i % 3 == 0 { 0.04 } else { 0.0 };
+            let d = 58.0 + f64::from((i * 37) % 80) / 10.0 + hidden;
+            let (a, b) = (
+                4.0 + f64::from((i * 53) % 400) / 100.0,
+                4.0 + f64::from((i * 29) % 397) / 100.0,
+            );
+            depth.push((d * 10.0).round() / 10.0);
+            x.push(a);
+            y.push(b);
+            z.push((0.005 * d * (a + b) * 100.0).round() / 100.0);
+        }
+        let table = Table {
+            names: ["depth", "x", "y", "z"].map(String::from).to_vec(),
+            columns: vec![depth, x, y, z],
+            decimals: vec![Some(1), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+        let formula = crate::parse::parse_expr("0.005 * depth * (x + y)", &names).unwrap();
+        let plain = check_formula(&table, 3, &formula, &config);
+        assert!(!plain.exceptions.is_empty(), "{}", plain.formula_text);
+        assert!(plain.match_ratio() >= config.min_match, "{}", plain.matched);
+        let copies = vec![None; 4];
+        let profile = crate::profile::profile(&table);
+        let skip = vec![false; 4];
+        let d = confirm(&table, &plain, &config, &copies, &profile, &skip).expect("confirmed");
+        assert!(d.within.is_some(), "{}", d.formula_text);
+        assert!(d.matched > plain.matched, "{}", d.formula_text);
+    }
 
     #[test]
     fn a_sample_is_spread_blocks() {

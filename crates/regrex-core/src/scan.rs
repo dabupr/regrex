@@ -270,6 +270,13 @@ const NOISY_TOLERANCE: f64 = 1e-3;
 /// noise. A formula no longer than it replaces it with any row more.
 const NOISY_MARGIN: f64 = 0.01;
 
+/// Share of its rows a formula may lose when an input that barely varies
+/// is left out of it (see `explain_column`).
+const STAND_IN_LOSS: f64 = 0.02;
+
+/// Inputs that barely vary left out in turn at most.
+const STAND_IN_ROUNDS: usize = 3;
+
 /// Share of the rows the formula found so far misses that a later, longer
 /// one must also hold on, on noisy values. With `mob * T * kb` missing 50
 /// rows, a longer fit of it that holds on 11 of them is only noise.
@@ -1349,6 +1356,40 @@ fn explain_column_inner(
             }
         }
     }
+    // An input that barely varies may only stand in for a constant
+    // (`5.6e-10 * end * minutes * speed_kmh`, `end` a date, #394): the
+    // formula without it wins when it holds on nearly as many rows.
+    if !from_map && formula.has_vars() {
+        let mut left_out: Vec<usize> = Vec::new();
+        let mut current = formula.clone();
+        // Left out in turn, as another may take its place (`start` for `end`).
+        for _ in 0..STAND_IN_ROUNDS {
+            let stand_ins = crate::linear::near_constant_inputs(table, &current, target, &matched);
+            if stand_ins.is_empty() || stopped() {
+                break;
+            }
+            left_out.extend(stand_ins);
+            let without: Vec<usize> = candidates_cols
+                .iter()
+                .copied()
+                .filter(|c| !left_out.contains(c))
+                .collect();
+            let Some((plain, plain_rows)) = best_formula(table, &without, target, &rows, config)
+            else {
+                break;
+            };
+            let lost = matched.len().saturating_sub(plain_rows.len());
+            if !plain.has_vars() || lost as f64 > STAND_IN_LOSS * matched.len() as f64 {
+                break;
+            }
+            current = plain.clone();
+            if crate::linear::near_constant_inputs(table, &plain, target, &plain_rows).is_empty() {
+                formula = plain;
+                matched = plain_rows;
+                break;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),
@@ -1559,8 +1600,19 @@ fn explain_column_inner(
     // An offset of half a unit is how the enumeration fits truncated or
     // rounded-up values: the same formula without it, with the rule, is
     // kept when it explains as many rows.
+    Some(with_rounding_rule(table, found, &rows))
+}
+
+/// `found` with the rule its values are written by, when one other than
+/// plain rounding (truncated, rounded up, in steps, within a margin)
+/// explains more of `rows`; only the rows that break it stay exceptions.
+pub(crate) fn with_rounding_rule(
+    table: &Table,
+    mut found: DerivedColumn,
+    rows: &[usize],
+) -> DerivedColumn {
     if let Some(plain) = crate::rounding::without_half_unit(table, &found) {
-        if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, &rows) {
+        if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, rows) {
             if rule_rows.len() >= found.matched {
                 found = DerivedColumn {
                     matched: 0,
@@ -1569,7 +1621,7 @@ fn explain_column_inner(
             }
         }
     }
-    if let Some((rule, rule_rows)) = crate::rounding::find(table, &found, &rows) {
+    if let Some((rule, rule_rows)) = crate::rounding::find(table, &found, rows) {
         if rule_rows.len() > found.matched {
             let set: std::collections::HashSet<usize> = rule_rows.iter().copied().collect();
             found.exceptions = rows.iter().copied().filter(|r| !set.contains(r)).collect();
@@ -1581,7 +1633,7 @@ fn explain_column_inner(
             found.rounding = Some(rule);
         }
     }
-    Some(found)
+    found
 }
 
 /// The main formula of a derived column.
@@ -1977,13 +2029,6 @@ fn best_formula(
                     }
             }
         };
-        if std::env::var("DBGC").is_ok() {
-            eprintln!(
-                "DBGC {} {} {better}",
-                formula.display_with(&table.names),
-                matched.len()
-            );
-        }
         if better {
             *best = Some((formula, matched));
         }
@@ -5308,6 +5353,46 @@ mod tests {
     }
 
     #[test]
+    fn a_few_mistyped_cells_do_not_hide_a_long_formula() {
+        // y = m / sqrt(1 - v^2 / c^2), with 1 % of the cells typed wrong by
+        // up to 30 % (#284). The least-squares fit inside the root used to
+        // be pulled off every row by them.
+        let n = 600;
+        let mut seed = 5u64;
+        let mut uniform = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..n {
+            let (m, c) = (1.0 + 4.0 * uniform(), 3.0 + 7.0 * uniform());
+            let v = (1.0 + uniform()).min(0.6 * c);
+            let y = m / (1.0 - v * v / (c * c)).sqrt();
+            for (column, x) in columns.iter_mut().zip([m, v, c, y]) {
+                let typo = if uniform() < 0.01 {
+                    1.0 + 0.6 * (uniform() - 0.5)
+                } else {
+                    1.0
+                };
+                column.push(x * typo);
+            }
+        }
+        let table = Table {
+            names: vec!["m".into(), "v".into(), "c".into(), "y".into()],
+            columns,
+            decimals: vec![None; 4],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let y = found.iter().find(|d| d.target == 3).expect("y");
+        assert!(y.formula_text.contains("sqrt"), "{texts:?}");
+        assert!(y.matched as f64 >= 0.95 * n as f64, "{texts:?}");
+    }
+
+    #[test]
     fn a_rate_is_reported_besides_the_total() {
         // net, vat = 0.21 * net to cents, gross = net + vat: vat = gross -
         // net only restates the total; the rate is what tells.
@@ -5331,6 +5416,59 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_column_that_barely_varies_does_not_stand_in_for_a_constant() {
+        // Trips (#394): `start` and `end` are minutes since 1970, varying
+        // by 0.3 % over the file, and speed is rounded to 0.1 km/h.
+        // `5.6e-10 * end * minutes * speed_kmh` held as well as `minutes *
+        // speed_kmh / 60` and was reported.
+        let gaps: [u32; 59] = [
+            277, 387, 145, 178, 155, 190, 224, 249, 71, 259, 33, 125, 286, 144, 138, 140, 135, 202,
+            120, 264, 179, 170, 166, 33, 316, 231, 65, 164, 194, 266, 327, 102, 278, 346, 288, 168,
+            337, 188, 94, 253, 100, 298, 242, 335, 49, 223, 319, 242, 218, 249, 138, 330, 348, 256,
+            323, 211, 268, 177, 337,
+        ];
+        let minutes: [u32; 60] = [
+            84, 106, 8, 88, 19, 53, 6, 40, 25, 22, 21, 31, 116, 30, 28, 119, 51, 38, 109, 81, 13,
+            66, 66, 12, 100, 7, 51, 62, 84, 20, 49, 37, 80, 115, 16, 83, 48, 16, 44, 85, 66, 15,
+            56, 110, 23, 107, 21, 21, 18, 24, 42, 71, 93, 40, 120, 110, 85, 28, 70, 51,
+        ];
+        let tenths: [u32; 60] = [
+            212, 555, 674, 51, 304, 440, 588, 154, 612, 498, 114, 621, 142, 436, 753, 313, 338, 61,
+            486, 546, 255, 560, 383, 212, 293, 444, 307, 47, 765, 607, 415, 623, 601, 244, 175,
+            296, 228, 257, 150, 128, 138, 789, 35, 208, 54, 400, 785, 508, 143, 56, 122, 368, 586,
+            240, 126, 791, 750, 80, 628, 60,
+        ];
+        let mut start = vec![29_539_200.0];
+        for g in gaps {
+            start.push(start[start.len() - 1] + f64::from(g));
+        }
+        let minutes: Vec<f64> = minutes.iter().map(|&m| f64::from(m)).collect();
+        let end: Vec<f64> = start.iter().zip(&minutes).map(|(s, m)| s + m).collect();
+        let distance: Vec<f64> = tenths.iter().map(|&d| f64::from(d) / 10.0).collect();
+        let speed: Vec<f64> = distance
+            .iter()
+            .zip(&minutes)
+            .map(|(d, m)| (d / m * 600.0).round() / 10.0)
+            .collect();
+        let table = Table {
+            names: ["start", "end", "minutes", "distance_km", "speed_kmh"]
+                .map(String::from)
+                .to_vec(),
+            columns: vec![start, end, minutes, distance, speed],
+            decimals: vec![Some(0), Some(0), Some(0), Some(1), Some(1)],
+            timestamps: vec![true, true, false, false, false],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let distance = found.iter().filter(|d| d.target == 3);
+        assert!(
+            distance.clone().all(|d| d.formula.vars() == vec![2, 4]),
+            "{texts:?}"
+        );
     }
 
     #[test]
