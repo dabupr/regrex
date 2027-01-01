@@ -1087,6 +1087,28 @@ fn fill_says_how_to_fill_a_doubtful_formula() {
 }
 
 #[test]
+fn a_copy_in_other_units_is_named() {
+    // kelvin = celsius + 273.15 is a copy of celsius, named as a
+    // conversion (#583).
+    let dir = std::env::temp_dir().join("regrex-copy-units");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("temps.csv");
+    let mut text = String::from("city,celsius,kelvin\n");
+    for i in 0..40 {
+        let c = -20.0 + f64::from(i * 37 % 60) + 0.1 * f64::from(i % 10);
+        text.push_str(&format!("c{i},{c:.1},{:.2}\n", c + 273.15));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("kelvin = celsius + 273.15"), "{stdout}");
+    assert!(
+        stdout.contains("kelvin: known formula: Celsius to kelvin"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).

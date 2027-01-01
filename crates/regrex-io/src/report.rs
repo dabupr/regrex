@@ -1458,7 +1458,13 @@ impl DerivedJson {
             exceptions,
             // A product with an on/off state is no law of physics, even when
             // it has the shape of one.
-            known: if d.copy || d.regime.is_some() || d.steps || when.is_some() {
+            // A copy in other units (`kelvin = celsius + 273.15`) is named
+            // as a conversion; a plain copy is not (#583).
+            known: if d.copy && matches!(d.formula, regrex_core::Expr::Var(_))
+                || d.regime.is_some()
+                || d.steps
+                || when.is_some()
+            {
                 None
             } else {
                 known_column(table, d)
@@ -2307,6 +2313,9 @@ fn copies_text(copies: &[&DerivedJson]) -> String {
         );
         let _ = writeln!(s, "  {}", parts.join(", "));
         for d in &changed {
+            if let Some(known) = &d.known {
+                let _ = writeln!(s, "    {}: {}", d.column, known.summary());
+            }
             if let Some(dates) = &d.with_dates {
                 let _ = writeln!(s, "    with dates: {} = {dates}", d.column);
             }
