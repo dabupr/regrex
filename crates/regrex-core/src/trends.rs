@@ -150,9 +150,17 @@ fn is_measurement(table: &Table, c: usize) -> bool {
 /// The trends of the measurement columns that have no formula in
 /// `derived`, at most one per column, in column order.
 pub fn trends(table: &Table, derived: &[DerivedColumn]) -> Vec<Trend> {
+    trends_with_profile(table, derived, &crate::profile::profile(table))
+}
+
+/// [`trends`] with the profile of `table` already made.
+pub fn trends_with_profile(
+    table: &Table,
+    derived: &[DerivedColumn],
+    profile: &crate::profile::Profile,
+) -> Vec<Trend> {
     // Identifiers, orders (a row number, a timestamp) and group keys grow
     // with the rows, not with what is measured.
-    let profile = crate::profile::profile(table);
     let measured = |c: usize| profile.role(c) == Some(crate::profile::Role::Measurement);
     // A column computed from a row number or an identifier is one too
     // (`id = 1 + row div 3`).

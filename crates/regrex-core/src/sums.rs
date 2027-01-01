@@ -1157,6 +1157,9 @@ fn square_of_two(numerator: &[&(f64, Term, bool)]) -> Option<((f64, Term), (f64,
 /// The unit-length `vectors`, their Gram matrix and their products with
 /// `y`: the squared error of the best fit of `y` on any subset is then
 /// found in k^3 steps.
+/// A set of columns for [`Normal::beam`]: its sorted columns, with its size.
+type Set = ([usize; MAX_TERMS], usize);
+
 struct Normal {
     gram: Vec<Vec<f64>>,
     ty: Vec<f64>,
@@ -1189,26 +1192,35 @@ impl Normal {
             .collect();
         let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
         let mut gram = vec![vec![0.0; l]; l];
-        for a in 0..l {
-            // Four sums at a time, each added up in the same order as one
-            // alone, so the values are the same but the processor works on
-            // four at once instead of waiting for each addition (#75).
-            let mut b = a;
-            while b + 4 <= l {
-                let g = dot4(
-                    &unit[a],
-                    [&unit[b], &unit[b + 1], &unit[b + 2], &unit[b + 3]],
-                );
-                for (i, g) in g.into_iter().enumerate() {
-                    gram[a][b + i] = g;
-                    gram[b + i][a] = g;
+        // In tiles of columns that stay in the cache together (#260): a
+        // library of 1,700 terms of 400 rows is too large for it.
+        const TILE: usize = 64;
+        for a0 in (0..l).step_by(TILE) {
+            for b0 in (a0..l).step_by(TILE) {
+                for a in a0..(a0 + TILE).min(l) {
+                    // Four sums at a time, each added up in the same order
+                    // as one alone, so the values are the same but the
+                    // processor works on four at once instead of waiting
+                    // for each addition (#75).
+                    let mut b = a.max(b0);
+                    let end = (b0 + TILE).min(l);
+                    while b + 4 <= end {
+                        let g = dot4(
+                            &unit[a],
+                            [&unit[b], &unit[b + 1], &unit[b + 2], &unit[b + 3]],
+                        );
+                        for (i, g) in g.into_iter().enumerate() {
+                            gram[a][b + i] = g;
+                            gram[b + i][a] = g;
+                        }
+                        b += 4;
+                    }
+                    for b in b..end {
+                        let g = dot(&unit[a], &unit[b]);
+                        gram[a][b] = g;
+                        gram[b][a] = g;
+                    }
                 }
-                b += 4;
-            }
-            for b in b..l {
-                let g = dot(&unit[a], &unit[b]);
-                gram[a][b] = g;
-                gram[b][a] = g;
             }
         }
         let ty = unit.iter().map(|u| dot(u, y)).collect();
@@ -1272,12 +1284,9 @@ impl Normal {
         from: &[usize],
         max_terms: usize,
         width: usize,
-        mut check: impl FnMut(&[usize]) -> Option<R>,
+        check: impl FnMut(&[usize]) -> Option<R>,
     ) -> Option<R> {
-        let max_terms = max_terms.min(MAX_TERMS);
-        // A set as its sorted columns, with its size.
-        type Set = ([usize; MAX_TERMS], usize);
-        let mut beam: Vec<(f64, Set)> = seeds
+        let beam: Vec<(f64, Set)> = seeds
             .into_iter()
             .filter_map(|seed| {
                 let mut set = [0; MAX_TERMS];
@@ -1285,6 +1294,51 @@ impl Normal {
                 Some((self.sse(&seed)?, (set, seed.len())))
             })
             .collect();
+        self.beam_from(beam, from, max_terms, width, check)
+    }
+
+    /// Every pair of the `l` columns with its error, as seeds for
+    /// [`Normal::beam_from`]: only the best `keep`, by error and then in
+    /// the order of the pairs, which is what the beam keeps of them all.
+    /// A library of 1,700 terms has 1.4 million pairs (#260).
+    fn best_pairs(&self, l: usize, keep: usize) -> Vec<(f64, Set)> {
+        let by =
+            |a: &(f64, usize, Set), b: &(f64, usize, Set)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        let mut best: Vec<(f64, usize, Set)> = Vec::with_capacity(2 * keep + 1);
+        let mut order = 0;
+        for a in 0..l {
+            for b in a + 1..l {
+                let mut set = [0; MAX_TERMS];
+                set[0] = a;
+                set[1] = b;
+                if let Some(e) = self.sse(&set[..2]) {
+                    best.push((e, order, (set, 2)));
+                    order += 1;
+                    if keep > 0 && best.len() >= 2 * keep {
+                        best.select_nth_unstable_by(keep - 1, by);
+                        best.truncate(keep);
+                    }
+                }
+            }
+        }
+        if keep > 0 && best.len() > keep {
+            best.select_nth_unstable_by(keep - 1, by);
+            best.truncate(keep);
+        }
+        best.sort_unstable_by_key(|p| p.1);
+        best.into_iter().map(|(e, _, set)| (e, set)).collect()
+    }
+
+    /// [`Normal::beam`] from seeds whose errors are known.
+    fn beam_from<R>(
+        &self,
+        mut beam: Vec<(f64, Set)>,
+        from: &[usize],
+        max_terms: usize,
+        width: usize,
+        mut check: impl FnMut(&[usize]) -> Option<R>,
+    ) -> Option<R> {
+        let max_terms = max_terms.min(MAX_TERMS);
         loop {
             if beam.is_empty() {
                 return None;
@@ -1347,11 +1401,10 @@ fn beam_search<R>(
     check: impl FnMut(&[usize]) -> Option<R>,
 ) -> Option<R> {
     let l = vectors.len();
-    let pairs = (0..l)
-        .flat_map(|a| (a + 1..l).map(move |b| vec![a, b]))
-        .collect();
     let all: Vec<usize> = (0..l).collect();
-    Normal::new(vectors, y).beam(pairs, &all, max_terms, BEAM, check)
+    let normal = Normal::new(vectors, y);
+    let pairs = normal.best_pairs(l, BEAM * MAX_TERMS);
+    normal.beam_from(pairs, &all, max_terms, BEAM, check)
 }
 
 #[cfg(test)]

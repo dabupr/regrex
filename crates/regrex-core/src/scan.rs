@@ -1029,6 +1029,106 @@ pub(crate) fn explain_column_skipping(
     explain_column_events(table, target, config, skip, &|_| {}).found
 }
 
+/// `formula` with a fitted constant written to the digits the data was
+/// made with, when that matches more rows: `2.20462 * weight_kg`, fitted
+/// as 2.2046198, misses the rows its rounding puts just off (#280). Each
+/// constant is tried at 1 to 8 significant digits; the fewest digits that
+/// match the most rows win. `None` when no rounding matches more rows.
+fn tighter_constants(
+    table: &Table,
+    target: usize,
+    formula: &Expr,
+    rows: &[usize],
+    matched: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let mut constants = Vec::new();
+    collect_constants(formula, &mut constants);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for c in constants {
+        if c == 0.0 || c.fract() == 0.0 || (2.0 * c).fract() == 0.0 {
+            continue;
+        }
+        let magnitude = c.abs().log10().floor() as i32;
+        for digits in 1..=8 {
+            let scale = 10f64.powi(digits - 1 - magnitude);
+            let rounded = (c * scale).round() / scale;
+            if rounded == c || rounded == 0.0 {
+                continue;
+            }
+            let candidate = replace_constant(formula, c, rounded);
+            let m = matching_rows(&candidate, table, rows, y, &tolerance);
+            let to_beat = best.as_ref().map_or(matched.len(), |b| b.1.len());
+            if m.len() > to_beat {
+                best = Some((candidate, m));
+            }
+        }
+    }
+    best
+}
+
+fn collect_constants(e: &Expr, out: &mut Vec<f64>) {
+    match e {
+        Expr::Const(c) => out.push(*c),
+        Expr::Unary(_, a) => collect_constants(a, out),
+        Expr::Binary(_, a, b) => {
+            collect_constants(a, out);
+            collect_constants(b, out);
+        }
+        Expr::Var(_) | Expr::Param(_) => {}
+    }
+}
+
+fn replace_constant(e: &Expr, from: f64, to: f64) -> Expr {
+    match e {
+        Expr::Const(c) if *c == from => Expr::Const(to),
+        Expr::Unary(op, a) => Expr::unary(*op, replace_constant(a, from, to)),
+        Expr::Binary(op, a, b) => Expr::binary(
+            *op,
+            replace_constant(a, from, to),
+            replace_constant(b, from, to),
+        ),
+        _ => e.clone(),
+    }
+}
+
+/// The formula found for `target` checked on every row where its own
+/// columns have values (#280): the search only used the rows where all
+/// the inputs it tried have one, so an empty cell in a column the formula
+/// doesn't use left its row out. The column is searched again with only
+/// the formula's inputs; `None` unless that gives the same formula on
+/// more rows.
+fn on_all_its_rows(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    skip: &[bool],
+    found: &DerivedColumn,
+) -> Option<DerivedColumn> {
+    if found.regime.is_some() || found.copy || config.search.stop.is_stopped() {
+        return None;
+    }
+    let mut used = found.inputs.clone();
+    for o in found.other.iter().chain(&found.more) {
+        used.extend(o.formula.vars());
+    }
+    let y = &table.columns[target];
+    let present = (0..table.n_rows())
+        .filter(|&r| y[r].is_finite() && used.iter().all(|&c| table.columns[c][r].is_finite()))
+        .count();
+    if present <= found.checked {
+        return None;
+    }
+    let only: Vec<bool> = (0..table.columns.len())
+        .map(|c| skip.get(c).copied().unwrap_or(false) || c != target && !used.contains(&c))
+        .collect();
+    let mut ignored = Vec::new();
+    let again = explain_column_inner(table, target, config, &only, &|_| {}, &mut ignored)?;
+    (again.formula_text == found.formula_text && again.checked > found.checked).then_some(again)
+}
+
 /// [`explain_column_skipping`] that also keeps the formulas it rejects
 /// ([`NearMiss`]) and tells `on_event` what it is doing.
 fn explain_column_events(
@@ -1039,7 +1139,12 @@ fn explain_column_events(
     on_event: &dyn Fn(ScanEvent),
 ) -> Explanation {
     let mut near_misses = Vec::new();
-    let found = explain_column_inner(table, target, config, skip, on_event, &mut near_misses);
+    let mut found = explain_column_inner(table, target, config, skip, on_event, &mut near_misses);
+    if let Some(d) = &found {
+        if let Some(wider) = on_all_its_rows(table, target, config, skip, d) {
+            found = Some(wider);
+        }
+    }
     near_misses.sort_by(|a: &NearMiss, b: &NearMiss| {
         b.matched
             .cmp(&a.matched)
@@ -1286,6 +1391,11 @@ fn explain_column_inner(
                     },
                 ));
             }
+        }
+    }
+    if matched.len() < rows.len() {
+        if let Some((f, m)) = tighter_constants(table, target, &formula, &rows, &matched, config) {
+            (formula, matched) = (f, m);
         }
     }
     if !enough(&formula, &matched) {
@@ -2883,6 +2993,9 @@ pub(crate) fn matching_rows(
     y: &[f64],
     tolerance: &dyn Fn(usize) -> f64,
 ) -> Vec<usize> {
+    if let Some(matched) = matching_rows_compiled(formula, table, rows, y, tolerance) {
+        return matched;
+    }
     let inputs = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     rows.iter()
@@ -3060,30 +3173,18 @@ fn count_matching_compiled(
     tolerance: &dyn Fn(usize) -> f64,
     need: usize,
 ) -> Option<Option<usize>> {
-    let n_rows = y.len();
-    if rows.len() < COMPILED_MATCH_ROWS
-        || 2 * rows.len() < n_rows
-        || table.columns.iter().any(|c| c.len() != n_rows)
-        || !rows.windows(2).all(|w| w[0] < w[1])
-    {
+    if rows.len() < COMPILED_MATCH_ROWS {
         return None;
     }
     let inputs = input_rounding(formula, table);
-    let program = crate::program::Program::compile(formula);
-    let mut values = vec![0.0; COMPILED_BLOCK];
-    let mut matched = 0;
-    let mut i = 0;
-    while i < rows.len() {
-        if matched + (rows.len() - i) < need {
-            return Some(None);
+    let (mut matched, mut seen) = (0, 0);
+    let mut enough = true;
+    predictions_in_blocks(formula, table, rows, |block, predicted| {
+        if matched + (rows.len() - seen) < need {
+            enough = false;
+            return false;
         }
-        let first = rows[i];
-        let end = (first + COMPILED_BLOCK).min(n_rows);
-        let out = &mut values[..end - first];
-        program.eval_from(&table.columns, &[], first, out);
-        while i < rows.len() && rows[i] < end {
-            let r = rows[i];
-            let pred = out[r - first];
+        for (&r, &pred) in block.iter().zip(predicted) {
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
                 t => t + inputs,
@@ -3091,10 +3192,71 @@ fn count_matching_compiled(
             if pred.is_finite() && (pred - y[r]).abs() <= allowed {
                 matched += 1;
             }
-            i += 1;
+        }
+        seen += block.len();
+        true
+    });
+    Some((enough && matched >= need).then_some(matched))
+}
+
+/// [`matching_rows`] with the formula compiled and evaluated on blocks of
+/// rows, or `None` on too few rows to pay for compiling it.
+fn matching_rows_compiled(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    y: &[f64],
+    tolerance: &dyn Fn(usize) -> f64,
+) -> Option<Vec<usize>> {
+    if rows.len() < COMPILED_MATCH_ROWS {
+        return None;
+    }
+    let inputs = input_rounding(formula, table);
+    let mut matched = Vec::new();
+    predictions_in_blocks(formula, table, rows, |block, predicted| {
+        for (&r, &pred) in block.iter().zip(predicted) {
+            let allowed = match tolerance(r) {
+                0.0 => 0.0,
+                t => t + inputs,
+            };
+            if pred.is_finite() && (pred - y[r]).abs() <= allowed {
+                matched.push(r);
+            }
+        }
+        true
+    });
+    Some(matched)
+}
+
+/// The formula on `rows`, [`COMPILED_BLOCK`] rows at a time: the columns
+/// it reads are copied for the rows of a block, then the compiled formula
+/// runs on them, giving the same values as [`Expr::eval_row`]. `each` gets
+/// the rows of the block and their values, and returns whether to go on.
+fn predictions_in_blocks(
+    formula: &Expr,
+    table: &Table,
+    rows: &[usize],
+    mut each: impl FnMut(&[usize], &[f64]) -> bool,
+) {
+    let program = crate::program::Program::compile(formula);
+    let mut vars = Vec::new();
+    collect_vars(formula, &mut vars);
+    vars.sort_unstable();
+    vars.dedup();
+    let mut columns = vec![Vec::new(); table.columns.len()];
+    let mut predicted = vec![0.0; COMPILED_BLOCK];
+    for block in rows.chunks(COMPILED_BLOCK) {
+        for &c in &vars {
+            let column = &table.columns[c];
+            columns[c].clear();
+            columns[c].extend(block.iter().map(|&r| column[r]));
+        }
+        let out = &mut predicted[..block.len()];
+        program.eval_from(&columns, &[], 0, out);
+        if !each(block, out) {
+            return;
         }
     }
-    Some((matched >= need).then_some(matched))
 }
 
 /// Rows above which [`robust_constants`] compares its fits on a spread of
@@ -4222,6 +4384,57 @@ mod tests {
         for t in ["4 + 2 * (x div 128)", "log(x) + 1", "sqrt(x) - 12"] {
             assert!(!wiggly(&parse(t)), "{t}");
         }
+    }
+
+    #[test]
+    fn an_empty_cell_in_a_column_the_formula_does_not_use_keeps_its_row() {
+        // #280: `total = net + tax`, and a `note` number with gaps.
+        let net: Vec<f64> = (0..200).map(|i| 10.0 + ((i * 37) % 91) as f64).collect();
+        let tax: Vec<f64> = net
+            .iter()
+            .map(|n| (n * 0.21 * 100.0).round() / 100.0)
+            .collect();
+        let total: Vec<f64> = net.iter().zip(&tax).map(|(n, t)| n + t).collect();
+        let note: Vec<f64> = (0..200)
+            .map(|i| {
+                if i % 20 == 3 {
+                    f64::NAN
+                } else {
+                    ((i * 13) % 7) as f64
+                }
+            })
+            .collect();
+        let table = Table {
+            names: vec!["net".into(), "tax".into(), "note".into(), "total".into()],
+            columns: vec![net, tax, note, total],
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 3, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "net + tax");
+        assert_eq!((d.matched, d.checked), (200, 200));
+    }
+
+    #[test]
+    fn a_fitted_constant_is_written_to_the_digits_that_match_every_row() {
+        // #280: pounds from kilograms with 2.20462, to 3 decimals. The fit
+        // gives a constant a hair off, which misses some rows.
+        let kg: Vec<f64> = (0..3000)
+            .map(|i| (100 + (i * 7919) % 29900) as f64 / 1000.0)
+            .collect();
+        let lb: Vec<f64> = kg
+            .iter()
+            .map(|k| (k * 2.20462 * 1000.0).round() / 1000.0)
+            .collect();
+        let table = Table {
+            names: vec!["weight_kg".into(), "weight_lb".into()],
+            columns: vec![kg, lb],
+            decimals: vec![Some(3), Some(3)],
+            ..Table::default()
+        };
+        let d = explain_column(&table, 1, &ScanConfig::default()).expect("derived");
+        assert_eq!(d.formula_text, "2.20462 * weight_kg");
+        assert_eq!(d.matched, 3000);
     }
 
     #[test]
