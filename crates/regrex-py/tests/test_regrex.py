@@ -626,3 +626,15 @@ def test_regressor_predicts_a_bare_array_by_position():
     assert list(r.predict(rows)) == pytest.approx(y[:3])
     with pytest.raises(ValueError, match="fitted on 2: m, v"):
         r.predict([[1.0], [2.0]])
+
+
+def test_pandas_column_labels_become_names():
+    pd = pytest.importorskip("pandas")
+    rows = [[i, (i * 7) % 11 + 1] for i in range(1, 31)]
+    df = pd.DataFrame([[a, b, a * b] for a, b in rows], columns=pd.MultiIndex.from_tuples(
+        [("in", "qty"), ("in", "price"), ("out", "total")]))
+    assert [d["column"] for d in regrex.scan(df)["derived"]] == ["out total"]
+    df = pd.DataFrame([[a, b, a * b] for a, b in rows])
+    assert [(d["column"], d["formula"]) for d in regrex.scan(df)["derived"]] == [("x2", "x0 * x1")]
+    df = pd.DataFrame([[a, b, a * b] for a, b in rows], columns=["a", "a", "b"])
+    assert [(d["column"], d["formula"]) for d in regrex.scan(df)["derived"]] == [("b", "a * a_2")]

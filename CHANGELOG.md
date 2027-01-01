@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python: pandas column labels become names as in a file: a MultiIndex label joined with spaces (`out total`), a number label as `x0`, and a repeated name numbered (`a_2`), which found nothing before ([#477](https://github.com/dabupr/regrex/issues/477)).
 - Numbers in scientific notation get the decimals they are written to (`5.048E+03` to the unit, `4.63e-03` to 5 decimals), so their rounding is allowed for; `‰` is read as a thousandth ([#475](https://github.com/dabupr/regrex/issues/475)).
 - Columns named by a single letter no longer give a plain formula a law's name (`b = c / a` as "Bandwidth from the gain-bandwidth product") ([#476](https://github.com/dabupr/regrex/issues/476)).
 - MCP `check_units` takes a formula with its column (`v = d / t`), the unit given for `v` being the one expected; and a confidence reason says `holds on 99.9% of 5000 rows`, not `100%`, when some rows break.

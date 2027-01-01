@@ -232,8 +232,39 @@ def _table(data: Any) -> Any:
     if kind == "LazyFrame" and hasattr(data, "collect"):
         return data.collect()
     if kind == "Series" and hasattr(data, "to_frame"):
-        return data.to_frame()
+        data = data.to_frame()
+        kind = "DataFrame"
+    if kind == "DataFrame" and type(data).__module__.startswith("pandas"):
+        labels = list(data.columns)
+        names = _column_names(labels)
+        if names != labels:
+            data = data.copy(deep=False)
+            data.columns = names
     return data
+
+
+def _column_names(labels: "list[Any]") -> "list[str]":
+    """Names for a pandas frame's column labels: a MultiIndex label joined
+    with spaces (``("sales", "q1")`` is ``sales q1``), a number as ``x0``
+    (as a NumPy array's columns), and a repeated name numbered
+    (``a``, ``a_2``), as in a file."""
+    def name(label: Any) -> str:
+        if isinstance(label, tuple):
+            parts = [str(p) for p in label if str(p) and not str(p).startswith("Unnamed:")]
+            return " ".join(parts)
+        if isinstance(label, (int, float)) and not isinstance(label, bool):
+            return f"x{label}"
+        return str(label)
+    out: "list[str]" = []
+    seen: "set[str]" = set()
+    for label in labels:
+        base = name(label)
+        new, k = base, 2
+        while new in seen:
+            new, k = f"{base}_{k}", k + 1
+        seen.add(new)
+        out.append(new)
+    return out
 
 
 def _float(value: Any) -> float:
