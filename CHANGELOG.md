@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A loan amortization table reads as one (#545): a constant in a formula that is the value of a column holding it on every row is written as that column (`interest = payment - principal`, not `438.71 - principal`), such a formula is no longer set aside as a copy, so `end_balance = start_balance - principal` is found, and a column that is another one's value on the previous row on every step is reported so (`start_balance = previous end_balance`) instead of as a restatement of that column's formula. Only for constants that are not whole numbers and have two or more significant digits ([#545](https://github.com/dabupr/regrex/issues/545)).
+
 - Seasons written as two years (`2010-11`, `2011-12`) stay text instead of being read as months, now that months without a day are dates ([#539](https://github.com/dabupr/regrex/issues/539)).
 - A long constant fitted on a sample is written with fewer digits when that matches at least as many rows: Our World in Data's CO₂ table gives `cement_co2_per_capita = 1000000 * cement_co2 / population` instead of `1000162 * …`, on more rows. Not for whole-number columns, where half a unit lets a much shorter constant through ([#535](https://github.com/dabupr/regrex/issues/535)).
 - A sum of two columns is found when both parts rank below columns that look like the total: `raptor_total = raptor_offense + raptor_defense` in FiveThirtyEight's RAPTOR ratings (before, only a trend), `Women = Total - Men` in recent-grads. A column is also taken as an input when it follows what one of the inputs already taken leaves ([#536](https://github.com/dabupr/regrex/issues/536)).

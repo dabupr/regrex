@@ -565,6 +565,7 @@ pub fn explain_column_in(
     let explain = |config: &ScanConfig| {
         let go_on = || !config.search.stop.is_stopped();
         let found = explain_column_skipping(table, target, config, &skip);
+        let found = carried_over_instead(table, target, config, profile, found);
         // A formula of the row's own columns that leaves many rows to
         // another one may be a link to the rows before (a record so far).
         let steps = || crate::steps::explain_by_steps(table, target, config, profile, &skip);
@@ -701,6 +702,7 @@ pub fn explain_column_detailed_in(
     };
     let explain = |config: &ScanConfig| {
         let mut e = explain_column_events(table, target, config, &skip, &quiet);
+        e.found = carried_over_instead(table, target, config, profile, e.found.take());
         // A formula of the row's own columns that leaves many rows to
         // another one may be a link to the rows before (a record so far).
         if e.found.as_ref().is_some_and(|d| !explained_well(Some(d)))
@@ -1136,6 +1138,11 @@ fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Opti
     }) else {
         return about_the_same(table, x, y, config, &rows);
     };
+    // `principal = payment - interest`, with the same payment on every
+    // row, is a formula of two columns, not a copy of interest (#545).
+    if b != 0.0 && constant_column_of(&constant_columns(table, y), b).is_some() {
+        return None;
+    }
     let mut formula = Expr::Var(x);
     if a == -1.0 {
         formula = Expr::unary(crate::expr::UnaryOp::Neg, formula);
@@ -1713,6 +1720,7 @@ fn explain_column_inner(
         &row_tolerance(table, target, config),
     );
     let (formula, matched) = shorter_constants(table, target, formula, &rows, matched, config);
+    let formula = named_constants(table, target, formula);
     let mut found = derived(table, target, formula, &rows, &matched);
     // A map fitted on two inputs beat every look-alike; its small terms
     // (a tiny rotation) are the rule, not a stand-in.
@@ -1898,6 +1906,85 @@ pub(crate) fn with_rounding_rule(
         }
     }
     found
+}
+
+/// `found`, or the value of one of its inputs on the previous row when
+/// that gives every step (`start_balance = previous end_balance`, #545).
+fn carried_over_instead(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    profile: &crate::Profile,
+    found: Option<DerivedColumn>,
+) -> Option<DerivedColumn> {
+    let d = found?;
+    if d.steps || d.copy || !d.exceptions.is_empty() {
+        return Some(d);
+    }
+    Some(crate::steps::carried_over(table, target, config, profile, &d.inputs).unwrap_or(d))
+}
+
+/// The columns that hold one value on every row, with it, when that value
+/// is worth naming: not a whole number and written with at least two
+/// significant digits (`438.71`, `0.21`), as a fixed payment or a rate
+/// is. A `2` or `0.5` in a formula is more likely the number itself.
+fn constant_columns(table: &Table, target: usize) -> Vec<(usize, f64)> {
+    (0..table.columns.len())
+        .filter(|&c| c != target && !table.is_category(c) && !table.is_timestamp(c))
+        .filter_map(|c| {
+            let x = &table.columns[c];
+            let &v = x.first()?;
+            let named = v.is_finite() && v.fract() != 0.0 && x.iter().all(|&w| w == v) && {
+                let text = crate::expr::format_number(v.abs());
+                text.chars()
+                    .filter(char::is_ascii_digit)
+                    .collect::<String>()
+                    .trim_matches('0')
+                    .len()
+                    >= 2
+            };
+            named.then_some((c, v))
+        })
+        .collect()
+}
+
+/// The constant column `x` equals, as `Some(1.0)`, or minus it, as
+/// `Some(-1.0)`.
+fn constant_column_of(constants: &[(usize, f64)], x: f64) -> Option<(usize, f64)> {
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs();
+    constants.iter().find_map(|&(c, v)| {
+        if same(x, v) {
+            Some((c, 1.0))
+        } else if same(x, -v) {
+            Some((c, -1.0))
+        } else {
+            None
+        }
+    })
+}
+
+/// `formula` with each constant that is the value of a constant column
+/// written as that column (#545): `principal = payment - interest`, not
+/// `438.71 - interest`, when every row's payment is 438.71. The values
+/// are the same on every row.
+fn named_constants(table: &Table, target: usize, formula: Expr) -> Expr {
+    let constants = constant_columns(table, target);
+    if constants.is_empty() {
+        return formula;
+    }
+    fn named(e: &Expr, constants: &[(usize, f64)]) -> Expr {
+        match e {
+            Expr::Const(x) => match constant_column_of(constants, *x) {
+                Some((c, 1.0)) => Expr::Var(c),
+                Some((c, _)) => Expr::unary(crate::expr::UnaryOp::Neg, Expr::Var(c)),
+                None => e.clone(),
+            },
+            Expr::Unary(op, a) => Expr::unary(*op, named(a, constants)),
+            Expr::Binary(op, a, b) => Expr::binary(*op, named(a, constants), named(b, constants)),
+            Expr::Var(_) | Expr::Param(_) => e.clone(),
+        }
+    }
+    crate::simplify::canonicalize(&named(&formula, &constants))
 }
 
 /// Most a constant may move when it is written shorter: 0.1%.
@@ -5759,6 +5846,57 @@ mod tests {
             columns,
             ..Table::default()
         }
+    }
+
+    #[test]
+    fn a_loan_table_gives_its_payment_by_name_and_the_balance_carried_over() {
+        // 24 months of a loan at 5% a year with a fixed payment (#545).
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        let mut balance = 10_000.0;
+        for month in 1..=24 {
+            let interest = round(balance * 0.05 / 12.0);
+            let principal = round(438.71 - interest);
+            let end = round(balance - principal);
+            for (c, v) in [f64::from(month), balance, 438.71, interest, principal, end]
+                .into_iter()
+                .enumerate()
+            {
+                cols[c].push(v);
+            }
+            balance = end;
+        }
+        let table = Table {
+            names: [
+                "month",
+                "start_balance",
+                "payment",
+                "interest",
+                "principal",
+                "end_balance",
+            ]
+            .map(String::from)
+            .to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found: Vec<String> = scan(&table, &ScanConfig::default())
+            .iter()
+            .map(|d| format!("{} = {}", table.names[d.target], d.formula_text))
+            .collect();
+        for expected in [
+            "start_balance = previous end_balance",
+            "end_balance = start_balance - principal",
+        ] {
+            assert!(found.iter().any(|f| f == expected), "{expected}: {found:?}");
+        }
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("payment") && !f.contains("438.71")),
+            "{found:?}"
+        );
     }
 
     #[test]
