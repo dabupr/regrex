@@ -2306,6 +2306,25 @@ fn best_formula(
             }
         }
     }
+    // With few inputs, formulas without constants a size or two longer are
+    // few, and common ones need them: `sqrt(dx^2 + dy^2)`, `r1 * r2 / (r1
+    // + r2)`. One search, on a spread of the rows.
+    if candidates_cols.len() <= LONGER_PLAIN_INPUTS
+        && table.columns.len() <= LONGER_PLAIN_COLUMNS
+        && !config.quick_look()
+        && !config.search.stop.is_stopped()
+        && best
+            .as_ref()
+            .is_none_or(|(_, m)| (m.len() as f64) < config.min_match * rows.len() as f64)
+    {
+        let mut longer = config.clone();
+        longer.search.max_size = longer.search.max_size.max(LONGER_PLAIN_SIZE);
+        longer.search.max_params = 0;
+        let spread_rows = spread(&rows, config.subset_rows);
+        for formula in search_rows(table, candidates_cols, target, &spread_rows, &longer) {
+            consider(formula, &mut best);
+        }
+    }
     // Rows of two kinds (two tax rates) spoil every sample of a few rows, but
     // the shapes found still fit: refit their constants on tiny samples.
     if best
@@ -3034,6 +3053,15 @@ fn search_rows(
         .map(|c| remap_vars(&c.expr, inputs))
         .collect()
 }
+
+/// Inputs up to which [`best_formula`] also searches longer formulas
+/// without constants.
+const LONGER_PLAIN_INPUTS: usize = 2;
+/// Their largest size.
+const LONGER_PLAIN_SIZE: usize = 7;
+/// Only in tables of at most this many columns: in wider ones a column
+/// left unexplained is mostly a given one, and the search a waste.
+const LONGER_PLAIN_COLUMNS: usize = 4;
 
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
@@ -6084,6 +6112,53 @@ mod tests {
             "principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))"
         );
         assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn a_distance_and_resistors_in_parallel_from_rounded_values() {
+        // sqrt(dx^2 + dy^2) and r1 * r2 / (r1 + r2), to 2 and 3 decimals:
+        // longer than the usual search, found by the one for few inputs.
+        let mut seed = 31u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let round = |v: f64, d: i32| (v * 10f64.powi(d)).round() / 10f64.powi(d);
+        let (mut a, mut b, mut c) = (vec![], vec![], vec![]);
+        let (mut p, mut q, mut r) = (vec![], vec![], vec![]);
+        for _ in 0..60 {
+            let (dx, dy) = ((1 + next(100)) as f64, (1 + next(100)) as f64);
+            a.push(dx);
+            b.push(dy);
+            c.push(round(dx.hypot(dy), 2));
+            let (r1, r2) = (
+                (100 + next(900)) as f64 / 100.0,
+                (100 + next(900)) as f64 / 100.0,
+            );
+            p.push(r1);
+            q.push(r2);
+            r.push(round(r1 * r2 / (r1 + r2), 3));
+        }
+        let hyp = Table {
+            names: ["dx", "dy", "distance"].map(String::from).to_vec(),
+            columns: vec![a, b, c],
+            decimals: vec![Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&hyp, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("distance");
+        assert_eq!(d.formula_text, "sqrt(dx^2 + dy^2)");
+        let parallel = Table {
+            names: ["r1", "r2", "r_parallel"].map(String::from).to_vec(),
+            columns: vec![p, q, r],
+            decimals: vec![Some(2), Some(2), Some(3)],
+            ..Table::default()
+        };
+        let found = scan(&parallel, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("r_parallel");
+        assert_eq!(d.formula_text, "r1 * r2 / (r1 + r2)");
     }
 
     #[test]
