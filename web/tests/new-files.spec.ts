@@ -388,3 +388,24 @@ test("See them goes to the suspicious rows and keeps the results", async ({ page
   await page.goBack();
   await expect(page.locator("#drop")).toBeVisible();
 });
+
+test("a formula between two dates is copied as Python and Excel", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("./");
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const start = new Date(Date.UTC(2024, 2, 1, 6 + (i % 12), (i * 7) % 60));
+    const minutes = 5 + ((i * 13) % 90);
+    const end = new Date(start.getTime() + minutes * 60_000);
+    const text = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+    return `${i + 1},${text(start)},${text(end)},${minutes}`;
+  }).join("\n");
+  await open(page, "trips.csv", `trip,start,end,minutes\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const card = page.locator('article[data-column="minutes"]');
+  await expect(card).toContainText("minutes = end - start", { timeout: 60_000 });
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await card.locator(".copy-as").getByRole("button", { name: "Python (pandas)" }).click();
+  expect(await clipboard()).toContain('pd.to_datetime(df["end"])');
+  await card.locator(".copy-as").getByRole("button", { name: "Excel" }).click();
+  expect(await clipboard()).toContain("(C2 - DATE(1970, 1, 1)) * 1440");
+});
