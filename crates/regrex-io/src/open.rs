@@ -242,6 +242,20 @@ pub fn open_any(
         loaded.converted.retain(|(c, _)| !is_ignored(c));
         loaded.ignored = ignore.to_vec();
     }
+    // The first sheet is a cover or a summary: when one other sheet alone
+    // has numbers, it is the table.
+    if sheet.is_none() && loaded.table.columns.is_empty() && loaded.sheets.len() > 1 {
+        let mut with_numbers = loaded.sheets[1..].iter().filter_map(|name| {
+            open_any(path, Some(name), with, ignore)
+                .ok()
+                .filter(|o| !o.loaded.table.columns.is_empty())
+                .map(|o| (name, o))
+        });
+        if let (Some((name, mut found)), None) = (with_numbers.next(), with_numbers.next()) {
+            found.loaded.sheet_read = Some(name.clone());
+            return Ok(found);
+        }
+    }
     if loaded.rows.is_empty() && !loaded.header.is_empty() {
         return Err("the file has column names but no rows of data".into());
     }
@@ -314,5 +328,21 @@ mod tests {
         assert!(!o.loaded.table.names.iter().any(|n| n == "x"));
         assert!(open(&a, None, None, &["nope".to_string()]).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cover_sheet_gives_way_to_the_only_sheet_with_numbers() {
+        // Sheets Resum (two lines of text), Dades (the table) and Buida.
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/cover_sheet.xlsx"
+        ));
+        for opened in [open(path, None, None, &[]), open_any(path, None, None, &[])] {
+            let loaded = opened.unwrap().loaded;
+            assert_eq!(loaded.sheet_read.as_deref(), Some("Dades"));
+            assert_eq!(loaded.rows.len(), 30);
+        }
+        let asked = open_any(path, Some("Resum"), None, &[]).unwrap().loaded;
+        assert_eq!(asked.sheet_read, None);
     }
 }

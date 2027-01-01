@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A workbook whose first sheet is a cover or a summary with no numbers is read from the only sheet that has numbers, and says so (`Read the sheet Dades: Resum has no numbers`, `sheet_read` in the JSON), instead of failing ([#439](https://github.com/dabupr/regrex/issues/439)).
 - A plain formula (`c = a + b`) is no longer named after a degenerate case of a law ("Law of cosines with γ = 3.14159"): it is named only by a library formula it is exactly ([#437](https://github.com/dabupr/regrex/issues/437)).
 - A scan of fewer than 4 rows says that a formula needs at least 4 rows to be told from chance (the agent report in its first note), and one row is `1 row` ([#438](https://github.com/dabupr/regrex/issues/438)).
 - JSON: rows nested in the answer of a web API (`{"meta": {...}, "data": {"items": [...]}}`) are found, the longest array of rows up to four levels deep; an object of objects is read as rows (pandas' `orient="index"`) only when they have the same names ([#435](https://github.com/dabupr/regrex/issues/435)).

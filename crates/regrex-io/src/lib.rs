@@ -101,6 +101,9 @@ pub struct Loaded {
     pub second_header_line: bool,
     /// Columns left out on request (`--ignore`), as they were asked for.
     pub ignored: Vec<String>,
+    /// The sheet read in place of the first one, which has no numbers,
+    /// when no sheet was asked for and only this one has numbers.
+    pub sheet_read: Option<String>,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -1127,6 +1130,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         file_columns,
         second_header_line,
         ignored: Vec::new(),
+        sheet_read: None,
         formulas_without_values: Vec::new(),
     }
 }

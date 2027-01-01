@@ -65,6 +65,10 @@ pub struct AgentReport {
     /// none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ignored_columns: Vec<String>,
+    /// The sheet read in place of the first one, which has no numbers;
+    /// absent when the first sheet, or the one asked for, was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_read: Option<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -368,6 +372,7 @@ impl AgentReport {
             lines_below_data: loaded.lines_below_data,
             second_header_line: loaded.second_header_line,
             ignored_columns: loaded.ignored.clone(),
+            sheet_read: loaded.sheet_read.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: out_columns,
