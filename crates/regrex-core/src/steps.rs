@@ -75,6 +75,7 @@ pub(crate) fn explain_by_steps_in(
     let steps = steps(table, order);
     distance(table, target, &candidates, &steps, config)
         .or_else(|| running_total(table, target, &candidates, &steps, config))
+        .or_else(|| running_total_per_label(table, target, &candidates, order, profile, config))
         .or_else(|| change(table, target, &candidates, &steps, config))
         .or_else(|| window(table, target, &candidates, order, config))
         .or_else(|| count_so_far(table, target, order, config))
@@ -487,6 +488,71 @@ fn zero_for_blank(x: &[f64]) -> Vec<f64> {
     x.iter()
         .map(|&v| if v.is_nan() { 0.0 } else { v })
         .collect()
+}
+
+/// Labels a column may have for [`running_total_per_label`].
+const MAX_RUNNING_LABELS: usize = 20;
+
+/// A running total kept apart for each label of a column, the rows of the
+/// labels mixed: `region_total = previous region_total of the same region
+/// + units` (#490).
+fn running_total_per_label(
+    table: &Table,
+    target: usize,
+    candidates: &[usize],
+    order: &Order,
+    profile: &Profile,
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let x = &table.columns[order.column];
+    let labels = (0..table.columns.len()).filter(|&g| {
+        g != target
+            && g != order.column
+            && profile.columns.get(g).is_some_and(|p| {
+                (2..=MAX_RUNNING_LABELS).contains(&p.distinct)
+                    && (table.is_category(g)
+                        || matches!(p.role, Role::Flag | Role::Regime | Role::Code))
+            })
+    });
+    for g in labels {
+        let col = &table.columns[g];
+        let mut last: std::collections::HashMap<(usize, u64), usize> = Default::default();
+        let mut steps = Vec::new();
+        for &r in &order.sorted {
+            if !col[r].is_finite() {
+                continue;
+            }
+            let key = (order.group_of[r], col[r].to_bits());
+            if let Some(&a) = last.get(&key) {
+                if x[r] > x[a] {
+                    steps.push((a, r));
+                }
+            }
+            last.insert(key, r);
+        }
+        // Only when the labels are mixed: in runs, the plain running total
+        // already sees them apart.
+        let adjacent = order
+            .sorted
+            .windows(2)
+            .filter(|w| col[w[0]] == col[w[1]])
+            .count();
+        if adjacent == order.sorted.len().saturating_sub(1) {
+            continue;
+        }
+        let others: Vec<usize> = candidates.iter().copied().filter(|&c| c != g).collect();
+        if let Some(mut d) = running_total(table, target, &others, &steps, config) {
+            let name = &table.names[target];
+            d.formula_text = d.formula_text.replacen(
+                &format!("previous {name}"),
+                &format!("previous {name} of the same {}", table.names[g]),
+                1,
+            );
+            d.inputs.push(g);
+            return Some(d);
+        }
+    }
+    None
 }
 
 /// Most candidate columns for which [`running_total`] tries pairs.
@@ -1511,6 +1577,34 @@ mod tests {
         );
         let d = explain(&t, "stock").expect("stock");
         assert_eq!(d.formula_text, "previous stock + received - shipped");
+    }
+
+    #[test]
+    fn a_running_total_per_label_with_the_rows_mixed() {
+        // region_total = previous region_total of the same region + units
+        // (#490).
+        let mut seed = 23u64;
+        let (mut row, mut region, mut units, mut total) = (vec![], vec![], vec![], vec![]);
+        let mut sums = [0.0; 2];
+        for i in 0..60 {
+            let g = usize::from(lcg(&mut seed, 2) > 0.0);
+            let u = 1.0 + lcg(&mut seed, 50);
+            sums[g] += u;
+            row.push(i as f64);
+            region.push(g as f64);
+            units.push(u);
+            total.push(sums[g]);
+        }
+        let t = table(
+            &["row", "region", "units", "region_total"],
+            vec![row, region, units, total],
+            vec![Some(0); 4],
+        );
+        let d = explain(&t, "region_total").expect("region_total");
+        assert_eq!(
+            d.formula_text,
+            "previous region_total of the same region + units"
+        );
     }
 
     #[test]
