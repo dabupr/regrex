@@ -1714,3 +1714,54 @@ fn too_few_rows_are_said_to_be_too_few() {
         .unwrap()
         .contains("fewer than 4 rows"));
 }
+
+#[test]
+fn an_order_table_gives_the_discounted_total_and_no_fitted_quantity() {
+    // #563: Qty of 1 to 9 is checked within ±0.5, where a fitted
+    // `Qty = 1.04 * (Discount + Total / Unit price)` also holds; the total
+    // solved for Qty is shown instead.
+    let dir = std::env::temp_dir().join("regrex-orders-563");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let mut text = String::from("Item,Qty,Unit price,Discount,Total\n");
+    for i in 0..30u32 {
+        let qty = 1 + (i * 5) % 9;
+        let price = 2.5 + f64::from((i * 41) % 113) * 0.49;
+        let discount = [0.0, 0.05, 0.1][((i * 7) % 3) as usize];
+        let total = (f64::from(qty) * price * (1.0 - discount) * 100.0).round() / 100.0;
+        text.push_str(&format!("i{i},{qty},{price:.2},{discount},{total:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("Total = Qty * Unit price * (1 - Discount)"),
+        "{scan}"
+    );
+    assert!(!scan.contains("1.04"), "{scan}");
+}
+
+#[test]
+fn a_grade_sheet_gives_its_weighted_final_mark() {
+    // #566: marks of 40 to 100, final written with one decimal.
+    let dir = std::env::temp_dir().join("regrex-grades-566");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("grades.csv");
+    let mut text = String::from("Exam,Homework,Project,Final\n");
+    for i in 0..40u32 {
+        let (e, h, p) = (
+            40 + (i * 37) % 61,
+            40 + (i * 53) % 61,
+            40 + (i * 29 + 11) % 61,
+        );
+        let f = (0.5 * f64::from(e) + 0.2 * f64::from(h) + 0.3 * f64::from(p)) * 10.0;
+        text.push_str(&format!("{e},{h},{p},{:.1}\n", f.round() / 10.0));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("Final = 0.5 * Exam + 0.2 * Homework + 0.3 * Project   40/40 rows"),
+        "{scan}"
+    );
+}
