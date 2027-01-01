@@ -205,7 +205,27 @@ pub fn open_any(
             }
             continue;
         }
-        let index = column_index(&loaded.table, name)?;
+        // A text column, left out of the numbers already, is ignored
+        // without an error: the caller need not know which columns were
+        // read as numbers.
+        if find_exact(&loaded.table, name).is_none()
+            && loaded
+                .header
+                .iter()
+                .any(|h| h.trim().eq_ignore_ascii_case(name.trim()))
+        {
+            continue;
+        }
+        let index = column_index(&loaded.table, name).map_err(|_| {
+            let header: Vec<String> = loaded.header.iter().map(|h| h.trim().to_string()).collect();
+            let guess = crate::own_formula::likely_column(name, &header)
+                .map(|c| format!("; did you mean {c:?}?"))
+                .unwrap_or_default();
+            format!(
+                "cannot ignore {name:?}: the table has no column by that name{guess} (columns: {})",
+                header.join(", ")
+            )
+        })?;
         loaded.table.remove_column(index);
     }
     // An ignored column is no category, free text or column read as

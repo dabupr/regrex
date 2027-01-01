@@ -1350,3 +1350,19 @@ fn likely_wrong_commands_get_the_right_one() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_text_column_can_be_ignored_and_a_typo_is_told() {
+    let csv = "name,price,qty,total\nA,1.5,2,3\nB,2,4,8\nC,3,3,9\nD,4,5,20\n";
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["describe", "-", "--ignore", "Name"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("Ignored: Name"), "{stdout}");
+    let (ok, _, stderr) = regrex_with_input(&["describe", "-", "--ignore", "nme"], csv.as_bytes());
+    assert!(!ok);
+    assert!(stderr.contains("did you mean \"name\"?"), "{stderr}");
+    assert!(
+        stderr.contains("(columns: name, price, qty, total)"),
+        "{stderr}"
+    );
+}
