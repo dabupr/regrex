@@ -319,6 +319,11 @@ impl Writer<'_> {
                 code
             }
         };
+        // As the report writes it: `days * principal * rate / 365`, not
+        // `0.0027397260273972603 * days * principal * rate`.
+        if let Some((n, rest)) = regrex_core::expr::leading_one_over_whole(e) {
+            return self.term(&Expr::binary(BinaryOp::Div, rest, Expr::Const(n)));
+        }
         Ok(match e {
             Expr::Var(i) => (self.column(*i)?, Atom),
             Expr::Const(c) if *c < 0.0 => (format!("-{}", number(-c)), Negated),
@@ -915,6 +920,20 @@ mod tests {
             .clone()
             .unwrap();
         assert_eq!(code, "1 - B2 / 2");
+    }
+
+    #[test]
+    fn one_over_a_count_divides() {
+        // A fitted 1/365 is exported as the report writes it (#519).
+        use regrex_core::{BinaryOp, Expr};
+        let names = ["x".to_string(), "y".to_string()];
+        let expr = Expr::binary(BinaryOp::Mul, Expr::Const(1.0 / 365.0), Expr::Var(0));
+        let d = DerivedColumn::new(1, expr, &names, 2, 2);
+        let code = export(&loaded(), &[d], Target::Excel)[0]
+            .code
+            .clone()
+            .unwrap();
+        assert_eq!(code, "B2 / 365");
     }
 
     #[test]
