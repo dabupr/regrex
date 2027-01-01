@@ -184,6 +184,7 @@ class ScanReport(_ScanReport, total=False):
     second_header_line: bool
     ignored_columns: "list[str]"
     sheet_read: str
+    sheet: str
     formulas_without_values: "list[SheetFormula]"
 
 
@@ -220,6 +221,7 @@ class Description(_Description, total=False):
     second_header_line: bool
     ignored_columns: "list[str]"
     sheet_read: str
+    sheet: str
     formulas_without_values: "list[SheetFormula]"
 
 

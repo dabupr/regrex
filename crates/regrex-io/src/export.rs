@@ -837,6 +837,7 @@ mod tests {
             second_header_line: false,
             ignored: Vec::new(),
             sheet_read: None,
+            sheet: None,
             formulas_without_values: Vec::new(),
         }
     }

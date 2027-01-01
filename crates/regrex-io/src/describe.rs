@@ -52,6 +52,9 @@ pub struct Description {
     /// absent when the first sheet, or the one asked for, was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_read: Option<String>,
+    /// The sheet or table read, when the file has two or more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -94,6 +97,7 @@ impl Description {
             second_header_line: loaded.second_header_line,
             ignored_columns: loaded.ignored.clone(),
             sheet_read: loaded.sheet_read.clone(),
+            sheet: loaded.sheet.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
@@ -142,10 +146,7 @@ impl Description {
             );
         }
         if let (Some(read), Some(first)) = (&self.sheet_read, self.sheets.first()) {
-            let _ = writeln!(
-                s,
-                "Read the sheet {read}: {first} has no numbers (--sheet to pick another)"
-            );
+            let _ = writeln!(s, "Read the sheet {read}: {first} has no numbers.");
         }
         if !self.ignored_columns.is_empty() {
             let _ = writeln!(s, "Ignored: {}", self.ignored_columns.join(", "));
@@ -177,7 +178,22 @@ impl Description {
             }
         }
         if !self.sheets.is_empty() {
-            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
+            let sheets: Vec<String> = self
+                .sheets
+                .iter()
+                .map(|n| {
+                    if self.sheet.as_ref() == Some(n) {
+                        format!("{n} (read)")
+                    } else {
+                        n.clone()
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                s,
+                "Sheets: {}. Pick another with --sheet.",
+                sheets.join(", ")
+            );
         }
         if let Some(j) = &self.joined {
             let _ = writeln!(s, "{}", j.summary());

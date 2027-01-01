@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A file with several sheets or tables says which one was read: `Sheets: customers (read), orders. Pick another with --sheet.`, and `sheet` in the JSON ([#461](https://github.com/dabupr/regrex/issues/461)).
 - `total == price * qty` is read as `total = price * qty`; MCP lists may be given as names separated by commas (`"inputs": "price, qty"`); and a formula that names no column proposes the only numeric column it doesn't use (`as in "total = price*qty"`) ([#457](https://github.com/dabupr/regrex/issues/457)).
 - Python: a polars LazyFrame is collected and a Series (pandas or polars) read as a one-column table, instead of warnings and a `TypeError` ([#455](https://github.com/dabupr/regrex/issues/455)).
 - Numbers written with the typeset minus sign (`−5%`, U+2212, as web pages and word processors write it) are read as negative numbers, not as text ([#451](https://github.com/dabupr/regrex/issues/451)).

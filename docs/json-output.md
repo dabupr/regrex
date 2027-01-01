@@ -70,6 +70,7 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
 | `columns` | Numeric columns that were analysed. |
 | `skipped_columns` | Columns left out because they are not numeric. |
 | `sheets` | The sheets of a workbook or the tables of a SQLite database, when it has more than one, so the others can be read with `--sheet` (`sheet` in MCP and Python). Absent otherwise. The agent report and `describe` have it too. |
+| `sheet` | The sheet or table read, when the file has two or more (see `sheets`); absent otherwise. The agent report and `describe` have it too. |
 | `sheet_read` | The sheet read when no `--sheet` was given and the first one has no numbers (a cover or summary sheet) while exactly one other sheet has; absent otherwise. The agent report and `describe` have it too. |
 | `ignored_columns` | Columns left out on request (`--ignore`, MCP and Python `ignore`), as they were asked for; absent when none. The agent report and `describe` have it too. |
 | `lines_above_header` | Lines (or sheet rows) above the header of a CSV file or a spreadsheet that were left out, such as a title, a date and a blank line (absent when there were none). Rows are counted from the first row after the header. The agent report and `describe` have it too. |

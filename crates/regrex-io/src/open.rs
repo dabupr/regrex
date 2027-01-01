@@ -253,11 +253,18 @@ pub fn open_any(
         });
         if let (Some((name, mut found)), None) = (with_numbers.next(), with_numbers.next()) {
             found.loaded.sheet_read = Some(name.clone());
+            found.loaded.sheet = Some(name.clone());
             return Ok(found);
         }
     }
     if loaded.rows.is_empty() && !loaded.header.is_empty() {
         return Err("the file has column names but no rows of data".into());
+    }
+    if loaded.sheets.len() > 1 {
+        loaded.sheet = match sheet {
+            Some(asked) => crate::pick_sheet(&loaded.sheets, asked, "sheet", "the file").ok(),
+            None => loaded.sheets.first().cloned(),
+        };
     }
     Ok(Opened { loaded, joined })
 }
@@ -342,7 +349,8 @@ mod tests {
             assert_eq!(loaded.sheet_read.as_deref(), Some("Dades"));
             assert_eq!(loaded.rows.len(), 30);
         }
-        let asked = open_any(path, Some("Resum"), None, &[]).unwrap().loaded;
+        let asked = open_any(path, Some("resum"), None, &[]).unwrap().loaded;
         assert_eq!(asked.sheet_read, None);
+        assert_eq!(asked.sheet.as_deref(), Some("Resum"));
     }
 }

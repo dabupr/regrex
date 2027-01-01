@@ -104,6 +104,8 @@ pub struct Loaded {
     /// The sheet read in place of the first one, which has no numbers,
     /// when no sheet was asked for and only this one has numbers.
     pub sheet_read: Option<String>,
+    /// The sheet or table read, when the file has two or more.
+    pub sheet: Option<String>,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -1168,6 +1170,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         second_header_line,
         ignored: Vec::new(),
         sheet_read: None,
+        sheet: None,
         formulas_without_values: Vec::new(),
     }
 }
