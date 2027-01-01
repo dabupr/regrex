@@ -363,17 +363,31 @@ fn running_total(
     for &c in candidates {
         let x = &table.columns[c];
         let tol = 2.0 * rounding(table, target) + rounding(table, c);
+        // A step within the rounding says nothing about the column added,
+        // but one that is small on both sides follows it too (a deposit of
+        // -1, #386).
+        let small = |a: usize, b: usize| x[b].abs() <= tol && (t[b] - t[a]).abs() <= tol;
         let holds = |a: usize, b: usize| {
             let dt = t[b] - t[a];
-            // A step within the rounding says nothing about the column
-            // added.
-            x[b].abs() > tol && (dt - x[b]).abs() <= tol.max(1e-9 * dt.abs())
+            (x[b].abs() > tol || small(a, b)) && (dt - x[b]).abs() <= tol.max(1e-9 * dt.abs())
         };
         let Some((rows, checked)) =
             count_steps(table, &[target, c], steps, config.min_match, holds)
         else {
             continue;
         };
+        // Most of the steps that hold must say something.
+        let mut held = vec![false; t.len()];
+        for &r in &rows {
+            held[r] = true;
+        }
+        let telling = steps
+            .iter()
+            .filter(|&&(a, b)| held[b] && !small(a, b))
+            .count();
+        if 2 * telling < rows.len() {
+            continue;
+        }
         if best.as_ref().is_none_or(|b| rows.len() > b.1.len()) {
             best = Some((c, rows, checked));
         }
@@ -791,6 +805,36 @@ mod tests {
         let d = explain(&t, "balance").expect("a running total");
         assert_eq!(d.formula_text, "previous balance + amount");
         assert!(explain(&t, "amount").is_none());
+    }
+
+    #[test]
+    fn a_running_total_with_steps_of_one() {
+        // Whole numbers, and some deposits of -1 or 1: those rows follow
+        // the running total too (#386).
+        let (mut day, mut deposit, mut balance) = (vec![], vec![], vec![]);
+        let (mut b, mut seed) = (100.0, 8u64);
+        for i in 0..40 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let d = match i % 9 {
+                4 => -1.0,
+                7 => 1.0,
+                _ => ((seed >> 33) % 171) as f64 - 50.0,
+            };
+            b += d;
+            day.push(i as f64);
+            deposit.push(d);
+            balance.push(b);
+        }
+        let t = table(
+            &["day", "deposit", "balance"],
+            vec![day, deposit, balance],
+            vec![Some(0); 3],
+        );
+        let d = explain(&t, "balance").expect("a running total");
+        assert_eq!(d.formula_text, "previous balance + deposit");
+        assert_eq!(d.matched, d.checked);
     }
 
     #[test]
