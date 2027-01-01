@@ -45,8 +45,16 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export function asRead(x: number | null, readAs: string | null | undefined): string {
   if (x === null || !Number.isFinite(x)) return "–";
   if (readAs === TIMES) {
+    const sign = x < 0 ? "-" : "";
+    if (Math.abs(x - Math.round(x)) > 1e-9) {
+      // Seconds, to the millisecond: 2.786 minutes is 00:02:47.12.
+      const ms = Math.round(Math.abs(x) * 60_000);
+      const minutes = Math.floor(ms / 60_000);
+      const seconds = ((ms % 60_000) / 1000).toFixed(3).replace(/\.?0+$/, "").padStart(2, "0");
+      return `${sign}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}:${seconds}`;
+    }
     const m = Math.round(Math.abs(x));
-    return `${x < 0 ? "-" : ""}${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+    return `${sign}${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
   }
   if (readAs === DATES || readAs === DATE_TIMES) {
     const ms = readAs === DATES ? Math.round(x) * 86_400_000 : Math.round(x) * 60_000;

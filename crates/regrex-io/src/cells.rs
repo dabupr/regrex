@@ -417,6 +417,14 @@ pub fn written_as_read(value: f64, read_as: &str) -> Option<String> {
         return None;
     }
     let clock = |minutes: i64| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    if read_as == TIMES_NOTE && (value - value.round()).abs() > 1e-9 {
+        // Seconds, to the millisecond: 2.786 minutes is 00:02:47.12.
+        let ms = (value.abs() * 60_000.0).round() as i64;
+        let seconds = format!("{:06.3}", (ms % 60_000) as f64 / 1000.0);
+        let seconds = seconds.trim_end_matches('0').trim_end_matches('.');
+        let sign = if value < 0.0 { "-" } else { "" };
+        return Some(format!("{sign}{}:{seconds}", clock(ms / 60_000)));
+    }
     let date = |days: i64| {
         // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
         let z = days + 719_468;
@@ -585,6 +593,21 @@ fn parse_clock(s: &str) -> Option<f64> {
         return None;
     }
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    // `1:24.857`, a lap or race time: minutes, then seconds with a fraction
+    // (a time of day never has a fraction of a minute).
+    if let [m, sec] = parts[..] {
+        if let Some((whole, frac)) = sec.split_once('.') {
+            if !digits(m) || m.len() > 3 || !digits(whole) || whole.len() != 2 || !digits(frac) {
+                return None;
+            }
+            let seconds: f64 = sec.parse().ok()?;
+            if seconds >= 60.0 {
+                return None;
+            }
+            let minutes: f64 = m.parse().ok()?;
+            return Some(sign * (minutes + seconds / 60.0));
+        }
+    }
     let (h, m) = (parts[0], parts[1]);
     if !digits(h) || h.len() > 3 || !digits(m) || m.len() != 2 {
         return None;
@@ -736,6 +759,13 @@ mod tests {
             Some("2024-03-01 10:15")
         );
         assert_eq!(written_as_read(3.0, "numbers in km"), None);
+        assert_eq!(
+            written_as_read(2.0 + 47.12 / 60.0, TIMES_NOTE).as_deref(),
+            Some("00:02:47.12")
+        );
+        assert_eq!(parse_clock("1:24.857"), Some(1.0 + 24.857 / 60.0));
+        assert_eq!(parse_clock("1:24"), Some(84.0));
+        assert_eq!(parse_clock("1:75.5"), None);
     }
 
     use super::*;
