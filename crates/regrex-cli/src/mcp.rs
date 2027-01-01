@@ -1134,7 +1134,21 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
         }
         if let (true, Some(f)) = (matches, scale) {
             let ratio = f / want;
-            if (ratio - 1.0).abs() > 1e-9 {
+            // `speed * time / 60` with speed in km/h and time in min: the
+            // 1/60 is the conversion the units need, so the result is in km.
+            let converts = constant_factor(&formula)
+                .is_some_and(|k| (ratio - 1.0).abs() > 1e-9 && (k / ratio - 1.0).abs() < 1e-6);
+            if converts {
+                let k = constant_factor(&formula).expect("checked");
+                let written = if k.abs() < 1.0 {
+                    format!("/ {}", regrex_core::expr::format_number(1.0 / k))
+                } else {
+                    format!("* {}", regrex_core::expr::format_number(k))
+                };
+                result["message"] = json!(format!(
+                    "the dimension is right, and the formula's constant ({written}) is the conversion these units need: its result is in {expected}"
+                ));
+            } else if (ratio - 1.0).abs() > 1e-9 {
                 // 60 km/h for 30 min: v * t = 1800, and 1800 * (1/60) = 30 km.
                 let (r, inverse) = (
                     regrex_core::expr::format_number(ratio),
@@ -1342,6 +1356,26 @@ fn unit_texts(args: &Value) -> Result<Vec<(String, String)>, ToolError> {
 /// unit (`v * t` with km/h and min: 1000 / 60 m), or `None` when it cannot
 /// be told (a fitted constant) or the formula adds terms whose units
 /// differ by a factor (`km + m`).
+/// The number a formula that only multiplies, divides and raises to
+/// powers multiplies its columns by: `1/60` for `speed * time / 60`.
+/// `None` for a sum or a function.
+fn constant_factor(e: &Expr) -> Option<f64> {
+    match e {
+        Expr::Var(_) => Some(1.0),
+        Expr::Const(c) => Some(*c),
+        Expr::Unary(UnaryOp::Neg, a) => constant_factor(a).map(|k| -k),
+        Expr::Unary(UnaryOp::Square, a) => constant_factor(a).map(|k| k * k),
+        Expr::Binary(BinaryOp::Mul, a, b) => Some(constant_factor(a)? * constant_factor(b)?),
+        Expr::Binary(BinaryOp::Div, a, b) => Some(constant_factor(a)? / constant_factor(b)?),
+        Expr::Binary(BinaryOp::Pow, a, b) => match **b {
+            Expr::Const(p) => Some(constant_factor(a)?.powf(p)),
+            _ => None,
+        },
+        _ => None,
+    }
+    .filter(|k| k.is_finite() && *k != 0.0)
+}
+
 fn scale_of(e: &Expr, factors: &[f64]) -> Option<f64> {
     match e {
         Expr::Var(i) => factors.get(*i).copied(),
@@ -1666,6 +1700,31 @@ mod tests {
             assert_eq!(r["structuredContent"]["changes_total"], 0, "{r}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn check_units_sees_the_constant_that_converts() {
+        // `speed * time / 60` as regrex finds it for km/h and min (#530).
+        let r = call(
+            "check_units",
+            json!({ "formula": "distance = speed * time / 60", "units": { "speed": "km/h", "time": "min", "distance": "km" } }),
+        );
+        let out = &r["structuredContent"];
+        assert_eq!(out["matches_expected"], true, "{out}");
+        assert!(out.get("scale").is_none(), "{out}");
+        assert!(
+            out["message"]
+                .as_str()
+                .unwrap()
+                .contains("(/ 60) is the conversion"),
+            "{out}"
+        );
+        // Without it, the result is in sixtieths of a km.
+        let r = call(
+            "check_units",
+            json!({ "formula": "distance = speed * time", "units": { "speed": "km/h", "time": "min", "distance": "km" } }),
+        );
+        assert!(r["structuredContent"]["scale"].as_f64().unwrap() < 0.02);
     }
 
     #[test]
