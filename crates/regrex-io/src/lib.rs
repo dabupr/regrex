@@ -835,6 +835,7 @@ fn cell_text(c: &Data) -> String {
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => if *b { "1" } else { "0" }.to_string(),
         Data::DateTime(d) if d.is_datetime() => excel_date_text(d),
+        Data::DateTime(d) if d.is_duration() => excel_duration_text(d.as_f64()),
         other => other.to_string(),
     }
 }
@@ -865,6 +866,20 @@ fn excel_date_text(d: &calamine::ExcelDateTime) -> String {
     } else {
         format!("{year:04}-{month:02}-{day:02} {time}")
     }
+}
+
+/// An Excel duration (a cell formatted `[h]:mm`), which Excel stores in days,
+/// as the text a CSV file would have (`26:30:00`), so that it is read as
+/// minutes like any other time.
+fn excel_duration_text(days: f64) -> String {
+    let seconds = (days.abs() * 86_400.0).round() as i64;
+    let sign = if days < 0.0 { "-" } else { "" };
+    format!(
+        "{sign}{}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 /// Parses a number written as `1234.5`, `1,234.5`, `1234,5` or `1.234,5`.
