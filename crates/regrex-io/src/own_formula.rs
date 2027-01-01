@@ -271,7 +271,7 @@ fn abbreviates(a: &[char], b: &[char]) -> bool {
     short.iter().all(|c| rest.any(|l| l == c))
 }
 
-fn edit_distance(a: &[char], b: &[char]) -> usize {
+pub(crate) fn edit_distance(a: &[char], b: &[char]) -> usize {
     let mut previous: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.iter().enumerate() {
         let mut current = vec![i + 1];

@@ -395,10 +395,10 @@ fn open_file(
 ) -> PyResult<regrex_io::open::Opened> {
     for p in std::iter::once(path).chain(with) {
         if !p.exists() {
-            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
-                "no such file: {}",
-                p.display()
-            )));
+            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(
+                regrex_io::open::not_a_file(p)
+                    .unwrap_or_else(|| format!("no such file: {}", p.display())),
+            ));
         }
     }
     regrex_io::open::check_sheet(path, sheet).map_err(value_error)?;
@@ -413,10 +413,10 @@ fn open_file_any(
 ) -> PyResult<regrex_io::open::Opened> {
     for p in std::iter::once(path).chain(with) {
         if !p.exists() {
-            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
-                "no such file: {}",
-                p.display()
-            )));
+            return Err(pyo3::exceptions::PyFileNotFoundError::new_err(
+                regrex_io::open::not_a_file(p)
+                    .unwrap_or_else(|| format!("no such file: {}", p.display())),
+            ));
         }
     }
     regrex_io::open::check_sheet(path, sheet).map_err(value_error)?;

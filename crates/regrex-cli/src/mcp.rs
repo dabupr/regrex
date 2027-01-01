@@ -166,7 +166,7 @@ impl Access {
             return Err(outside());
         }
         if resolved.is_dir() {
-            return Err(folder_listing(path, &resolved));
+            return Err(regrex_io::open::folder_listing(path, &resolved));
         }
         let size = std::fs::metadata(&resolved)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?
@@ -192,45 +192,6 @@ impl Access {
             .collect::<Vec<_>>()
             .join(", ")
     }
-}
-
-/// The error for a folder given as a file: the files in it that Regrex can
-/// read, so the caller can pick one.
-fn folder_listing(path: &Path, dir: &Path) -> String {
-    const READABLE: [&str; 18] = [
-        "csv", "tsv", "txt", "xlsx", "xlsm", "xls", "xlsb", "ods", "json", "ndjson", "jsonl",
-        "geojson", "parquet", "arrow", "feather", "sqlite", "sqlite3", "db",
-    ];
-    let mut files: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| {
-            name.rsplit_once('.')
-                .is_some_and(|(_, ext)| READABLE.contains(&ext.to_ascii_lowercase().as_str()))
-        })
-        .collect();
-    files.sort();
-    if files.is_empty() {
-        return format!(
-            "{} is a folder, with no file Regrex can read in it",
-            path.display()
-        );
-    }
-    let more = files.len().saturating_sub(30);
-    files.truncate(30);
-    let more = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
-    format!(
-        "{} is a folder; files Regrex can read in it: {}{more}",
-        path.display(),
-        files.join(", ")
-    )
 }
 
 /// Removes `.` and `..` from an absolute path without touching the disk.

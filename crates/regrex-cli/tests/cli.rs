@@ -146,7 +146,26 @@ fn helpful_errors() {
 
     let (ok, _, stderr) = regrex(&["scan", "tests/missing.csv"]);
     assert!(!ok);
-    assert!(stderr.contains("cannot read"), "{stderr}");
+    assert!(
+        stderr.contains("no such file: tests/missing.csv"),
+        "{stderr}"
+    );
+    // A near name, a folder and a web address each say what to do.
+    let (ok, _, stderr) = regrex(&["scan", "tests/invoice.csv"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("did you mean tests/invoices.csv?"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = regrex(&["scan", "tests"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("tests is a folder; files Regrex can read in it: "),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = regrex(&["scan", "https://example.com/data.csv"]);
+    assert!(!ok);
+    assert!(stderr.contains("is a web address"), "{stderr}");
 
     let header_only = std::env::temp_dir().join("regrex-header-only.csv");
     std::fs::write(&header_only, "price,quantity\n").unwrap();

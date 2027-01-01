@@ -185,8 +185,10 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
         let name = stdin_name(&bytes);
         (bytes, name)
     } else {
-        let bytes =
-            std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
+        let bytes = std::fs::read(path).map_err(|e| {
+            err(crate::open::not_a_file(path)
+                .unwrap_or_else(|| format!("cannot read {}: {e}", path.display())))
+        })?;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         (bytes, name)
     };

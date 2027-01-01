@@ -272,6 +272,101 @@ pub fn open_any(
     Ok(Opened { loaded, joined })
 }
 
+/// Why `path` is not a file to read, said so the caller can fix it: a web
+/// address (download it first), a folder (with the files in it that Regrex
+/// reads), or a missing file (with a file of a similar name in its folder,
+/// `Sales.csv` for `sales.csv`). `None` when `path` is a file, or is `-`.
+pub fn not_a_file(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    if path == Path::new("-") || path.is_file() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if ["http://", "https://", "ftp://", "s3://", "gs://"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        return Some(format!(
+            "{text} is a web address: Regrex reads files on this computer; download it first (for example `curl -sLO {text}`), then read the file"
+        ));
+    }
+    if path.is_dir() {
+        return Some(folder_listing(path, path));
+    }
+    if path.exists() {
+        return None;
+    }
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let wanted: Vec<char> = name.to_lowercase().chars().collect();
+    let mut close: Vec<(usize, String)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|other| {
+            let chars: Vec<char> = other.to_lowercase().chars().collect();
+            let d = crate::own_formula::edit_distance(&wanted, &chars);
+            (d <= 2.min(wanted.len() / 4 + 1)).then_some((d, other))
+        })
+        .collect();
+    close.sort();
+    Some(match close.first() {
+        Some((_, other)) => {
+            let other = if dir == Path::new(".") {
+                other.clone()
+            } else {
+                dir.join(other).display().to_string()
+            };
+            format!("no such file: {text}; did you mean {other}?")
+        }
+        None => format!("no such file: {text}"),
+    })
+}
+
+/// The message for a folder given as a file: the files in it that Regrex
+/// can read, so the caller can pick one. `dir` is the folder on disk,
+/// `path` as it was given.
+pub fn folder_listing(path: &Path, dir: &Path) -> String {
+    const READABLE: [&str; 21] = [
+        "csv", "tsv", "txt", "tab", "dat", "xlsx", "xlsm", "xls", "xlsb", "ods", "json", "ndjson",
+        "jsonl", "geojson", "parquet", "arrow", "feather", "sqlite", "sqlite3", "db", "gz",
+    ];
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, ext)| READABLE.contains(&ext.to_ascii_lowercase().as_str()))
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return format!(
+            "{} is a folder, with no file Regrex can read in it",
+            path.display()
+        );
+    }
+    let more = files.len().saturating_sub(30);
+    files.truncate(30);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} is a folder; files Regrex can read in it: {}{more}",
+        path.display(),
+        files.join(", ")
+    )
+}
+
 /// Rows in the sample of a quick scan when none is given: 5% of the rows,
 /// and at least 2000.
 pub fn default_sample(rows: usize) -> usize {
