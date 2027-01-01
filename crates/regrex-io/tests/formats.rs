@@ -77,6 +77,31 @@ fn reads_arrow_files_and_streams() {
     arrow_data::check(&regrex_io::load_bytes("invoices.arrows", &stream, None).unwrap());
 }
 
+#[cfg(feature = "parquet")]
+#[test]
+fn reads_timestamps_with_a_named_time_zone() {
+    // pandas writes a time-zone-aware column as timestamps in "UTC".
+    use arrow_array::{ArrayRef, Int64Array, RecordBatch, TimestampSecondArray};
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+    let at = TimestampSecondArray::from(vec![1_704_067_200, 1_704_067_260, 1_704_067_380])
+        .with_timezone("UTC");
+    let batch = RecordBatch::try_from_iter([
+        ("at", Arc::new(at) as ArrayRef),
+        ("n", Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef),
+    ])
+    .unwrap();
+    let mut bytes = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut bytes, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let loaded = regrex_io::load_bytes("t.parquet", &bytes, None).unwrap();
+    assert_eq!(loaded.table.names, ["at", "n"]);
+    // Minutes since 1970, one and two minutes apart.
+    let at = &loaded.table.columns[0];
+    assert_eq!((at[1] - at[0], at[2] - at[1]), (1.0, 2.0));
+}
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn reads_sqlite_tables_like_sheets() {

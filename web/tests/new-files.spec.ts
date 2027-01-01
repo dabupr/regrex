@@ -388,3 +388,47 @@ test("See them goes to the suspicious rows and keeps the results", async ({ page
   await page.goBack();
   await expect(page.locator("#drop")).toBeVisible();
 });
+
+test("a formula between two dates is copied as Python and Excel", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("./");
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const start = new Date(Date.UTC(2024, 2, 1, 6 + (i % 12), (i * 7) % 60));
+    const minutes = 5 + ((i * 13) % 90);
+    const end = new Date(start.getTime() + minutes * 60_000);
+    const text = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+    return `${i + 1},${text(start)},${text(end)},${minutes}`;
+  }).join("\n");
+  await open(page, "trips.csv", `trip,start,end,minutes\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const card = page.locator('article[data-column="minutes"]');
+  await expect(card).toContainText("minutes = end - start", { timeout: 60_000 });
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await card.locator(".copy-as").getByRole("button", { name: "Python (pandas)" }).click();
+  expect(await clipboard()).toContain('pd.to_datetime(df["end"])');
+  await card.locator(".copy-as").getByRole("button", { name: "Excel" }).click();
+  expect(await clipboard()).toContain("(C2 - DATE(1970, 1, 1)) * 1440");
+});
+
+test("the file summary says which rows and lines were left out, and which formulas have no values", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 12 }, (_, i) => `${i + 1},${(i + 1) * 3}`).join("\n");
+  await open(page, "report.csv", `Monthly report\n\nqty,price\n${rows}\nTotal,234\n\nSource: shop database\n`);
+  const summary = page.locator("#file-summary");
+  await expect(summary).toContainText("12 rows");
+  await expect(summary).toContainText("2 lines above the header were left out");
+  await expect(summary).toContainText("The last row, a total of the rows above, was left out");
+  await expect(summary).toContainText("1 note below the data was left out");
+  await page.goto("./");
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/unsaved.xlsx", import.meta.url)));
+  await expect(page.locator("#file-summary")).toContainText("Total = Qty * Price: a formula with no saved values");
+});
+
+test("a Feather file compressed as pandas writes it (LZ4 or zstd) opens", async ({ page }) => {
+  for (const name of ["lines.feather", "lines-zstd.feather"]) {
+    await page.goto("./");
+    await page.locator("#file").setInputFiles(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)));
+    await expect(page.locator("#file-summary")).toHaveText("20 rows, 3 numeric columns, 1 text");
+    await expect(page.locator("#preview tbody tr").first()).toContainText(/north|south|east/);
+  }
+});

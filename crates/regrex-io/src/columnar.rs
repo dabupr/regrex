@@ -21,8 +21,9 @@ fn batches_to_rows<E: std::fmt::Display>(
     let mut cells: Vec<String> = Vec::new();
     for batch in batches {
         let batch = batch.map_err(|e| err(format!("cannot read the data: {e}")))?;
-        let formatters = batch
-            .columns()
+        let columns: Vec<arrow_array::ArrayRef> =
+            batch.columns().iter().map(without_zone_name).collect();
+        let formatters = columns
             .iter()
             .map(|c| ArrayFormatter::try_new(c.as_ref(), &options))
             .collect::<Result<Vec<_>, _>>()
@@ -35,6 +36,27 @@ fn batches_to_rows<E: std::fmt::Display>(
     }
     rows.shrink_to_fit();
     Ok((header, rows))
+}
+
+/// `column`, with the name of a time zone (`UTC`, `Europe/Madrid`) taken
+/// off its timestamps, which Arrow can only write with its time zone
+/// database: they are then written in UTC, the instant they hold. pandas
+/// writes `UTC` for every time-zone-aware column.
+fn without_zone_name(column: &arrow_array::ArrayRef) -> arrow_array::ArrayRef {
+    use arrow_array::Array;
+    use arrow_schema::DataType;
+    match column.data_type() {
+        DataType::Timestamp(unit, Some(zone)) if !zone.starts_with(['+', '-']) => {
+            let data = column
+                .to_data()
+                .into_builder()
+                .data_type(DataType::Timestamp(*unit, None))
+                .build()
+                .expect("the same values with no time zone");
+            arrow_array::make_array(data)
+        }
+        _ => column.clone(),
+    }
 }
 
 /// Reads an Apache Parquet file.
