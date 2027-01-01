@@ -18,11 +18,11 @@
     "@types/node": "^26.6.11",
     "@types/sql.js": "1.4.11",
     "typescript": "^7.1.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.6"
   },
   "dependencies": {
     "apache-arrow": "21.2.0",
-    "hyparquet": "1.35.2",
+    "hyparquet": "1.35.3",
     "hyparquet-compressors": "1.1.5",
     "sql.js": "1.15.2"
   }

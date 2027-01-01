@@ -181,6 +181,7 @@ td.rownum { color: var(--muted); text-align: right; }
 }
 .summary.has-warn { background: var(--warn-bg); border-color: transparent; }
 .note { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
+.noscript { margin: 0; padding: 12px 16px; background: var(--warn-bg, #fff4d6); color: var(--text); text-align: center; }
 td.bad-cell { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
 td.why { white-space: normal; min-width: 260px; color: var(--text); }
 @media (max-width: 600px) { td.why { min-width: 200px; } }
