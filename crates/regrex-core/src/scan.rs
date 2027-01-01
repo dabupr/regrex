@@ -568,7 +568,7 @@ pub fn explain_column_in(
     let explain = |config: &ScanConfig| {
         let go_on = || !config.search.stop.is_stopped();
         let found = explain_column_skipping(table, target, config, &skip);
-        let found = carried_over_instead(table, target, config, profile, found);
+        let found = carried_over_instead(table, target, config, profile, &skip, found);
         // A formula of the row's own columns that leaves many rows to
         // another one may be a link to the rows before (a record so far).
         let steps = || crate::steps::explain_by_steps(table, target, config, profile, &skip);
@@ -705,7 +705,7 @@ pub fn explain_column_detailed_in(
     };
     let explain = |config: &ScanConfig| {
         let mut e = explain_column_events(table, target, config, &skip, &quiet);
-        e.found = carried_over_instead(table, target, config, profile, e.found.take());
+        e.found = carried_over_instead(table, target, config, profile, &skip, e.found.take());
         // A formula of the row's own columns that leaves many rows to
         // another one may be a link to the rows before (a record so far).
         if e.found.as_ref().is_some_and(|d| !explained_well(Some(d)))
@@ -2378,9 +2378,27 @@ fn carried_over_instead(
     target: usize,
     config: &ScanConfig,
     profile: &crate::Profile,
+    skip: &[bool],
     found: Option<DerivedColumn>,
 ) -> Option<DerivedColumn> {
     let d = found?;
+    // A formula with fitted constants may stand for a share of a column
+    // on the row before (#567).
+    if !d.steps && !d.copy && crate::confidence::fitted_constants(&d.formula) > 0 {
+        // Or for a link to the rows before that holds as often, with no
+        // constant fitted: `balance = previous balance - principal` for a
+        // curve of the month.
+        let as_often = |s: &DerivedColumn| s.matched * d.checked >= d.matched * s.checked;
+        if let Some(s) = crate::steps::share_of_previous(table, target, config, profile)
+            .filter(as_often)
+            .or_else(|| {
+                crate::steps::explain_by_steps(table, target, config, profile, skip)
+                    .filter(|s| as_often(s) && s.exceptions.len() <= d.exceptions.len())
+            })
+        {
+            return Some(s);
+        }
+    }
     if d.steps || d.copy || !d.exceptions.is_empty() {
         return Some(d);
     }
@@ -6685,6 +6703,48 @@ mod tests {
             columns,
             ..Table::default()
         }
+    }
+
+    #[test]
+    fn the_interest_of_a_loan_is_a_share_of_the_balance_the_month_before() {
+        // 18,000 over 60 months at 7.9 % a year (#567).
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        let (rate, n): (f64, i32) = (0.079 / 12.0, 60);
+        let payment = round(18000.0 * rate / (1.0 - (1.0 + rate).powi(-n)));
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 5];
+        let mut balance: f64 = 18000.0;
+        for month in 1..=n {
+            let interest = round(balance * rate);
+            let principal = if month == n {
+                balance
+            } else {
+                round(payment - interest)
+            };
+            balance = round(balance - principal);
+            for (c, v) in [f64::from(month), payment, interest, principal, balance]
+                .into_iter()
+                .enumerate()
+            {
+                cols[c].push(v);
+            }
+        }
+        let table = Table {
+            names: ["Month", "Payment", "Interest", "Principal", "Balance"]
+                .map(String::from)
+                .to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+        };
+        assert_eq!(text(2).as_deref(), Some("0.079 / 12 * previous Balance"));
+        assert_eq!(text(4).as_deref(), Some("previous Balance - Principal"));
     }
 
     #[test]
