@@ -93,6 +93,7 @@ const ui = {
   stop: $<HTMLButtonElement>("stop"),
   ownForm: $<HTMLFormElement>("own-form"),
   ownColumn: $<HTMLSelectElement>("own-column"),
+  ownUnits: $<HTMLElement>("own-units"),
   ownFormula: $<HTMLInputElement>("own-formula"),
   ownError: $("own-error"),
   ownResult: $("own-result"),
@@ -618,6 +619,18 @@ function renderColumnChoices() {
   const all = state.info.columns.map((c) => c.name);
   ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, shownName(c))));
   if (all.includes(own)) ui.ownColumn.value = own;
+  // Times and dates are numbers of minutes or days in a formula: say so, or
+  // "Start + Hours / 24", as in a spreadsheet, looks wrong for no reason.
+  const of = (test: (how: string) => boolean) =>
+    state!.info.columns.filter((c) => c.read_as && test(c.read_as)).map((c) => c.name);
+  const times = of((how) => how.includes("minutes"));
+  const dates = of((how) => how.startsWith("dates as days"));
+  const parts = [
+    times.length ? `${andList(times)} ${times.length === 1 ? "counts" : "count"} in minutes (8 hours is 480)` : "",
+    dates.length ? `${andList(dates)} ${dates.length === 1 ? "counts" : "count"} in days` : "",
+  ].filter(Boolean);
+  ui.ownUnits.hidden = parts.length === 0;
+  ui.ownUnits.textContent = parts.length ? `In formulas, ${parts.join(", and ")}.` : "";
 }
 
 function renderSettings() {
@@ -2558,4 +2571,9 @@ function rowList(rows: number[]): string {
   if (rows.length === 1) return `row ${rows[0]}`;
   if (rows.length > 3) return `rows ${rows.slice(0, 3).join(", ")}…`;
   return `rows ${rows.slice(0, -1).join(", ")} and ${rows[rows.length - 1]}`;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function andList(items: string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }

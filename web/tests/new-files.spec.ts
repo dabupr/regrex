@@ -496,3 +496,10 @@ test("rows that break a formula on a time column show times", async ({ page }) =
   await expect(end.locator("tbody tr").first()).toContainText("23:59");
   await expect(page.locator("#suspicious-table")).toContainText("End is 23:59, the formula gives");
 });
+
+test("the own formula panel says that times count in minutes", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "shifts.csv", "Start,Hours,End\n07:00,4,11:00\n08:15,6,14:15\n09:30,5.5,15:00\n06:45,8,14:45\n");
+  await page.getByText("Test your own formula").click();
+  await expect(page.locator("#own-units")).toHaveText("In formulas, Start and End count in minutes (8 hours is 480).");
+});
