@@ -1251,6 +1251,40 @@ fn explain_column_inner(
             }
         }
     }
+    // An input that barely varies may only stand in for a constant
+    // (`5.6e-10 * end * minutes * speed_kmh`, `end` a date, #394): the
+    // formula without it wins when it holds on nearly as many rows.
+    if !from_map && formula.has_vars() {
+        let mut left_out: Vec<usize> = Vec::new();
+        let mut current = formula.clone();
+        // Left out in turn, as another may take its place (`start` for `end`).
+        for _ in 0..STAND_IN_ROUNDS {
+            let stand_ins = crate::linear::near_constant_inputs(table, &current, target, &matched);
+            if stand_ins.is_empty() || stopped() {
+                break;
+            }
+            left_out.extend(stand_ins);
+            let without: Vec<usize> = candidates_cols
+                .iter()
+                .copied()
+                .filter(|c| !left_out.contains(c))
+                .collect();
+            let Some((plain, plain_rows)) = best_formula(table, &without, target, &rows, config)
+            else {
+                break;
+            };
+            let lost = matched.len().saturating_sub(plain_rows.len());
+            if !plain.has_vars() || lost as f64 > STAND_IN_LOSS * matched.len() as f64 {
+                break;
+            }
+            current = plain.clone();
+            if crate::linear::near_constant_inputs(table, &plain, target, &plain_rows).is_empty() {
+                formula = plain;
+                matched = plain_rows;
+                break;
+            }
+        }
+    }
     on_event(ScanEvent::Best {
         target,
         formula: formula.display_with(&table.names).to_string(),
@@ -1292,40 +1326,6 @@ fn explain_column_inner(
                         rows: matched.len(),
                     },
                 ));
-            }
-        }
-    }
-    // An input that barely varies may only stand in for a constant
-    // (`5.6e-10 * end * minutes * speed_kmh`, `end` a date, #394): the
-    // formula without it wins when it holds on nearly as many rows.
-    if !from_map && formula.has_vars() {
-        let mut left_out: Vec<usize> = Vec::new();
-        let mut current = formula.clone();
-        // Left out in turn, as another may take its place (`start` for `end`).
-        for _ in 0..STAND_IN_ROUNDS {
-            let stand_ins = crate::linear::near_constant_inputs(table, &current, target, &matched);
-            if stand_ins.is_empty() || stopped() {
-                break;
-            }
-            left_out.extend(stand_ins);
-            let without: Vec<usize> = candidates_cols
-                .iter()
-                .copied()
-                .filter(|c| !left_out.contains(c))
-                .collect();
-            let Some((plain, plain_rows)) = best_formula(table, &without, target, &rows, config)
-            else {
-                break;
-            };
-            let lost = matched.len().saturating_sub(plain_rows.len());
-            if !plain.has_vars() || lost as f64 > STAND_IN_LOSS * matched.len() as f64 {
-                break;
-            }
-            current = plain.clone();
-            if crate::linear::near_constant_inputs(table, &plain, target, &plain_rows).is_empty() {
-                formula = plain;
-                matched = plain_rows;
-                break;
             }
         }
     }
