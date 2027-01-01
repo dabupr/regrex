@@ -75,6 +75,7 @@ pub(crate) fn explain_by_steps_in(
     let steps = steps(table, order);
     distance(table, target, &candidates, &steps, config)
         .or_else(|| running_total(table, target, &candidates, &steps, config))
+        .or_else(|| change(table, target, &candidates, &steps, config))
         .or_else(|| {
             (target != order.column)
                 .then(|| slope(table, target, &candidates, order, config))
@@ -400,6 +401,87 @@ fn running_total(
         vec![c],
         rows,
         checked,
+    ))
+}
+
+/// Ways a column can change from the row before: the text of the formula
+/// (from the column's name) and its value from the previous and the
+/// current value.
+type Change = (fn(&str) -> String, fn(f64, f64) -> f64);
+
+/// The changes tried by [`change`], simplest first. A difference (`amount
+/// = balance - previous balance`) is the running total seen from the other
+/// column, which [`running_total`] reports.
+const CHANGES: [Change; 3] = [
+    (|x| format!("{x} / previous {x}"), |a, b| b / a),
+    (|x| format!("{x} / previous {x} - 1"), |a, b| b / a - 1.0),
+    (
+        |x| format!("100 * ({x} - previous {x}) / previous {x}"),
+        |a, b| 100.0 * (b - a) / a,
+    ),
+];
+
+/// `target` is the change of another column from the row before: a
+/// ratio, a growth rate or a growth in percent (#420:
+/// `growth_pct = 100 * (revenue - previous revenue) / previous revenue`).
+fn change(
+    table: &Table,
+    target: usize,
+    candidates: &[usize],
+    steps: &[(usize, usize)],
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let mut best: Option<(usize, usize, Vec<usize>, Vec<usize>)> = None;
+    for &c in candidates {
+        let x = &table.columns[c];
+        let (rt, rc) = (rounding(table, target), rounding(table, c));
+        for (k, &(_, f)) in CHANGES.iter().enumerate() {
+            // How far the change may be off: the target's rounding, and
+            // the inputs' carried through `f`.
+            let tol = |a: f64, b: f64| {
+                let v = f(a, b);
+                let h = 1e-6 * a.abs().max(b.abs()).max(1.0);
+                let da = (f(a + h, b) - v).abs() / h;
+                let db = (f(a, b + h) - v).abs() / h;
+                rt + rc * (da + db)
+            };
+            let small = |a: usize, b: usize| f(x[a], x[b]).abs() <= tol(x[a], x[b]);
+            let holds = |a: usize, b: usize| {
+                let v = f(x[a], x[b]);
+                x[a] != 0.0
+                    && v.is_finite()
+                    && (t[b] - v).abs() <= tol(x[a], x[b]).max(1e-9 * v.abs())
+            };
+            let Some((rows, failed)) =
+                count_steps(table, &[target, c], steps, config.min_match, holds)
+            else {
+                continue;
+            };
+            // Most of the steps that hold must say something.
+            let mut held = vec![false; t.len()];
+            for &r in &rows {
+                held[r] = true;
+            }
+            let telling = steps
+                .iter()
+                .filter(|&&(a, b)| held[b] && !small(a, b))
+                .count();
+            if 2 * telling < rows.len() {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                best = Some((c, k, rows, failed));
+            }
+        }
+    }
+    let (c, k, rows, failed) = best?;
+    Some(derived(
+        target,
+        (CHANGES[k].0)(&table.names[c]),
+        vec![c],
+        rows,
+        failed,
     ))
 }
 
@@ -835,6 +917,38 @@ mod tests {
         let d = explain(&t, "balance").expect("a running total");
         assert_eq!(d.formula_text, "previous balance + deposit");
         assert_eq!(d.matched, d.checked);
+    }
+
+    #[test]
+    fn growth_in_percent_from_the_previous_row() {
+        // growth_pct = round(100 * (revenue - previous revenue) / previous
+        // revenue, 1), empty on the first year (#420).
+        let (mut year, mut revenue, mut growth) = (vec![], vec![], vec![]);
+        let mut seed = 21u64;
+        for i in 0..40 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let r = 1000.0 + ((seed >> 33) % 8001) as f64;
+            let g = revenue
+                .last()
+                .map_or(f64::NAN, |&p: &f64| round(100.0 * (r - p) / p, 1));
+            year.push(2000.0 + i as f64);
+            revenue.push(r);
+            growth.push(g);
+        }
+        let t = table(
+            &["year", "revenue", "growth_pct"],
+            vec![year, revenue, growth],
+            vec![Some(0), Some(0), Some(1)],
+        );
+        let d = explain(&t, "growth_pct").expect("a growth");
+        assert_eq!(
+            d.formula_text,
+            "100 * (revenue - previous revenue) / previous revenue"
+        );
+        assert_eq!(d.matched, d.checked);
+        assert!(explain(&t, "revenue").is_none());
     }
 
     #[test]
