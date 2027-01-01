@@ -27,6 +27,9 @@ pub(crate) const MIN_ROWS: usize = 30;
 /// which the enumeration writes better.
 const MIN_EFFECT: f64 = 4.0;
 
+/// A map with its rows, median error, scale gap, constants and inputs.
+type Candidate = (Expr, Vec<usize>, f64, f64, [f64; 3], usize, usize);
+
 /// The best linear map `a * x1 + b * x2 + c` of two of `inputs` for column
 /// `target` on `rows`, with the rows it matches within `tolerance`.
 pub(crate) fn linear_map(
@@ -52,7 +55,7 @@ pub(crate) fn linear_map(
         .filter(|&c| c != target && !table.is_category(c))
         .take(MAX_INPUTS)
         .collect();
-    let mut best: Option<(Expr, Vec<usize>, f64, f64)> = None;
+    let mut best: Option<Candidate> = None;
     for (i, &x1) in inputs.iter().enumerate() {
         for &x2 in &inputs[i + 1..] {
             let Some((a, b, c)) = fit(table, x1, x2, y, &sample) else {
@@ -114,7 +117,7 @@ pub(crate) fn linear_map(
             let kind = scale_gap(table, &[x1, x2], y, &sample);
             let better = match &best {
                 None => true,
-                Some((_, m, e, k)) => {
+                Some((_, m, e, k, ..)) => {
                     matched.len() > m.len()
                         || matched.len() == m.len()
                             && if err < 0.8 * *e || *e < 0.8 * err {
@@ -125,11 +128,89 @@ pub(crate) fn linear_map(
                 }
             };
             if better {
-                best = Some((formula, matched, err, kind));
+                best = Some((formula, matched, err, kind, [a, b, c], x1, x2));
             }
         }
     }
-    best.map(|(f, m, _, _)| (f, m))
+    let (formula, matched, _, _, coefs, x1, x2) = best?;
+    Some(snapped(table, y, rows, tolerance, coefs, x1, x2, &matched).unwrap_or((formula, matched)))
+}
+
+/// The map with its constants written short, `total - bill` for
+/// `1.0000002 * total - bill - 1e-07` when two inputs follow each other
+/// (#568), when it still matches as many rows. A change of coordinates
+/// keeps its long constants.
+#[allow(clippy::too_many_arguments)]
+fn snapped(
+    table: &Table,
+    y: &[f64],
+    rows: &[usize],
+    tolerance: &dyn Fn(usize) -> f64,
+    mut coefs: [f64; 3],
+    x1: usize,
+    x2: usize,
+    matched: &[usize],
+) -> Option<(Expr, Vec<usize>)> {
+    let holds = |k: &[f64; 3]| {
+        matching_rows(
+            &short_map(k[0], x1, k[1], x2, k[2]),
+            table,
+            matched,
+            y,
+            tolerance,
+        )
+        .len()
+            == matched.len()
+    };
+    let before = coefs;
+    for i in [2, 0, 1] {
+        let keeps = |v: f64| {
+            let mut k = coefs;
+            k[i] = v;
+            holds(&k)
+        };
+        coefs[i] = crate::sums::round_nicely(coefs[i], &keeps);
+    }
+    if coefs == before || coefs[0] == 0.0 || coefs[1] == 0.0 {
+        return None;
+    }
+    let formula = short_map(coefs[0], x1, coefs[1], x2, coefs[2]);
+    let m = matching_rows(&formula, table, rows, y, tolerance);
+    (m.len() >= matched.len()).then_some((formula, m))
+}
+
+/// `a * x1 + b * x2 + c` with a unit factor and a zero shift left out.
+fn short_map(a: f64, x1: usize, b: f64, x2: usize, c: f64) -> Expr {
+    let term = |k: f64, x: usize| {
+        if k == 1.0 {
+            Expr::Var(x)
+        } else {
+            Expr::binary(BinaryOp::Mul, Expr::Const(k), Expr::Var(x))
+        }
+    };
+    let (first, second) = if a < 0.0 && b > 0.0 {
+        ((b, x2), (a, x1))
+    } else {
+        ((a, x1), (b, x2))
+    };
+    let sum = if second.0 < 0.0 {
+        Expr::binary(
+            BinaryOp::Sub,
+            term(first.0, first.1),
+            term(-second.0, second.1),
+        )
+    } else {
+        Expr::binary(
+            BinaryOp::Add,
+            term(first.0, first.1),
+            term(second.0, second.1),
+        )
+    };
+    match c {
+        0.0 => sum,
+        c if c < 0.0 => Expr::binary(BinaryOp::Sub, sum, Expr::Const(-c)),
+        c => Expr::binary(BinaryOp::Add, sum, Expr::Const(c)),
+    }
 }
 
 /// Least squares `y = a * x1 + b * x2 + c` on `rows`, centred so that
@@ -414,6 +495,23 @@ mod tests {
         let rows: Vec<usize> = (0..n).collect();
         let (f, m) = linear_map(&t, &[0, 1], 2, &rows, &tol).unwrap();
         assert_eq!(m.len(), n, "{}", f.display_with(&t.names));
+    }
+
+    #[test]
+    fn writes_a_map_of_nearly_proportional_inputs_short() {
+        // tip = total - bill, where tip is 15 % of bill in cents (#568).
+        let cents = |v: f64| (v * 100.0).round() / 100.0;
+        let bill: Vec<f64> = (0..60)
+            .map(|i| cents(10.0 + 3.17 * i as f64 + (i * i % 7) as f64))
+            .collect();
+        let tip: Vec<f64> = bill.iter().map(|&b| cents(0.15 * b)).collect();
+        let total: Vec<f64> = bill.iter().zip(&tip).map(|(b, t)| cents(b + t)).collect();
+        let t = table(vec![bill, total, tip], vec![Some(2), Some(2), Some(2)]);
+        let tol = |_r: usize| 0.005 * 1.000_001;
+        let rows: Vec<usize> = (0..60).collect();
+        let (f, m) = linear_map(&t, &[0, 1], 2, &rows, &tol).unwrap();
+        assert_eq!(m.len(), 60);
+        assert_eq!(f.display_with(&t.names).to_string(), "c1 - c0");
     }
 
     #[test]
