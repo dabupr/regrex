@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python: a polars LazyFrame is collected and a Series (pandas or polars) read as a one-column table, instead of warnings and a `TypeError` ([#455](https://github.com/dabupr/regrex/issues/455)).
 - Numbers written with the typeset minus sign (`−5%`, U+2212, as web pages and word processors write it) are read as negative numbers, not as text ([#451](https://github.com/dabupr/regrex/issues/451)).
 - The library has the speed after falling for a time from rest (`v = g t`), so `speed = 9.8 * time` is no longer named after a rocket's specific impulse ([#452](https://github.com/dabupr/regrex/issues/452)).
 - A table is no longer said to be grouped by a column that leaves most rows alone in their group (`Rows grouped by price` with 26 groups in 30 rows): groups must hold two rows or more on average ([#443](https://github.com/dabupr/regrex/issues/443)).

@@ -603,3 +603,16 @@ def test_fit_a_data_frame():
     assert regrex.fit(rows, "bmi", inputs=["w"])["inputs"] == ["w"]
     with pytest.raises(ValueError, match="did you mean"):
         regrex.fit(rows, "bmii")
+
+
+def test_polars_lazy_frames_and_series():
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame({"qty": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 3,
+                       "price": [float(i % 7 + 1) * 1.5 for i in range(30)]})
+    df = df.with_columns((pl.col("qty") * pl.col("price")).alias("total"))
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert [d["formula"] for d in regrex.scan(df.lazy())["derived"]] == ["qty * price"]
+        assert regrex.check(df.lazy(), "total", "qty * price")["matched_rows"] == 30
+    assert regrex.describe(df["qty"])["rows"] == 30

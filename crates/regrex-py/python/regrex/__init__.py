@@ -223,6 +223,17 @@ class Description(_Description, total=False):
     formulas_without_values: "list[SheetFormula]"
 
 
+def _table(data: Any) -> Any:
+    """``data`` as a table this module reads: a polars LazyFrame is
+    collected, and a Series (pandas or polars) becomes a one-column frame."""
+    kind = type(data).__name__
+    if kind == "LazyFrame" and hasattr(data, "collect"):
+        return data.collect()
+    if kind == "Series" and hasattr(data, "to_frame"):
+        return data.to_frame()
+    return data
+
+
 def _float(value: Any) -> float:
     """Converts a cell to float; missing or non-numeric values become NaN."""
     try:
@@ -507,6 +518,7 @@ def search(
     ``{"t": "s", "v": "m/s"}``) and ``target_unit`` to rule out formulas that
     mix incompatible units.
     """
+    inputs = _table(inputs)
     cols = _columns(inputs)
     y = [_float(v) for v in target]
     if any(math.isnan(v) for v in y):
@@ -579,6 +591,7 @@ def scan(
     column; several times slower). ``max_size`` (1 to 9) and
     ``max_formulas`` change it further.
     """
+    data = _table(data)
     options = dict(
         depth=depth,
         min_match=min_match,
@@ -774,6 +787,7 @@ def fit(
     ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``. For bare
     arrays of inputs and a target, see :func:`search`.
     """
+    data = _table(data)
     header, rows = _all_text(data)
     out = _native.fit_rows_json(
         header,
@@ -873,6 +887,7 @@ def fill(
     values or a list of records: the same ``columns``, ``changes`` and
     repaired ``header`` and ``rows`` (as text, written the way each column
     writes its values). Nothing is changed in ``data``."""
+    data = _table(data)
     text = None
     if isinstance(report, (str, os.PathLike)):
         with open(_path(report), encoding="utf-8") as f:
@@ -908,6 +923,7 @@ def describe(data: Any) -> Description:
     to values or a list of records: every column with its role, values and
     range, the layout of the table and the relations between text columns,
     without searching for formulas."""
+    data = _table(data)
     header, rows = _all_text(data)
     return json.loads(_native.describe_rows_json(header, rows, "<data>"))
 
@@ -977,6 +993,7 @@ def check(
     ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
     diagnosis of each in ``exceptions``.
     """
+    data = _table(data)
     if formula is None:
         column, sep, formula = column.partition("=")
         if not sep:
@@ -1015,6 +1032,7 @@ def fit_shape(
     constants. The fit is robust: rows that break the formula do not pull
     the constants away.
     """
+    data = _table(data)
     return check(data, column, shape, decimals=decimals, tolerance=tolerance)
 
 
@@ -1022,6 +1040,7 @@ def evaluate(data: Any, formula: str) -> "list[float]":
     """The values of ``formula`` (as written by :func:`search` or a scan,
     such as ``"0.5 * m * v^2"``) on every row of ``data``, with NaN where it
     is not defined."""
+    data = _table(data)
     cols = _columns(data)
     names = list(cols)
     return _native.evaluate(names, [cols[n] for n in names], formula)
