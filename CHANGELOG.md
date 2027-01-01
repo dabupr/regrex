@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A formula may divide with `÷`, and a formula with an operator missing (`Importe = Unidades x Precio`, `a b`) says so: `write * to multiply`, or `is an operator such as * missing before it?` ([#479](https://github.com/dabupr/regrex/issues/479)).
+- `regrex describe` says `1 value, 3` for a column with one value, not `1 values, 3 to 3`.
 - A row of units under the column names (`Length,Width,Area` over `,m,m,m²`) goes into the names (`Length (m)`), where units are read, instead of being a row of data with a cell missing in every column ([#478](https://github.com/dabupr/regrex/issues/478)).
 - Python: pandas column labels become names as in a file: a MultiIndex label joined with spaces (`out total`), a number label as `x0`, and a repeated name numbered (`a_2`), which found nothing before ([#477](https://github.com/dabupr/regrex/issues/477)).
 - Numbers in scientific notation get the decimals they are written to (`5.048E+03` to the unit, `4.63e-03` to 5 decimals), so their rounding is allowed for; `‰` is read as a thousandth ([#475](https://github.com/dabupr/regrex/issues/475)).

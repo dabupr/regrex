@@ -82,8 +82,18 @@ fn parse(
     let e = p.expr()?;
     match p.peek() {
         None => Ok(e),
+        // Something right after a complete value: an operator is missing,
+        // or `x` was meant as a times sign.
         Some((t, at)) => Err(ParseError {
-            message: format!("unexpected {t}"),
+            message: match &t {
+                Token::Name(n) if n == "x" || n == "X" => {
+                    format!("unexpected {t}: write * to multiply")
+                }
+                Token::Name(_) | Token::Number(_) | Token::Open => {
+                    format!("unexpected {t}: is an operator such as * missing before it?")
+                }
+                _ => format!("unexpected {t}"),
+            },
             position: at,
         }),
     }
@@ -240,6 +250,7 @@ fn tokenize(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
             '+' | '-' | '*' | '/' | '^' | '%' => Token::Op(c),
             '·' | '×' => Token::Op('*'),
             '−' => Token::Op('-'),
+            '÷' => Token::Op('/'),
             '(' => Token::Open,
             ')' => Token::Close,
             _ => {
@@ -542,7 +553,18 @@ mod tests {
         assert_eq!(err("foo(m)"), "unknown function \"foo\" (at character 1)");
         assert_eq!(err("x * 2"), "unknown variable \"x\" (at character 1)");
         assert_eq!(err("m $ 2"), "unexpected character '$' (at character 3)");
-        assert_eq!(err("m 2"), "unexpected number 2 (at character 3)");
+        assert_eq!(
+            err("m 2"),
+            "unexpected number 2: is an operator such as * missing before it? (at character 3)"
+        );
+        assert_eq!(
+            err("m x a"),
+            "unexpected name \"x\": write * to multiply (at character 3)"
+        );
+        assert_eq!(
+            parse_expr("a ÷ b", &["a", "b"]).unwrap(),
+            parse_expr("a / b", &["a", "b"]).unwrap()
+        );
         assert!(err("m(2)").contains("is a variable, not a function"));
     }
 }

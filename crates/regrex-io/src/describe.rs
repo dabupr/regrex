@@ -225,9 +225,16 @@ impl Description {
             } else {
                 c.distinct.to_string()
             };
-            let mut line = format!("  {:<width$}  {:<11}  {distinct} values", c.name, role);
-            if let (Some(lo), Some(hi)) = (c.min, c.max) {
-                let _ = write!(line, ", {} to {}", fmt(lo), fmt(hi));
+            let word = if c.distinct == 1 { "value" } else { "values" };
+            let mut line = format!("  {:<width$}  {:<11}  {distinct} {word}", c.name, role);
+            match (c.min, c.max) {
+                (Some(lo), Some(hi)) if lo == hi => {
+                    let _ = write!(line, ", {}", fmt(lo));
+                }
+                (Some(lo), Some(hi)) => {
+                    let _ = write!(line, ", {} to {}", fmt(lo), fmt(hi));
+                }
+                _ => {}
             }
             if let Some(how) = &c.read_as {
                 let _ = write!(line, ", {how}");

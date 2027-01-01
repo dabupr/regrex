@@ -406,6 +406,22 @@ fn describe_tells_what_each_column_holds() {
 }
 
 #[test]
+fn describe_a_constant_column_says_one_value() {
+    let dir = std::env::temp_dir().join("regrex-describe-constant");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c.csv");
+    let mut text = String::from("a,b,qty\n");
+    for i in 0..8 {
+        text.push_str(&format!("{i},{},3\n", i * 2));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["describe", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("1 value, 3\n"), "{stdout}");
+    assert!(!stdout.contains("3 to 3"), "{stdout}");
+}
+
+#[test]
 fn scan_finds_two_formulas_and_the_rule() {
     let (ok, stdout, stderr) = regrex(&[
         "scan",
