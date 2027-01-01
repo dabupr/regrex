@@ -1020,9 +1020,19 @@ fn with_second_header_line(header: &[String], rows: &TextRows) -> Option<(Vec<St
     {
         return None;
     }
-    // The header must leave some of these columns unnamed or name a group
-    // over several of them, else the first row is just a row of text.
-    if !named.iter().any(|&c| header[c].trim().is_empty()) {
+    // A row of units under the names (`Length,Width` over `m,m`): the
+    // units go into the names, `Length (m)`, where Regrex reads them.
+    let units_row = named.iter().all(|&c| {
+        let u = cell(c).trim_start_matches('[').trim_end_matches(']');
+        let u = u.trim_start_matches('(').trim_end_matches(')');
+        !header[c].trim().is_empty()
+            && !is_number(u)
+            && u.chars().count() <= 12
+            && regrex_core::units::parse_unit(u).is_ok()
+    });
+    // Else the header must leave some of these columns unnamed or name a
+    // group over several of them, or the first row is just a row of text.
+    if !units_row && !named.iter().any(|&c| header[c].trim().is_empty()) {
         return None;
     }
     let below = (1..rows.len()).take(20);
@@ -1036,6 +1046,26 @@ fn with_second_header_line(header: &[String], rows: &TextRows) -> Option<(Vec<St
     });
     if !numbers_below {
         return None;
+    }
+    if units_row {
+        let names = (0..header.len())
+            .map(|c| {
+                let top = header[c].trim();
+                let u = cell(c)
+                    .trim_start_matches(['[', '('])
+                    .trim_end_matches([']', ')']);
+                if u.is_empty() {
+                    top.to_string()
+                } else {
+                    format!("{top} ({u})")
+                }
+            })
+            .collect();
+        let mut kept = TextRows::new();
+        for r in 1..rows.len() {
+            kept.push(rows.row(r).iter());
+        }
+        return Some((names, kept));
     }
     let mut group = String::new();
     let names = (0..header.len())
@@ -1781,6 +1811,18 @@ mod tests {
         let s = regrex_core::units::parse_unit("s").unwrap();
         assert_eq!(loaded.table.units[0], Some(s));
         assert_eq!(loaded.header[0], "time (s)");
+    }
+
+    #[test]
+    fn a_row_of_units_under_the_names_goes_into_them() {
+        let mut text = String::from("Item,Length,Width,Area\n,m,[m],m²\n");
+        for i in 1..=10 {
+            text.push_str(&format!("I{i},{i},2,{}\n", 2 * i));
+        }
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.rows.len(), 10);
+        assert!(loaded.second_header_line);
+        assert_eq!(loaded.header[1..], ["Length (m)", "Width (m)", "Area (m²)"]);
     }
 
     #[test]
