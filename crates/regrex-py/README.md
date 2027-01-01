@@ -70,6 +70,6 @@ y_pred = model.predict(X_new)
 regrex.evaluate({"m": m, "v": v}, "0.5 * m * v^2")
 ```
 
-Data can be a pandas or polars DataFrame or a dict of lists or NumPy arrays; numeric columns are read in one step rather than cell by cell.
+Data can be a pandas or polars DataFrame (or a polars LazyFrame), a PyArrow Table, a DuckDB relation, a list of records, or a dict of lists or NumPy arrays; numeric columns are read in one step rather than cell by cell.
 
 Results are plain dictionaries with the same fields as the `--json` output of the `regrex` command-line tool.

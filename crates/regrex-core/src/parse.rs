@@ -388,18 +388,24 @@ impl Parser<'_> {
                             let a = self.expr()?;
                             if self.eat_op(&[',']).is_none() {
                                 return Err(ParseError {
-                                    message: format!("{name} takes two values: {name}(a, b)"),
+                                    message: format!(
+                                        "{name} takes two values or more: {name}(a, b)"
+                                    ),
                                     position: at,
                                 });
                             }
-                            let b = self.expr()?;
-                            self.close(at)?;
                             let op = if name == "max" {
                                 BinaryOp::Max
                             } else {
                                 BinaryOp::Min
                             };
-                            return Ok(Expr::binary(op, a, b));
+                            // `max(a, b, c)` is `max(max(a, b), c)`.
+                            let mut e = Expr::binary(op, a, self.expr()?);
+                            while self.eat_op(&[',']).is_some() {
+                                e = Expr::binary(op, e, self.expr()?);
+                            }
+                            self.close(at)?;
+                            return Ok(e);
                         }
                         "floor" => {
                             self.pos += 1;
@@ -491,6 +497,13 @@ mod tests {
         );
         assert_eq!(e.eval_row(&[2.0, 5.0], &[]), 4.0);
         assert!(parse_expr("max(a)", &["a"]).is_err());
+        // Three values or more (#512).
+        let e = parse_expr("max(a, b, 3)", &["a", "b"]).unwrap();
+        assert_eq!(
+            e.display_with(&["a".into(), "b".into()]).to_string(),
+            "max(a, b, 3)"
+        );
+        assert_eq!(e.eval_row(&[2.0, 1.0], &[]), 3.0);
     }
 
     #[test]

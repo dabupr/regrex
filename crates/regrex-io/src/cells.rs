@@ -120,6 +120,62 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         }
     }
 
+    // Heights in feet and inches, `5' 10"` or `5ft 10in`, as inches. Only
+    // when some cell has both parts.
+    if cells
+        .iter()
+        .any(|s| parse_feet_inches(s).is_some_and(|(_, both)| both))
+        && reads_enough(&|s| parse_feet_inches(s).is_some())
+    {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    parse_feet_inches(s).map(|(v, _)| v)
+                }
+            })
+            .collect();
+        let whole = values.iter().flatten().all(|v| v.fract() == 0.0);
+        return Some(Reading {
+            values,
+            decimals: Some(if whole { 0 } else { 1 }),
+            unit_text: Some("in".to_string()),
+            note: "feet and inches as inches".into(),
+            timestamp: false,
+        });
+    }
+
+    // Counts shortened with K, M and B, as dashboards and social media
+    // write them: `1.2K`, `3.4M`, `800`. Only when the cells mix them (some
+    // bare, or two letters), so that a column of `300K` stays kelvins.
+    let shortened: Vec<Option<(f64, Option<char>)>> = cells
+        .iter()
+        .map(|s| {
+            if is_missing(s) {
+                None
+            } else {
+                parse_shortened(s)
+            }
+        })
+        .collect();
+    let letters: std::collections::BTreeSet<Option<char>> =
+        shortened.iter().flatten().map(|(_, l)| *l).collect();
+    if letters.len() >= 2
+        && letters.iter().any(Option::is_some)
+        && reads_enough(&|s| parse_shortened(s).is_some())
+    {
+        return Some(Reading {
+            values: shortened.iter().map(|p| p.map(|(v, _)| v)).collect(),
+            // `1.2K` is rounded to hundreds: no number of decimals says so.
+            decimals: None,
+            unit_text: None,
+            note: "counts with K, M, B as thousands, millions, billions".into(),
+            timestamp: false,
+        });
+    }
+
     // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
     // as minutes. Only when some cell has two parts, so that a column of
     // `45m` alone stays metres.
@@ -176,6 +232,56 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
     None
+}
+
+/// A length in feet and inches, `5' 10"`, `5'10`, `5ft 10in`, `6'`: its
+/// inches, and whether both parts are written.
+fn parse_feet_inches(s: &str) -> Option<(f64, bool)> {
+    let s = s
+        .trim()
+        .replace(['\u{2019}', '\u{2032}'], "'")
+        .replace(['\u{201d}', '\u{2033}'], "\"");
+    let (feet, rest) = s.split_once("ft").or_else(|| s.split_once('\''))?;
+    let feet: f64 = feet.trim().parse().ok()?;
+    if !(feet >= 0.0 && feet.fract() == 0.0) {
+        return None;
+    }
+    let inches = rest
+        .trim()
+        .trim_end_matches("in")
+        .trim_end_matches('"')
+        .trim_end_matches("''")
+        .trim();
+    if inches.is_empty() {
+        return Some((feet * 12.0, false));
+    }
+    let inches: f64 = inches.parse().ok()?;
+    (0.0..12.0)
+        .contains(&inches)
+        .then_some((feet * 12.0 + inches, true))
+}
+
+/// A count shortened with a letter: `1.2K` is 1200, `3.4M` 3 400 000,
+/// `2B` (or `2bn`) 2 000 000 000, and a bare `800` is 800. The letter, if
+/// any, comes back too.
+fn parse_shortened(s: &str) -> Option<(f64, Option<char>)> {
+    let s = s.trim();
+    let (number, letter, scale) = if let Some(n) = s.strip_suffix("bn") {
+        (n, Some('B'), 1e9)
+    } else {
+        match s.chars().last()? {
+            'K' | 'k' => (&s[..s.len() - 1], Some('K'), 1e3),
+            'M' => (&s[..s.len() - 1], Some('M'), 1e6),
+            'B' => (&s[..s.len() - 1], Some('B'), 1e9),
+            _ => (s, None, 1.0),
+        }
+    };
+    let number = number.trim_end();
+    if !number.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+        return None;
+    }
+    let value: f64 = number.parse().ok()?;
+    value.is_finite().then_some((value * scale, letter))
 }
 
 /// A duration written in parts, `1h 25m`, `1 h 20 min`, `3d 4h`,
@@ -237,10 +343,25 @@ fn parse_bool(s: &str) -> Option<f64> {
 
 /// A number followed by a unit, such as `24.1 km` or `120km/h`.
 /// Currency signs that can be written next to a number.
-const CURRENCIES: &str = "€$£¥";
+pub(crate) const CURRENCIES: &str = "€$£¥₹₩₽₺₴₦₱₫฿₪";
 
 fn number_and_unit(s: &str, comma_decimal: bool) -> Option<(f64, u32, std::borrow::Cow<'_, str>)> {
     let s = s.trim();
+    // A currency code before the amount, as banks and shops write it:
+    // `CHF 12.50` is 12.50 in CHF.
+    const CODES: [&str; 26] = [
+        "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "INR", "CAD", "AUD", "NZD", "SEK", "NOK", "DKK",
+        "PLN", "CZK", "HUF", "RUB", "BRL", "MXN", "ZAR", "KRW", "TRY", "HKD", "SGD", "ILS", "AED",
+    ];
+    if s.len() > 3 && s.is_char_boundary(3) && CODES.contains(&&s[..3]) {
+        let amount = s[3..].trim_start();
+        if amount.len() < s.len() - 3
+            && amount.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+        {
+            let (value, decimals) = parse_number_with(amount, comma_decimal)?;
+            return Some((value, decimals, s[..3].into()));
+        }
+    }
     let bytes = s.as_bytes();
     let mut end = s.len();
     for (i, c) in s.char_indices() {
@@ -310,7 +431,15 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
     };
     let present: Vec<Stamp> = stamps.iter().flatten().copied().collect();
     let with_date = present.iter().filter(|s| s.days.is_some()).count();
-    let with_time = present.iter().filter(|s| s.minutes.is_some()).count();
+    // Dates that all fall at midnight (`2024-01-05 00:00:00`, as Parquet
+    // and databases store a date) are dates.
+    let midnight =
+        with_date == present.len() && present.iter().all(|s| s.minutes.is_none_or(|m| m == 0.0));
+    let with_time = if midnight {
+        0
+    } else {
+        present.iter().filter(|s| s.minutes.is_some()).count()
+    };
     let (values, note): (Vec<Option<f64>>, &str) = if with_time == 0 {
         let values = stamps
             .iter()
@@ -634,6 +763,21 @@ mod tests {
     }
 
     #[test]
+    fn dates_at_midnight_are_dates() {
+        // Parquet and databases store a date as a time at midnight (#514).
+        let r = read(&[
+            "2024-01-05 00:00:00",
+            "2024-02-05T00:00:00",
+            "2024-03-01 00:00",
+        ])
+        .unwrap();
+        assert_eq!(r.note, "dates as days since 1970-01-01");
+        assert_eq!(r.values[0], Some(days_from_civil(2024, 1, 5) as f64));
+        let r = read(&["2024-01-05 00:00", "2024-01-05 08:30"]).unwrap();
+        assert_eq!(r.note, "dates and times as minutes since 1970-01-01");
+    }
+
+    #[test]
     fn a_bare_time_among_dates_is_left_out() {
         // A stock export's first row is today's, with the time of the last
         // trade instead of a date.
@@ -682,6 +826,35 @@ mod tests {
     }
 
     #[test]
+    fn feet_and_inches() {
+        let r = read(&["5' 10\"", "6'", "5'2", "4ft 11in", "5\u{2032}7\u{2033}"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![Some(70.0), Some(72.0), Some(62.0), Some(59.0), Some(67.0)]
+        );
+        assert_eq!(r.unit_text.as_deref(), Some("in"));
+        // Feet alone (no cell with inches) are not read this way.
+        assert!(read(&["5'", "6'"]).is_none_or(|r| r.note != "feet and inches as inches"));
+    }
+
+    #[test]
+    fn shortened_counts() {
+        let r = read(&["1.2K", "3.4K", "12K", "2.5M", "800"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![
+                Some(1200.0),
+                Some(3400.0),
+                Some(12000.0),
+                Some(2_500_000.0),
+                Some(800.0)
+            ]
+        );
+        // All in K: kelvins, a unit.
+        assert_eq!(read(&["300K", "273K"]).unwrap().note, "numbers in K");
+    }
+
+    #[test]
     fn a_price_per_unit_keeps_its_currency() {
         let r = read(&["28.49 €/kg", "3.46 €/kg"]).unwrap();
         assert_eq!(r.values, vec![Some(28.49), Some(3.46)]);
@@ -689,5 +862,10 @@ mod tests {
         let r = read(&["$12/h", "$9.50/h"]).unwrap();
         assert_eq!(r.values, vec![Some(12.0), Some(9.5)]);
         assert_eq!(r.note, "numbers in $/h");
+        // A currency code before the amount (#532).
+        let r = read(&["CHF 12.50", "CHF 1'200.00"]).unwrap();
+        assert_eq!(r.values, vec![Some(12.5), Some(1200.0)]);
+        assert_eq!(r.note, "numbers in CHF");
+        assert_eq!(read(&["REF 12", "REF 13"]), None);
     }
 }

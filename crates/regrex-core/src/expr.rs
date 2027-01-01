@@ -427,9 +427,9 @@ fn one_over_whole(e: &Expr) -> Option<f64> {
         .then(|| r.round())
 }
 
-/// For a product whose first factor is `1 / n` (see [`one_over_whole`]),
+/// For a product whose first factor is `1 / n` (see `one_over_whole`),
 /// `n` and the product of the other factors.
-fn leading_one_over_whole(e: &Expr) -> Option<(f64, Expr)> {
+pub fn leading_one_over_whole(e: &Expr) -> Option<(f64, Expr)> {
     let Expr::Binary(BinaryOp::Mul, a, b) = e else {
         return None;
     };
@@ -543,11 +543,50 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write!(f, " - ")?;
             write_operand(f, &na, names, 2)
         }
-        Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), a, b) => {
+        // `1 / 60 * m` as `m / 60`, `1 / 3 * (a + b + c)` as `(a + b + c) / 3`
+        // (#495).
+        // `x / a / b` as `x / (a * b)` for columns and their powers (#481).
+        Expr::Binary(BinaryOp::Div, a, b)
+            if matches!(&**a, Expr::Binary(BinaryOp::Div, x, d)
+                    if plain_factor(d)
+                        && !matches!(&**x, Expr::Binary(BinaryOp::IntDiv | BinaryOp::Mod, _, _)))
+                && plain_factor(b) =>
+        {
+            let Expr::Binary(BinaryOp::Div, x, d) = &**a else {
+                unreachable!("checked")
+            };
+            write_operand(f, x, names, BinaryOp::Div.precedence())?;
+            write!(f, " / (")?;
+            write_operand(f, d, names, BinaryOp::Mul.precedence())?;
+            write!(f, " * ")?;
+            write_operand(f, b, names, BinaryOp::Mul.precedence())?;
+            write!(f, ")")
+        }
+        Expr::Binary(BinaryOp::Mul, _, _) if leading_divisor(e).is_some() => {
+            let (d, rest) = leading_divisor(e).expect("checked");
+            write_operand(f, &rest, names, BinaryOp::Div.precedence())?;
+            write!(f, " / {d}")
+        }
+        Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), _, _) => {
+            // `max(max(a, b), c)` is written `max(a, b, c)`.
+            fn args<'a>(op: BinaryOp, e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                match e {
+                    Expr::Binary(o, a, b) if *o == op => {
+                        args(op, a, out);
+                        args(op, b, out);
+                    }
+                    other => out.push(other),
+                }
+            }
+            let mut list = Vec::new();
+            args(*op, e, &mut list);
             write!(f, "{}(", op.symbol())?;
-            write_expr(f, a, names)?;
-            write!(f, ", ")?;
-            write_expr(f, b, names)?;
+            for (i, a) in list.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write_expr(f, a, names)?;
+            }
             write!(f, ")")
         }
         Expr::Binary(op, a, b) => {
@@ -581,6 +620,50 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write_operand(f, b, names, right_min)
         }
     }
+}
+
+/// A column, its square or a function of it: a divisor that reads the
+/// same in `x / a / b` and `x / (a * b)`.
+fn plain_factor(e: &Expr) -> bool {
+    match e {
+        Expr::Var(_) => true,
+        Expr::Unary(UnaryOp::Neg, _) => false,
+        Expr::Unary(_, a) => matches!(**a, Expr::Var(_)),
+        Expr::Binary(BinaryOp::Pow, a, b) => {
+            matches!(**a, Expr::Var(_)) && matches!(**b, Expr::Const(_))
+        }
+        _ => false,
+    }
+}
+
+/// `(d, x * y)` for `1 / d * x * y`: the whole divisor of the constant
+/// that leads a product, and the product without it.
+fn leading_divisor(e: &Expr) -> Option<(i64, Expr)> {
+    match e {
+        Expr::Binary(BinaryOp::Mul, k, x) if whole_divisor(k).is_some() => {
+            Some((whole_divisor(k)?, (**x).clone()))
+        }
+        Expr::Binary(BinaryOp::Mul, a, b) => {
+            let (d, rest) = leading_divisor(a)?;
+            Some((d, Expr::binary(BinaryOp::Mul, rest, (**b).clone())))
+        }
+        _ => None,
+    }
+}
+
+/// Largest divisor [`whole_divisor`] writes.
+const MAX_WHOLE_DIVISOR: f64 = 3600.0;
+
+/// `d` when `e` is the constant `1 / d` for a whole `d` from 3, and
+/// `1 / d` has no short decimal (`0.5`, `0.25` and `0.125` stay).
+fn whole_divisor(e: &Expr) -> Option<i64> {
+    let Expr::Const(c) = e else { return None };
+    if *c <= 0.0 || constant_complexity(*c) < 3 {
+        return None;
+    }
+    let d = 1.0 / c;
+    let r = d.round();
+    ((3.0..=MAX_WHOLE_DIVISOR).contains(&r) && (d - r).abs() <= 1e-9 * r).then_some(r as i64)
 }
 
 /// Cost of writing down a number: 1 for numbers with at most two
@@ -716,6 +799,38 @@ mod tests {
 
     fn v(i: usize) -> Expr {
         Expr::Var(i)
+    }
+
+    #[test]
+    fn minus_one_times_a_term_is_a_subtraction() {
+        let names = ["t".to_string(), "u".to_string()];
+        let ratio = Expr::binary(BinaryOp::Div, v(0), v(1));
+        let e = Expr::binary(
+            BinaryOp::Add,
+            Expr::binary(BinaryOp::Mul, Expr::Const(-1.0), ratio),
+            Expr::Const(1.0),
+        );
+        assert_eq!(e.display_with(&names).to_string(), "1 - t / u");
+        let twice = Expr::binary(
+            BinaryOp::Div,
+            Expr::binary(BinaryOp::Div, Expr::Const(2.0), v(0)),
+            v(1),
+        );
+        assert_eq!(twice.display_with(&names).to_string(), "2 / (t * u)");
+    }
+
+    #[test]
+    fn one_over_a_whole_number_is_written_as_a_division() {
+        let names = ["m".to_string(), "a".to_string(), "b".to_string()];
+        let e = |k: f64, x: Expr| Expr::binary(BinaryOp::Mul, Expr::Const(k), x);
+        let text = |x: Expr| x.display_with(&names).to_string();
+        assert_eq!(text(e(1.0 / 60.0, v(0))), "m / 60");
+        let sum = Expr::binary(BinaryOp::Add, v(1), v(2));
+        assert_eq!(text(e(1.0 / 3.0, sum)), "(a + b) / 3");
+        assert_eq!(text(e(0.5, v(0))), "0.5 * m");
+        let product = Expr::binary(BinaryOp::Mul, e(1.0 / 60.0, v(1)), v(2));
+        assert_eq!(text(product), "a * b / 60");
+        assert_eq!(text(e(0.125, v(0))), "0.125 * m");
     }
 
     #[test]

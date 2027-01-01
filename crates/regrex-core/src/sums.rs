@@ -28,6 +28,8 @@ const MAX_FACTORS: usize = 4;
 const FIT_ROWS: usize = 400;
 /// Rows per term a sum needs, so that a few terms cannot fit anything.
 const ROWS_PER_TERM: usize = 30;
+/// Rows per term a sum that gives every row needs.
+const EXACT_ROWS_PER_TERM: usize = 20;
 /// Values an input needs to make terms.
 const MIN_VALUES: usize = 8;
 /// Values the column needs: a setting with a dozen values is a lookup,
@@ -819,7 +821,7 @@ fn sparse_sum_inside(
     waves: &[usize],
     scale: &[(usize, i32)],
 ) -> Option<(Expr, Vec<usize>)> {
-    if inputs.is_empty() || rows.len() < ROWS_PER_TERM * 3 {
+    if inputs.is_empty() || rows.len() < EXACT_ROWS_PER_TERM * 3 {
         return None;
     }
     let distinct = |c: usize, limit: usize| {
@@ -903,6 +905,13 @@ fn sparse_sum_inside(
         .take_while(|&k| rows.len() >= ROWS_PER_TERM * (k + 1))
         .last()
         .unwrap_or(1);
+    // A sum that gives every row exactly may have a term more: on 60 rows,
+    // `x = v0 * t + 0.5 * a * t^2` (#494).
+    let exact_terms = (2..=MAX_TERMS)
+        .take_while(|&k| rows.len() >= EXACT_ROWS_PER_TERM * (k + 1))
+        .last()
+        .unwrap_or(1)
+        .max(max_terms);
     // Fits a set of terms on the fit rows; when it gives the column there,
     // writes the constants as short as they stay right and checks every
     // row.
@@ -936,7 +945,9 @@ fn sparse_sum_inside(
             close_rows = again;
         }
         let close = close_rows.len();
-        if (close as f64) < config.min_match * fit.len() as f64 {
+        if (close as f64) < config.min_match * fit.len() as f64
+            || set.len() > max_terms && close < fit.len()
+        {
             return None;
         }
         let mut parts: Vec<(f64, Term)> = set
@@ -985,7 +996,7 @@ fn sparse_sum_inside(
         ((matched.len() as f64) >= config.min_match * rows.len() as f64)
             .then_some((formula, matched))
     };
-    beam_search(&vectors, &y, max_terms, check)
+    beam_search(&vectors, &y, exact_terms, check)
 }
 
 /// A quotient of two sums of terms of `inputs`, `P / Q`, that reproduces

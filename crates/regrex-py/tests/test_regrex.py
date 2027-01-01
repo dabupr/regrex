@@ -390,6 +390,55 @@ def test_fit_shape_finds_a_power_law():
 
 
 
+def test_fit_writes_round_constants():
+    # bmi rounded to 0.1 fits 10001 * w / h^2; written as 10000 (#509).
+    data = {
+        "w": [50, 60, 70, 80, 90, 55, 65],
+        "h": [160, 170, 175, 180, 190, 150, 200],
+        "bmi": [19.5, 20.8, 22.9, 24.7, 24.9, 24.4, 16.3],
+    }
+    result = regrex.fit(data, "bmi")
+    assert result["candidates"][0]["formula"] == "10000 * w / h^2"
+
+
+def test_pandas_durations_are_minutes():
+    # A Timedelta column was left out (#513).
+    pd = pytest.importorskip("pandas")
+    qty = [1 + (i * 7) % 19 for i in range(50)]
+    df = pd.DataFrame({"qty": qty, "dur": pd.to_timedelta([95 * q for q in qty], unit="min")})
+    report = regrex.scan(df)
+    assert [(d["column"], d["formula"]) for d in report["derived"]] == [("dur", "95 * qty")]
+    assert {"column": "dur", "read_as": "times as minutes"} in report["converted_columns"]
+
+
+def test_arrow_tables_and_duckdb_relations():
+    # Both failed with "Index must either be string or integer" (#517).
+    pa = pytest.importorskip("pyarrow")
+    qty = [1 + (i * 7) % 19 for i in range(50)]
+    price = [2.5 + (i * 13) % 40 for i in range(50)]
+    table = pa.table({"qty": qty, "price": price, "total": [q * p for q, p in zip(qty, price)]})
+    for data in (table, table.to_batches()[0]):
+        report = regrex.scan(data)
+        assert [(d["column"], d["formula"]) for d in report["derived"]] == [("total", "qty * price")]
+    duckdb = pytest.importorskip("duckdb")
+    rel = duckdb.sql("select i as qty, i * 0.5 + 1 as price, i * (i * 0.5 + 1) as total from range(1, 60) t(i)")
+    assert regrex.scan(rel)["derived"][0]["formula"] == "qty * price"
+
+
+def test_one_name_as_text_is_one_name():
+    # ignore="half" ignored the letters h, a, l, f (#523).
+    data = {
+        "qty": [1, 2, 3, 4, 5, 6, 7],
+        "price": [2, 4, 6, 1, 3, 5, 7],
+        "total": [2, 8, 18, 4, 15, 30, 49],
+        "half": [1, 2, 3, 4, 5, 6, 7.0],
+    }
+    report = regrex.scan(data, ignore="half")
+    assert [d["column"] for d in report["derived"]] == ["total"]
+    assert regrex.fit(data, "total", inputs="qty")["inputs"] == ["qty"]
+    assert regrex.fit(data, "total", ignore="half")["inputs"] == ["qty", "price"]
+
+
 def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
     gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
     report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])

@@ -432,3 +432,23 @@ test("a Feather file compressed as pandas writes it (LZ4 or zstd) opens", async 
     await expect(page.locator("#preview tbody tr").first()).toContainText(/north|south|east/);
   }
 });
+
+test("a GeoJSON file opens with its properties and coordinates as columns", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#file")).toHaveAttribute("accept", /\.geojson/);
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/towns.geojson", import.meta.url)));
+  await expect(page.locator("#file-summary")).toContainText("30 rows");
+  await expect(page.locator("#preview thead")).toContainText("density");
+});
+
+test("a Markdown table pasted in is read without its rule line", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 10 }, (_, i) => `| ${i + 2} | ${(i % 4) + 1} | ${(i + 2) * ((i % 4) + 1)} |`);
+  const markdown = ["| price | quantity | total |", "|------:|---------:|------:|", ...rows].join("\n");
+  await page.evaluate((text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+  }, markdown);
+  await expect(page.locator("#file-summary")).toHaveText("10 rows, 3 numeric columns");
+});

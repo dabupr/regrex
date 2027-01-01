@@ -44,6 +44,11 @@ pub struct ScanReport {
     /// when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_below_data: usize,
+    /// Rows (counted from 1) with more cells than the header has names,
+    /// most often a comma inside a value that is not quoted; the extra
+    /// cells are left out. Absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows_with_extra_cells: Vec<usize>,
     /// Whether the header takes two lines, joined in the column names
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1048,7 +1053,8 @@ pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<Eq
                 .filter(|&j| same[j] == Some(i))
                 .map(|j| EquivalentJson {
                     column: table.names[derived[j].target].clone(),
-                    formula: derived[j].formula_text.clone(),
+                    formula: regrex_core::solved_form_text(table, &derived[i], &derived[j])
+                        .unwrap_or_else(|| derived[j].formula_text.clone()),
                 })
                 .collect();
             forms.extend(solved_forms(table, derived, i));
@@ -1685,6 +1691,7 @@ impl ScanReport {
             total_row_left_out: loaded.total_row_left_out,
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
+            rows_with_extra_cells: loaded.rows_with_extra_cells.clone(),
             second_header_line: loaded.second_header_line,
             ignored_columns: loaded.ignored.clone(),
             sheet_read: loaded.sheet_read.clone(),
@@ -1874,9 +1881,10 @@ impl ScanReport {
             );
         }
         if let (Some(read), Some(first)) = (&self.sheet_read, self.sheets.first()) {
+            let (part, _) = crate::part_words(&self.file);
             let _ = writeln!(
                 s,
-                "Read the sheet {read}: {first} has fewer than two numeric columns."
+                "Read the {part} {read}: {first} has fewer than two numeric columns."
             );
         }
         if !self.ignored_columns.is_empty() {
@@ -1890,6 +1898,20 @@ impl ScanReport {
                 s,
                 "Notes below the data left out: {}",
                 self.lines_below_data
+            );
+        }
+        if let Some(first) = self.rows_with_extra_cells.first() {
+            let n = self.rows_with_extra_cells.len();
+            let rows = if n == 1 {
+                format!("row {first} has")
+            } else if n >= 100 {
+                format!("100 or more rows (row {first} first) have")
+            } else {
+                format!("{n} rows (row {first} first) have")
+            };
+            let _ = writeln!(
+                s,
+                "Warning: {rows} more cells than there are column names; the extra cells are left out. A comma inside a value (1,234.50) needs the value in quotes, or the cells after it move"
             );
         }
         if self.header_rows_left_out > 0 {
@@ -1920,9 +1942,10 @@ impl ScanReport {
                     }
                 })
                 .collect();
+            let (_, parts) = crate::part_words(&self.file);
             let _ = writeln!(
                 s,
-                "Sheets: {}. Pick another with --sheet.",
+                "{parts}: {}. Pick another with --sheet.",
                 sheets.join(", ")
             );
         }

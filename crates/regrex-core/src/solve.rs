@@ -19,7 +19,8 @@ pub(crate) fn solve_for(formula: &Expr, target: usize, x: usize) -> Option<Expr>
     loop {
         match node {
             Expr::Var(v) if *v == x => {
-                return Some(tidy(&crate::simplify::canonicalize(&tidy(&rhs))))
+                let solved = tidy(&crate::simplify::canonicalize(&tidy(&rhs)));
+                return Some(weighted_sum(&solved).unwrap_or(solved));
             }
             Expr::Unary(op, a) => {
                 rhs = match op {
@@ -70,6 +71,18 @@ fn tidy(e: &Expr) -> Expr {
             (a, Expr::Const(k)) if k != 0.0 && crate::expr::constant_complexity(1.0 / k) == 1 => {
                 tidy(&Expr::binary(BinaryOp::Mul, Expr::Const(1.0 / k), a))
             }
+            // `p / (0.01 * b)` as `100 * p / b` (#527).
+            (p, Expr::Binary(BinaryOp::Mul, k, b))
+                if matches!(*k, Expr::Const(k) if k != 0.0
+                    && crate::expr::constant_complexity(1.0 / k) == 1) =>
+            {
+                let Expr::Const(k) = *k else { unreachable!() };
+                Expr::binary(
+                    BinaryOp::Mul,
+                    Expr::Const(1.0 / k),
+                    Expr::binary(BinaryOp::Div, p, *b),
+                )
+            }
             // `p / (a / b)` as `p * b / a`.
             (p, Expr::Binary(BinaryOp::Div, a, b)) => {
                 Expr::binary(BinaryOp::Div, Expr::binary(BinaryOp::Mul, p, *b), *a)
@@ -115,6 +128,132 @@ fn tidy(e: &Expr) -> Expr {
     }
 }
 
+/// A line in a few columns with short weights, written as a weighted sum:
+/// `0.2 * hw + 0.3 * midterm + 0.5 * final`, not `0.5 * final + 0.2 * (hw
+/// + 1.5 * midterm)`.
+pub(crate) fn weighted_sum(e: &Expr) -> Option<Expr> {
+    let (mut terms, c) = linear(e)?;
+    // `0.2 * 1.5` is 0.30000000000000004.
+    let round = |k: f64| (k * 1e12).round() / 1e12;
+    let c = round(c);
+    terms.sort_by_key(|t| t.0);
+    terms.dedup_by(|b, a| {
+        if a.0 == b.0 {
+            a.1 += b.1;
+            true
+        } else {
+            false
+        }
+    });
+    for t in &mut terms {
+        t.1 = round(t.1);
+    }
+    let short = |k: f64| crate::expr::constant_complexity(k) == 1;
+    if terms.len() < 2
+        || terms.iter().any(|&(_, k)| k == 0.0 || !short(k.abs()))
+        || c != 0.0 && !short(c.abs())
+    {
+        return None;
+    }
+    let term = |&(v, k): &(usize, f64)| {
+        if k.abs() == 1.0 {
+            Expr::Var(v)
+        } else {
+            Expr::binary(BinaryOp::Mul, Expr::Const(k.abs()), Expr::Var(v))
+        }
+    };
+    // A term added first: `0.5 * perimeter - length`, not `-length + 0.5 *
+    // perimeter` (#527).
+    if let Some(p) = terms.iter().position(|t| t.1 > 0.0) {
+        let t = terms.remove(p);
+        terms.insert(0, t);
+    }
+    let first = &terms[0];
+    let mut sum = if first.1 < 0.0 {
+        Expr::unary(UnaryOp::Neg, term(first))
+    } else {
+        term(first)
+    };
+    for t in &terms[1..] {
+        let op = if t.1 < 0.0 {
+            BinaryOp::Sub
+        } else {
+            BinaryOp::Add
+        };
+        sum = Expr::binary(op, sum, term(t));
+    }
+    if c != 0.0 {
+        let op = if c < 0.0 {
+            BinaryOp::Sub
+        } else {
+            BinaryOp::Add
+        };
+        sum = Expr::binary(op, sum, Expr::Const(c.abs()));
+    }
+    Some(sum)
+}
+
+/// The weights and the constant of a line in columns, if `e` is one.
+fn linear(e: &Expr) -> Option<(Vec<(usize, f64)>, f64)> {
+    let scale = |(t, c): (Vec<(usize, f64)>, f64), k: f64| {
+        (t.into_iter().map(|(v, w)| (v, w * k)).collect(), c * k)
+    };
+    match e {
+        Expr::Var(v) => Some((vec![(*v, 1.0)], 0.0)),
+        Expr::Const(k) => Some((Vec::new(), *k)),
+        Expr::Unary(UnaryOp::Neg, a) => Some(scale(linear(a)?, -1.0)),
+        Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) => {
+            let (mut ta, ca) = linear(a)?;
+            let sign = if *op == BinaryOp::Sub { -1.0 } else { 1.0 };
+            let (tb, cb) = scale(linear(b)?, sign);
+            ta.extend(tb);
+            Some((ta, ca + cb))
+        }
+        Expr::Binary(BinaryOp::Mul, a, b) => match (a.as_ref(), b.as_ref()) {
+            (Expr::Const(k), x) | (x, Expr::Const(k)) => Some(scale(linear(x)?, *k)),
+            _ => None,
+        },
+        Expr::Binary(BinaryOp::Div, a, b) => match b.as_ref() {
+            Expr::Const(k) if *k != 0.0 => Some(scale(linear(a)?, 1.0 / k)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// [`weighted_sum`] of a formula whose weights are not all the same:
+/// `0.2 * (hw + 1.5 * midterm + 2.5 * final)` is written `0.2 * hw + 0.3 *
+/// midterm + 0.5 * final`, but `0.5 * (a + b)` stays.
+pub(crate) fn uneven_weighted_sum(e: &Expr) -> Option<Expr> {
+    let (terms, _) = linear(e)?;
+    let first = terms.first()?.1;
+    if terms.len() < 3
+        || terms
+            .iter()
+            .all(|t| (t.1 - first).abs() <= 1e-9 * first.abs())
+    {
+        return None;
+    }
+    // Already a plain sum of terms.
+    if matches!(e, Expr::Binary(BinaryOp::Add | BinaryOp::Sub, _, _)) && !has_factored_sum(e) {
+        return None;
+    }
+    weighted_sum(e)
+}
+
+/// Whether a constant multiplies a sum somewhere in `e`.
+fn has_factored_sum(e: &Expr) -> bool {
+    match e {
+        Expr::Binary(BinaryOp::Mul, a, b) => {
+            let sum = |x: &Expr| matches!(x, Expr::Binary(BinaryOp::Add | BinaryOp::Sub, _, _));
+            sum(a) || sum(b) || has_factored_sum(a) || has_factored_sum(b)
+        }
+        Expr::Binary(_, a, b) => has_factored_sum(a) || has_factored_sum(b),
+        Expr::Unary(_, a) => has_factored_sum(a),
+        _ => false,
+    }
+}
+
 /// How many times the formula reads column `x`.
 fn count(e: &Expr, x: usize) -> usize {
     match e {
@@ -131,6 +270,32 @@ mod tests {
     use crate::parse::parse_expr;
 
     #[test]
+    fn a_line_solved_for_a_column_is_a_weighted_sum() {
+        // hw = (grade - 0.3 * midterm - 0.5 * final) / 0.2, for grade.
+        let (hw, midterm, last, grade) = (0, 1, 2, 3);
+        let v = Expr::Var;
+        let f = Expr::binary(
+            BinaryOp::Div,
+            Expr::binary(
+                BinaryOp::Sub,
+                Expr::binary(
+                    BinaryOp::Sub,
+                    v(grade),
+                    Expr::binary(BinaryOp::Mul, Expr::Const(0.3), v(midterm)),
+                ),
+                Expr::binary(BinaryOp::Mul, Expr::Const(0.5), v(last)),
+            ),
+            Expr::Const(0.2),
+        );
+        let solved = solve_for(&f, hw, grade).expect("solved");
+        let names = ["hw", "midterm", "final", "grade"];
+        assert_eq!(
+            solved.display_with(&names.map(String::from)).to_string(),
+            "0.2 * hw + 0.3 * midterm + 0.5 * final"
+        );
+    }
+
+    #[test]
     fn a_discount_solved_for_the_amount() {
         let names = ["u", "p", "d", "i"];
         let f = parse_expr("100 - 100 * i / (u * p)", &names).unwrap();
@@ -141,5 +306,19 @@ mod tests {
         let shown = g.display_with(&names.map(String::from)).to_string();
         assert_eq!(shown, "0.01 * u * p * (100 - d)");
         assert!(solve_for(&parse_expr("i * i + u", &names).unwrap(), 2, 3).is_none());
+    }
+
+    #[test]
+    fn other_forms_read_plainly() {
+        // tip = 0.01 * bill * pct for pct, perimeter = 2 * (w + l) for w
+        // (#527).
+        let names = ["tip", "bill", "pct", "w", "l", "perimeter"].map(String::from);
+        let text = |f: &str, target: usize, x: usize| {
+            let f = parse_expr(f, &names.each_ref().map(String::as_str)).unwrap();
+            let g = solve_for(&f, target, x).unwrap();
+            g.display_with(&names).to_string()
+        };
+        assert_eq!(text("0.01 * bill * pct", 0, 2), "100 * tip / bill");
+        assert_eq!(text("2 * (w + l)", 5, 3), "0.5 * perimeter - l");
     }
 }
