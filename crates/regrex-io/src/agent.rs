@@ -117,6 +117,12 @@ pub struct AgentReport {
     /// held-out rows. Not a formula.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trends: Vec<crate::report::TrendJson>,
+    /// Columns with no formula that are a sum of other columns plus one of
+    /// a few amounts (a fee, a surcharge): `total = fare + tip + tolls +
+    /// one of 0.5, 0.8 … 4.3`. Not a formula: what sets the amount isn't
+    /// in the table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offsets: Vec<crate::report::OffsetJson>,
     /// How to read this report, in a few sentences.
     pub notes: Vec<&'static str>,
 }
@@ -318,6 +324,8 @@ impl AgentReport {
     ) -> Self {
         let table = &loaded.table;
         let config = ScanConfig::default();
+        // Each relation shown for the column it computes (#456).
+        let derived = &regrex_core::solved_for_their_columns(table, derived, &config);
         let copies = find_copies(table, &config);
         let requested = |name: &str| columns.is_empty() || columns.iter().any(|c| c == name);
         let out_columns = agent_columns(loaded, &copies, columns);
@@ -395,6 +403,11 @@ impl AgentReport {
             trends: crate::report::TrendJson::all(table, derived)
                 .into_iter()
                 .filter(|t| requested(&t.column))
+                .collect(),
+            offsets: regrex_core::offsets::offsets(table, derived, &unrelated_columns(table))
+                .iter()
+                .map(|o| crate::report::OffsetJson::new(table, o))
+                .filter(|o| requested(&o.column))
                 .collect(),
             notes: {
                 let mut notes = NOTES.to_vec();
@@ -816,4 +829,11 @@ fn formula(
         wrong,
         equivalent: Vec::new(),
     }
+}
+
+/// The columns a very wide table leaves out of the search, by index (see
+/// [`regrex_core::unrelated_columns`]).
+fn unrelated_columns(table: &Table) -> Vec<usize> {
+    let unrelated = regrex_core::unrelated_columns(table);
+    (0..unrelated.len()).filter(|&c| unrelated[c]).collect()
 }

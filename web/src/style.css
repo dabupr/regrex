@@ -74,6 +74,8 @@ h2 { font-size: 20px; margin: 0; }
   cursor: pointer; transition: border-color .15s, background .15s;
 }
 .drop:hover, .drop:focus-visible, .drop.over { border-color: var(--accent); outline: none; }
+/* A dashed border turning blue is too faint to show keyboard focus. */
+.drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .drop span { color: var(--muted); font-size: 14px; }
 .alt { margin: 16px 0 4px; }
 .privacy { color: var(--muted); font-size: 14px; }
@@ -261,6 +263,7 @@ td.why { white-space: normal; min-width: 260px; color: var(--text); }
 .chart.graph .node.derived { cursor: pointer; }
 .chart.graph .node.derived:focus-visible rect, .chart.graph .node.derived:hover rect { fill: var(--code); }
 .chart.graph .node.derived:focus { outline: none; }
+.chart.graph .node.derived:focus-visible rect { stroke: var(--text); stroke-width: 3.5; }
 .chart.graph .edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .chart.graph .edge:hover { stroke: var(--accent); stroke-width: 2.5; }
 .chart.graph .arrow-head { fill: var(--muted); }

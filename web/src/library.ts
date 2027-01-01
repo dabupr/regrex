@@ -106,10 +106,7 @@ async function main() {
     for (const h of have) if (h.startsWith(w)) return true;
     return false;
   };
-  const filter = () => {
-    // A formula typed as such, "E=mc2" or "a^2 + b^2", is looked for in the formulas.
-    const typed = /[=*/^+]/.test(ui.q.value) ? compact(ui.q.value) : "";
-    const query = typed ? [] : words(ui.q.value);
+  const search = (query: string[], typed: string) => {
     const domain = ui.domain.value;
     const shown: { c: (typeof cards)[number]; rank: number }[] = [];
     for (const c of cards) {
@@ -120,6 +117,14 @@ async function main() {
       const inName = query.every((w) => starts(c.name, w) || c.initials === w);
       shown.push({ c, rank: inName ? 0 : 1 });
     }
+    return shown;
+  };
+  const filter = () => {
+    // A formula typed as such, "E=mc2" or "a^2 + b^2", is looked for in the formulas.
+    const typed = /[=*/^+]/.test(ui.q.value) ? compact(ui.q.value) : "";
+    let shown = search(typed ? [] : words(ui.q.value), typed);
+    // "km/h" or "m/s" is a unit, not a formula: its words then.
+    if (typed && !shown.length) shown = search(words(ui.q.value), "");
     shown.sort((a, b) => a.rank - b.rank || a.c.order - b.c.order);
     matching = shown.map((s) => s.c);
     limit = PAGE;

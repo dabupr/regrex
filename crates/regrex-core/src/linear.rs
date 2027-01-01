@@ -250,11 +250,12 @@ fn map(a: f64, x1: usize, b: f64, x2: usize, c: f64) -> Expr {
 /// Median of `|formula - y|` over `rows`.
 pub(crate) fn median_error(formula: &Expr, table: &Table, rows: &[usize], y: &[f64]) -> f64 {
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = crate::scan::formula_inputs(formula);
     let mut errors: Vec<f64> = rows
         .iter()
         .map(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             (formula.eval_row(&row_values, &[]) - y[r]).abs()
         })
@@ -318,11 +319,12 @@ pub(crate) fn near_constant_inputs(
 /// `lo` to `hi`, the others staying as they are.
 fn effect(table: &Table, formula: &Expr, c: usize, lo: f64, hi: f64, rows: &[usize]) -> f64 {
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = crate::scan::formula_inputs(formula);
     let mut changes: Vec<f64> = rows
         .iter()
         .map(|&r| {
-            for (k, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[k][r];
+            for &k in &read {
+                row_values[k] = table.columns[k][r];
             }
             row_values[c] = lo;
             let a = formula.eval_row(&row_values, &[]);

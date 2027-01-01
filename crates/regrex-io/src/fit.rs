@@ -2,7 +2,10 @@
 //! `fit_formula`, Python `fit_file`).
 
 use crate::open::column_index;
-use regrex_core::{search, SearchConfig, Stop};
+use regrex_core::{search_on_sample, SearchConfig, Stop};
+
+/// Rows `fit` searches on at most (see [`search_on_sample`]).
+const FIT_SAMPLE_ROWS: usize = 5000;
 
 /// Searches formulas for one column, using the rows with no missing values.
 ///
@@ -117,7 +120,10 @@ pub fn fit_column(
     config.relative = regrex_core::spans_orders_of_magnitude(&y);
     config.local_search = true;
     config.stop = stop.clone();
-    let mut found = search(&x, &y, &config).map_err(|e| e.to_string())?;
+    // On many rows, the search runs on a sample of them and what it finds
+    // is scored on all (#465): a fit of 54,000 rows took minutes.
+    let mut found =
+        search_on_sample(&x, &y, &config, FIT_SAMPLE_ROWS).map_err(|e| e.to_string())?;
     for c in &mut found {
         c.expr = regrex_core::simplify::merge_like_terms(&with_whole_reciprocals(&c.expr, &x, &y));
     }

@@ -8,7 +8,6 @@ mod chart;
 
 use regrex_io::library_search;
 
-use regrex_core::parse::parse_expr;
 use regrex_core::{
     check_formula, explain_column_detailed, find_copies, search, DerivedColumn, Explanation,
     NearMiss, ScanConfig, ScanEvent, SearchConfig,
@@ -139,6 +138,10 @@ struct ColumnInfo<'a> {
     /// Whether every present value is larger than the one before (as in a
     /// row number or an ID).
     increasing: bool,
+    /// Its header in the file when that is not `name`: `net (EUR)` for
+    /// `net`, read with its unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    header: Option<&'a str>,
 }
 
 /// Different values counted in [`ColumnInfo::distinct`]: enough to tell
@@ -314,7 +317,7 @@ impl ReviewItem {
             .and_then(|r| self.formula.strip_suffix(r.as_str()))
             .and_then(|f| f.strip_suffix(", "))
             .unwrap_or(&self.formula);
-        let formula = parse_expr(text, &names).ok()?;
+        let formula = regrex_io::shown::parse_shown(text, &names).ok()?;
         let rows = |r: &[usize]| {
             r.iter()
                 .filter_map(|r| r.checked_sub(1))
@@ -323,7 +326,7 @@ impl ReviewItem {
         let other_formula = |o: &ReviewOther| {
             Some(regrex_core::scan::OtherFormula {
                 formula_text: o.formula.clone(),
-                formula: parse_expr(&o.formula, &names).ok()?,
+                formula: regrex_io::shown::parse_shown(&o.formula, &names).ok()?,
                 rows: rows(&o.rows),
                 split: None,
             })
@@ -449,6 +452,11 @@ impl Dataset {
                         .map(|(_, how)| how.as_str()),
                     distinct: distinct(values, MAX_DISTINCT),
                     increasing: increasing(values),
+                    header: self
+                        .loaded
+                        .header_position(name)
+                        .map(|i| self.loaded.header[i].as_str())
+                        .filter(|h| h != name),
                 })
                 .collect(),
             skipped: &self.loaded.skipped,
@@ -531,7 +539,7 @@ impl Dataset {
         });
         if let Some(formula) = &options.failing {
             let names: Vec<&str> = full.names.iter().map(String::as_str).collect();
-            let expr = parse_expr(formula, &names).map_err(js_error)?;
+            let expr = regrex_io::shown::parse_shown(formula, &names).map_err(js_error)?;
             let target = index_of(&full, column)?;
             let failing = check_formula(&full, target, &expr, &options.scan_config()?).exceptions;
             wanted = Some(match wanted {

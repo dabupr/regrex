@@ -141,7 +141,7 @@ fn wave_terms(inputs: &[usize], waves: &[usize]) -> Vec<Term> {
 
 /// Solves the least squares problem `a * x = y` for the few columns of
 /// `a` (one per term), by the normal equations with pivoting.
-fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
+pub(crate) fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Option<Vec<f64>> {
     let k = a.len();
     let mut m = vec![vec![0.0; k + 1]; k];
     for i in 0..k {
@@ -410,10 +410,11 @@ pub(crate) fn sparse_waves_gated(
     let mut waves_of: Vec<Expr> = Vec::new();
     let mut row = vec![0.0; table.columns.len()];
     for angle in &angles {
+        let read = crate::scan::formula_inputs(angle);
         let values: Vec<f64> = (0..n)
             .map(|r| {
-                for (c, v) in row.iter_mut().enumerate() {
-                    *v = table.columns[c][r];
+                for &c in &read {
+                    row[c] = table.columns[c][r];
                 }
                 angle.eval_row(&row, &[])
             })

@@ -243,12 +243,16 @@ fn find_structure(table: &Table, columns: &[ColumnProfile]) -> (Vec<usize>, Opti
                 && (c.category || whole_numbers(&table.columns[i]))
         })
         .collect();
+    let mut codes: Vec<Option<Codes>> = vec![None; columns.len()];
+    for &k in &key_candidates {
+        codes[k] = Some(Codes::of(&table.columns[k]));
+    }
     let mut best: Option<(f64, Vec<usize>, usize)> = None;
     for (o, c) in columns.iter().enumerate() {
         if c.category || c.present * 10 < n_rows * 9 || c.distinct * 20 < c.present {
             continue;
         }
-        let groups = group_keys(table, o, &key_candidates);
+        let groups = group_keys(table, o, &key_candidates, &codes);
         let Some(groups) = groups else { continue };
         // A group holds rows: keys that leave most rows alone in theirs
         // (29 groups of 30 rows) group nothing.
@@ -330,9 +334,32 @@ fn with_block_columns(
 
 /// The fewest of `candidates` that, with column `order`, identify nearly
 /// every row; `None` if no such set of up to [`MAX_GROUP_COLUMNS`] exists.
-fn group_keys(table: &Table, order: usize, candidates: &[usize]) -> Option<Vec<usize>> {
+/// `codes` holds the [`Codes`] of each candidate.
+fn group_keys(
+    table: &Table,
+    order: usize,
+    candidates: &[usize],
+    codes: &[Option<Codes>],
+) -> Option<Vec<usize>> {
+    // The rows with an order value, each in a class of the rows that share
+    // its order value and chosen group values so far: the rows less the
+    // classes are the duplicates (as [`duplicates`] counts them).
+    let x = &table.columns[order];
+    let rows: Vec<usize> = (0..table.n_rows()).filter(|&r| x[r].is_finite()).collect();
+    let order_codes = Codes::of(x);
+    // Numbered again from 0 over the rows kept: a missing order value has
+    // a code too, which none of them takes.
+    let mut dense: HashMap<u32, u32> = HashMap::new();
+    let mut class: Vec<u32> = rows
+        .iter()
+        .map(|&r| {
+            let next = dense.len() as u32;
+            *dense.entry(order_codes.ids[r]).or_insert(next)
+        })
+        .collect();
+    let mut classes = dense.len() as u32;
     let mut chosen: Vec<usize> = Vec::new();
-    let mut dups = duplicates(table, &chosen, order);
+    let mut dups = rows.len() - classes as usize;
     let allowed = (MAX_DUPLICATE_SHARE * table.n_rows() as f64) as usize;
     while dups > allowed {
         if chosen.len() >= MAX_GROUP_COLUMNS {
@@ -343,24 +370,31 @@ fn group_keys(table: &Table, order: usize, candidates: &[usize]) -> Option<Vec<u
             .copied()
             .filter(|c| !chosen.contains(c) && *c != order)
             .collect();
-        let with = |c: usize| {
-            let mut with = chosen.clone();
-            with.push(c);
-            (duplicates(table, &with, order), c)
+        let with = |pairs: &mut Pairs, c: usize| {
+            let ids = codes[c].as_ref().expect("codes of every candidate");
+            let split = pairs.count(&class, classes, &rows, ids);
+            (rows.len() - split, c)
         };
-        // Each count sorts a key per row: on a million rows, on all cores.
+        // On a wide table, the candidates on all cores.
         #[cfg(feature = "parallel")]
         let (d, c) = {
             use rayon::prelude::*;
             next.into_par_iter()
-                .map(with)
+                .map_init(Pairs::default, with)
                 .min_by_key(|&(d, c)| (d, c))?
         };
         #[cfg(not(feature = "parallel"))]
-        let (d, c) = next.into_iter().map(with).min_by_key(|&(d, c)| (d, c))?;
+        let (d, c) = {
+            let mut pairs = Pairs::default();
+            next.into_iter()
+                .map(|c| with(&mut pairs, c))
+                .min_by_key(|&(d, c)| (d, c))?
+        };
         if d >= dups {
             return None;
         }
+        let ids = codes[c].as_ref().expect("codes of every candidate");
+        (class, classes) = Pairs::renumber(&class, &rows, ids);
         chosen.push(c);
         dups = d;
     }
@@ -368,8 +402,101 @@ fn group_keys(table: &Table, order: usize, candidates: &[usize]) -> Option<Vec<u
     Some(chosen)
 }
 
+/// Each row's value in a column as a number from 0, the same for equal
+/// values (by [`key`], so `-0.0` is `0.0`).
+#[derive(Clone)]
+struct Codes {
+    ids: Vec<u32>,
+    count: u32,
+}
+
+impl Codes {
+    fn of(x: &[f64]) -> Codes {
+        let mut seen: HashMap<u64, u32> = HashMap::new();
+        let ids = x
+            .iter()
+            .map(|&v| {
+                let next = seen.len() as u32;
+                *seen.entry(key(v)).or_insert(next)
+            })
+            .collect();
+        Codes {
+            ids,
+            count: seen.len() as u32,
+        }
+    }
+}
+
+/// Room to count the different (class, code) pairs of rows, kept between
+/// counts so a wide table's million counts allocate nothing.
+#[derive(Default)]
+struct Pairs {
+    /// For each pair, the count it was last seen in (with few pairs).
+    seen: Vec<u32>,
+    round: u32,
+    /// The pairs themselves, sorted (with many).
+    sorted: Vec<u64>,
+}
+
+/// Pairs above which [`Pairs`] sorts them instead of marking each.
+const MARKED_PAIRS: usize = 1 << 20;
+
+impl Pairs {
+    /// How many different (class, code) pairs `rows` have.
+    fn count(&mut self, class: &[u32], classes: u32, rows: &[usize], codes: &Codes) -> usize {
+        let room = classes as usize * codes.count as usize;
+        if room <= MARKED_PAIRS {
+            if self.seen.len() < room {
+                self.seen.resize(room, 0);
+            }
+            self.round = self.round.wrapping_add(1);
+            if self.round == 0 {
+                self.seen.iter_mut().for_each(|s| *s = 0);
+                self.round = 1;
+            }
+            let mut different = 0;
+            for (&k, &r) in class.iter().zip(rows) {
+                let pair = k as usize * codes.count as usize + codes.ids[r] as usize;
+                if self.seen[pair] != self.round {
+                    self.seen[pair] = self.round;
+                    different += 1;
+                }
+            }
+            different
+        } else {
+            self.sorted.clear();
+            self.sorted.extend(
+                class
+                    .iter()
+                    .zip(rows)
+                    .map(|(&k, &r)| (k as u64) << 32 | codes.ids[r] as u64),
+            );
+            self.sorted.sort_unstable();
+            self.sorted.dedup();
+            self.sorted.len()
+        }
+    }
+
+    /// The classes of `rows` split by `codes`, numbered from 0.
+    fn renumber(class: &[u32], rows: &[usize], codes: &Codes) -> (Vec<u32>, u32) {
+        let mut ids: HashMap<u64, u32> = HashMap::new();
+        let class = class
+            .iter()
+            .zip(rows)
+            .map(|(&k, &r)| {
+                let next = ids.len() as u32;
+                *ids.entry((k as u64) << 32 | codes.ids[r] as u64)
+                    .or_insert(next)
+            })
+            .collect();
+        (class, ids.len() as u32)
+    }
+}
+
 /// Rows whose (group values, order value) appeared before: the rows with
-/// an order value, less the different keys among them.
+/// an order value, less the different keys among them. [`group_keys`]
+/// counts them by classes of rows; this is what it must agree with.
+#[cfg(test)]
 fn duplicates(table: &Table, groups: &[usize], order: usize) -> usize {
     debug_assert!(groups.len() <= MAX_GROUP_COLUMNS);
     // Keys as long as the columns they hold: sorting shorter keys of a
@@ -383,6 +510,7 @@ fn duplicates(table: &Table, groups: &[usize], order: usize) -> usize {
 }
 
 /// [`duplicates`] with keys of `N` values: the groups, then the order.
+#[cfg(test)]
 fn duplicates_of<const N: usize>(table: &Table, groups: &[usize], order: usize) -> usize {
     debug_assert!(groups.len() < N);
     let x = &table.columns[order];
@@ -573,6 +701,53 @@ fn mean_run(x: &[f64], rows: &[usize], group_of: &[usize]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classes_of_rows_count_the_duplicates_as_sorting_keys_does() {
+        // #416: group_keys splits classes of rows instead of sorting a key
+        // per row; on few values, with gaps and both zeros.
+        let mut seed = 7u64;
+        let mut next = |m: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % m
+        };
+        for _ in 0..30 {
+            let columns: Vec<Vec<f64>> = (0..5)
+                .map(|_| {
+                    (0..60)
+                        .map(|_| match next(12) {
+                            0 => f64::NAN,
+                            1 => -0.0,
+                            v => v as f64,
+                        })
+                        .collect()
+                })
+                .collect();
+            let table = Table {
+                names: (0..5).map(|i| format!("c{i}")).collect(),
+                columns,
+                ..Table::default()
+            };
+            let codes: Vec<Codes> = table.columns.iter().map(|c| Codes::of(c)).collect();
+            for order in 0..5 {
+                let x = &table.columns[order];
+                let rows: Vec<usize> = (0..60).filter(|&r| x[r].is_finite()).collect();
+                let mut class: Vec<u32> = rows.iter().map(|&r| codes[order].ids[r]).collect();
+                let mut groups = Vec::new();
+                for g in (0..5).filter(|&g| g != order).take(MAX_GROUP_COLUMNS) {
+                    let split = Pairs::default().count(&class, 60, &rows, &codes[g]);
+                    // So many classes that the pairs are sorted, not marked.
+                    let sorted = Pairs::default().count(&class, 1 << 20, &rows, &codes[g]);
+                    assert_eq!(split, sorted);
+                    groups.push(g);
+                    assert_eq!(rows.len() - split, duplicates(&table, &groups, order));
+                    class = Pairs::renumber(&class, &rows, &codes[g]).0;
+                }
+            }
+        }
+    }
 
     /// Two tracks of 200 metres, with a curve type in runs, a measurement
     /// and an id per row.
