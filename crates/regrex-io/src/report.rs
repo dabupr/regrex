@@ -1340,9 +1340,9 @@ impl ScanReport {
         // rows each takes a second or more, so they're made side by side.
         // The profile is made once for the structure, the placeholders and
         // the trends (3 s on 2 million rows).
+        let unrelated_ones = regrex_core::unrelated_columns(table);
         let unrelated: Vec<usize> = (0..table.columns.len())
-            .filter(|&c| !derived.iter().any(|d| d.target == c))
-            .filter(|&c| regrex_core::unrelated_in_wide_table(table, c))
+            .filter(|&c| unrelated_ones[c] && !derived.iter().any(|d| d.target == c))
             .collect();
         let (text_relations, not_found, rules, (profile, trends)) = side_by_side(
             || TextRelationJson::all(loaded),

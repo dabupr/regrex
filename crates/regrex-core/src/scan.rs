@@ -3796,26 +3796,128 @@ pub const WIDE_TABLE_COLUMNS: usize = 200;
 /// many columns follows each of them too little to be found this way, so
 /// on a table this wide it is left out as well.
 pub fn unrelated_in_wide_table(table: &Table, target: usize) -> bool {
-    let y = &table.columns[target];
-    let others: Vec<usize> = (0..table.columns.len())
-        .filter(|&c| c != target && !table.is_category(c) && !is_constant(&table.columns[c]))
-        .collect();
-    if others.len() < WIDE_TABLE_COLUMNS || distinct_values(y, 3) < 3 || table.is_category(target) {
-        return false;
-    }
-    let n = y.iter().filter(|v| v.is_finite()).count().max(2) as f64;
-    // The largest of that many correlations of unrelated columns is about
-    // sqrt(2 ln k / n); half as much again, and at least 0.3, is a relation.
-    let chance = (2.0 * (others.len() as f64).ln() / n).sqrt();
-    let needed = (1.5 * chance).max(0.3);
-    let follows = |c: usize| {
-        let x = &table.columns[c];
-        let present: Vec<f64> = x.iter().copied().filter(|v| v.is_finite()).collect();
-        let mean = present.iter().sum::<f64>() / present.len().max(1) as f64;
-        let distance: Vec<f64> = x.iter().map(|v| (v - mean).abs()).collect();
-        input_score(x, y) >= needed || input_score(&distance, y) >= needed
+    WideScreen::new(table).is_some_and(|w| w.unrelated(table, target))
+}
+
+/// [`unrelated_in_wide_table`] for every column: whether each is left out.
+pub fn unrelated_columns(table: &Table) -> Vec<bool> {
+    let n = table.columns.len();
+    let Some(wide) = WideScreen::new(table) else {
+        return vec![false; n];
     };
-    !others.iter().any(|&c| follows(c))
+    let one = |t: usize| wide.unrelated(table, t);
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(one).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        (0..n).map(one).collect()
+    }
+}
+
+/// What [`unrelated_in_wide_table`] needs of every column, worked out once.
+struct WideScreen {
+    /// The numeric columns that aren't constant.
+    others: Vec<usize>,
+    /// Each column's distance from its mean (for `x^2`), by column.
+    distance: Vec<Vec<f64>>,
+    /// Whether a column has few enough values to be compared by group.
+    few: Vec<bool>,
+}
+
+impl WideScreen {
+    /// `None` when the table isn't wide enough to leave columns out.
+    fn new(table: &Table) -> Option<WideScreen> {
+        let others: Vec<usize> = (0..table.columns.len())
+            .filter(|&c| !table.is_category(c) && !is_constant(&table.columns[c]))
+            .collect();
+        // The target itself is among them: a table this wide has one more.
+        if others.len() <= WIDE_TABLE_COLUMNS {
+            return None;
+        }
+        let mut distance = vec![Vec::new(); table.columns.len()];
+        let mut few = vec![false; table.columns.len()];
+        for &c in &others {
+            let x = &table.columns[c];
+            let (sum, count) = x
+                .iter()
+                .filter(|v| v.is_finite())
+                .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+            let mean = sum / count.max(1) as f64;
+            distance[c] = x.iter().map(|v| (v - mean).abs()).collect();
+            few[c] = distinct_values(x, MAX_INPUT_CATEGORIES + 1) <= MAX_INPUT_CATEGORIES;
+        }
+        Some(WideScreen {
+            others,
+            distance,
+            few,
+        })
+    }
+
+    fn unrelated(&self, table: &Table, target: usize) -> bool {
+        let y = &table.columns[target];
+        let others = self.others.iter().filter(|&&c| c != target);
+        if self.others.len() - usize::from(self.others.contains(&target)) < WIDE_TABLE_COLUMNS
+            || distinct_values(y, 3) < 3
+            || table.is_category(target)
+        {
+            return false;
+        }
+        let n = y.iter().filter(|v| v.is_finite()).count().max(2) as f64;
+        // The largest of that many correlations of unrelated columns is
+        // about sqrt(2 ln k / n); half as much again, and at least 0.3, is a
+        // relation.
+        let k = (self.others.len() - 1) as f64;
+        let needed = (1.5 * (2.0 * k.ln() / n).sqrt()).max(0.3);
+        // The target as the search ranks inputs against it: as it is, its
+        // logarithm and its square root.
+        let transformed: [Vec<f64>; 3] = [
+            y.clone(),
+            y.iter().map(|v| v.abs().ln()).collect(),
+            y.iter().map(|v| v.abs().sqrt()).collect(),
+        ];
+        let high = |x: &[f64]| transformed.iter().any(|t| pearson(x, t).abs() >= needed);
+        let follows = |c: usize| {
+            let x = &table.columns[c];
+            high(x)
+                || high(&self.distance[c])
+                || self.few[c] && CATEGORY_DISCOUNT * correlation_ratio(x, y) >= needed
+        };
+        !others.copied().any(follows)
+    }
+}
+
+/// The correlation of `x` and `y` on the rows where both are finite; 0 on
+/// fewer than 3.
+fn pearson(x: &[f64], y: &[f64]) -> f64 {
+    let (mut n, mut sx, mut sy) = (0usize, 0.0, 0.0);
+    for (a, b) in x.iter().zip(y) {
+        if a.is_finite() && b.is_finite() {
+            n += 1;
+            sx += a;
+            sy += b;
+        }
+    }
+    if n < 3 {
+        return 0.0;
+    }
+    let (mx, my) = (sx / n as f64, sy / n as f64);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (a, b) in x.iter().zip(y) {
+        if a.is_finite() && b.is_finite() {
+            sxy += (a - mx) * (b - my);
+            sxx += (a - mx) * (a - mx);
+            syy += (b - my) * (b - my);
+        }
+    }
+    let r = sxy / (sxx * syy).sqrt();
+    if r.is_finite() {
+        r
+    } else {
+        0.0
+    }
 }
 
 fn correlation(x: &[f64], y: &[f64], f: impl Fn(f64) -> f64) -> f64 {
