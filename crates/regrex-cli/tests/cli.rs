@@ -1366,3 +1366,22 @@ fn a_text_column_can_be_ignored_and_a_typo_is_told() {
         "{stderr}"
     );
 }
+
+#[test]
+fn too_few_rows_are_said_to_be_too_few() {
+    let csv = "a,b,c\n1,2,3\n2,3,5\n3,5,8\n";
+    let (ok, stdout, stderr) = regrex_with_input(&["scan", "-"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("3 rows"), "{stdout}");
+    assert!(stdout.contains("at least 4 rows"), "{stdout}");
+    let (ok, stdout, _) = regrex_with_input(&["scan", "-"], "a,b\n1,2\n".as_bytes());
+    assert!(ok);
+    assert!(stdout.contains(": 1 row, 2 numeric columns"), "{stdout}");
+    let (ok, stdout, _) = regrex_with_input(&["scan", "-", "--agent"], csv.as_bytes());
+    assert!(ok);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(report["notes"][0]
+        .as_str()
+        .unwrap()
+        .contains("fewer than 4 rows"));
+}

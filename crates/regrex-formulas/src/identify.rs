@@ -117,7 +117,10 @@ impl Library {
                 if let Some(m) = match_with(formula, &assignment, &points, &wanted) {
                     let name_score = name_score(formula, &assignment, input_names, output_name);
                     let m = Match { name_score, ..m };
-                    if plausible(&m) && (!plain || m.name_score >= 2) {
+                    // A plain candidate is named only by a law it is
+                    // exactly: `c = a + b` is no law of cosines with
+                    // γ = π, though the names agree.
+                    if plausible(&m) && (!plain || (m.name_score >= 2 && m.is_exact())) {
                         out.push(m);
                     }
                 }
@@ -507,6 +510,20 @@ mod tests {
             .expect("tax amount");
         assert_eq!(m.variables, vec![Binding::Input(0), Binding::Value(0.21)]);
         assert!(!m.is_exact());
+    }
+
+    #[test]
+    fn a_plain_sum_is_no_degenerate_law() {
+        let lib = Library::builtin();
+        let found = lib.identify(&|x: &[f64]| x[0] + x[1], &["a", "b"], Some("c"));
+        assert!(
+            found.iter().all(|m| m.is_exact()),
+            "{:?}",
+            found
+                .iter()
+                .map(|m| m.formula.id.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

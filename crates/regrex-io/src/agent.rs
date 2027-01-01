@@ -385,7 +385,13 @@ impl AgentReport {
                 .into_iter()
                 .filter(|t| requested(&t.column))
                 .collect(),
-            notes: NOTES.to_vec(),
+            notes: {
+                let mut notes = NOTES.to_vec();
+                if table.n_rows() < 4 {
+                    notes.insert(0, FEW_ROWS_NOTE);
+                }
+                notes
+            },
         }
     }
 
@@ -528,6 +534,9 @@ fn is_zero(n: &usize) -> bool {
 
 /// Added to [`AgentReport::notes`] when a tolerance was given.
 const TOLERANCE_NOTE: &str = "tolerance is set: a row matches when the formula is within that share of its value, not only within the column's rounding. Formulas found this way are approximate laws of measured data; exceptions may be measurement or catalogue errors.";
+
+/// First of [`AgentReport::notes`] when the table has under 4 rows.
+const FEW_ROWS_NOTE: &str = "The table has fewer than 4 rows: no formula is reported on so few, as it could not be told from chance. Give more rows.";
 
 /// [`AgentReport::notes`].
 const NOTES: [&str; 5] = [

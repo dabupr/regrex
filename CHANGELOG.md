@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A plain formula (`c = a + b`) is no longer named after a degenerate case of a law ("Law of cosines with γ = 3.14159"): it is named only by a library formula it is exactly ([#437](https://github.com/dabupr/regrex/issues/437)).
+- A scan of fewer than 4 rows says that a formula needs at least 4 rows to be told from chance (the agent report in its first note), and one row is `1 row` ([#438](https://github.com/dabupr/regrex/issues/438)).
 - JSON: rows nested in the answer of a web API (`{"meta": {...}, "data": {"items": [...]}}`) are found, the longest array of rows up to four levels deep; an object of objects is read as rows (pandas' `orient="index"`) only when they have the same names ([#435](https://github.com/dabupr/regrex/issues/435)).
 - Months without a day (`2024-01`, `01/2024`, `Jan 2024`) are read as dates, the first day of the month, instead of a code and a number ([#433](https://github.com/dabupr/regrex/issues/433)).
 - Any column of the file can be ignored, a text one too (it failed with "no numeric column named"), and a name that is no column proposes the closest one among all the columns ([#432](https://github.com/dabupr/regrex/issues/432)).

@@ -1525,9 +1525,10 @@ impl ScanReport {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "{}: {} rows, {} numeric columns",
+            "{}: {} {}, {} numeric columns",
             self.file,
             self.rows,
+            if self.rows == 1 { "row" } else { "rows" },
             self.columns.len() - self.category_columns.len()
         );
         if !self.category_columns.is_empty() {
@@ -1633,7 +1634,13 @@ impl ScanReport {
             let _ = writeln!(s, "Read as numbers: {}", list.join(", "));
         }
         let _ = writeln!(s);
-        if self.derived.is_empty() {
+        if self.derived.is_empty() && self.rows < 4 {
+            let _ = writeln!(
+                s,
+                "No derived columns found: a formula needs at least 4 rows to be told from chance."
+            );
+            return s;
+        } else if self.derived.is_empty() {
             let _ = writeln!(s, "No derived columns found.");
             s += &self.rules_text();
             s += &self.near_misses_text();
