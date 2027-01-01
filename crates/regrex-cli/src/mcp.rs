@@ -669,7 +669,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({
-                    "report": { "type": "object", "description": "The saved report: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report": { "anyOf": [{ "type": "object" }, { "type": "string" }], "description": "The saved report: the JSON a scan_dataset call returned (format report or agent), or the path of a saved report." },
                     "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
                 })),
                 "required": ["path"],
@@ -686,7 +686,7 @@ fn tools() -> Value {
                     "path": file["path"].clone(),
                     "sheet": file["sheet"].clone(),
                     "ignore": file["ignore"].clone(),
-                    "report": { "type": "object", "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report": { "anyOf": [{ "type": "object" }, { "type": "string" }], "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent), or the path of a saved report." },
                     "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
                     "overwrite": { "type": "boolean", "description": "Also replace the cells that break a formula, when the row tells which cell is wrong (default false: they are only listed)." },
                     "min_confidence": { "type": "string", "enum": ["sure", "likely", "doubtful"], "description": "The least confidence a formula needs to change cells (default likely)." },
@@ -974,38 +974,23 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             Ok(value)
         }
         "check_report" => {
-            let report_path = optional_string(args, "report_path")?;
-            if let Some(report) = args.get("report") {
-                if !report.is_object() && !report.is_null() {
-                    return Err(
-                        "\"report\" must be an object: the JSON a scan_dataset call returned"
-                            .to_string()
-                            .into(),
-                    );
-                }
-            }
+            let (report_value, report_path) = report_args(args)?;
             let (path, opened) = load(args, access)?;
-            let report = match (args.get("report"), report_path.as_deref()) {
-                (Some(report), _) if report.is_object() => {
-                    regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
-                }
-                (Some(report), _) if !report.is_null() => {
-                    return Err(
-                        "\"report\" must be an object: the JSON a scan_dataset call returned"
+            let report =
+                match (&report_value, report_path.as_deref()) {
+                    (Some(report), _) => {
+                        regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
+                    }
+                    (_, Some(saved)) => {
+                        let saved = access.check(Path::new(saved))?;
+                        crate::check_report(&path, &opened.loaded, &saved)?
+                    }
+                    _ => return Err(
+                        "give the saved report as report (the JSON, or its path) or report_path"
                             .to_string()
                             .into(),
-                    )
-                }
-                (_, Some(saved)) => {
-                    let saved = access.check(Path::new(saved))?;
-                    crate::check_report(&path, &opened.loaded, &saved)?
-                }
-                _ => {
-                    return Err("give the saved report as report (an object) or report_path"
-                        .to_string()
-                        .into())
-                }
-            };
+                    ),
+                };
             to_value(&report)
         }
         "fill_table" => {
@@ -1015,15 +1000,8 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 Some(level) => crate::parse_confidence(&level)?,
             };
             let max_changes = size(args, "max_changes", 500, 1_000_000)?;
-            let report_path = optional_string(args, "report_path")?;
-            let report = args.get("report").filter(|r| !r.is_null());
-            if report.is_some_and(|r| !r.is_object()) {
-                return Err(
-                    "\"report\" must be an object: the JSON a scan_dataset call returned"
-                        .to_string()
-                        .into(),
-                );
-            }
+            let (report_value, report_path) = report_args(args)?;
+            let report = report_value.as_ref();
             if args.get("with").is_some_and(|w| !w.is_null()) {
                 return Err("fill works on one file: with is not supported"
                     .to_string()
@@ -1062,6 +1040,42 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
         "check_units" => check_units(args),
         _ => Err(ToolError::Unknown),
     }
+}
+
+/// The saved report of `check_report` and `fill_table`: `report` as an
+/// object, or as text holding the JSON or the path of a saved report (what
+/// `regrex check --report` takes), and `report_path`.
+fn report_args(args: &Value) -> Result<(Option<Value>, Option<String>), ToolError> {
+    let mut report_path = optional_string(args, "report_path")?;
+    let report = match args.get("report") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(v) if v.is_object() => Some(v),
+            _ if report_path.is_none() => {
+                report_path = Some(text.clone());
+                None
+            }
+            _ => return Err(both_reports()),
+        },
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => {
+            return Err(
+                "\"report\" must be an object (the JSON a scan_dataset call returned) or the path of a saved report"
+                    .to_string()
+                    .into(),
+            )
+        }
+    };
+    if report.is_some() && report_path.is_some() {
+        return Err(both_reports());
+    }
+    Ok((report, report_path))
+}
+
+fn both_reports() -> ToolError {
+    "give the saved report once: as report or as report_path"
+        .to_string()
+        .into()
 }
 
 fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
@@ -1672,6 +1686,24 @@ mod tests {
         assert_eq!(r["structuredContent"]["checks"][0]["status"], "holds");
         let r = call("check_report", json!({ "path": old.to_str().unwrap() }));
         assert_eq!(r["isError"], true);
+        // The report as text: its JSON, or the path of a saved one.
+        let file = dir.join("report.json");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        for report in [saved.to_string(), file.to_str().unwrap().to_string()] {
+            let r = call(
+                "check_report",
+                json!({ "path": new.to_str().unwrap(), "report": report }),
+            );
+            assert_eq!(
+                r["structuredContent"]["checks"][0]["status"], "worse",
+                "{r}"
+            );
+            let r = call(
+                "fill_table",
+                json!({ "path": old.to_str().unwrap(), "report": report }),
+            );
+            assert_eq!(r["structuredContent"]["changes_total"], 0, "{r}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
