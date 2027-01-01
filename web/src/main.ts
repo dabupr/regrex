@@ -456,7 +456,8 @@ function renderPreview(all: boolean) {
     }
     const as = readAs.get(col);
     const r = role.get(col);
-    const kind = as ?? (r && r !== "measurement" ? `number, ${r}` : "number");
+    // A count such as a quantity of 1 to 9 is a "code" to the engine: say what it sees.
+    const kind = as ?? (r === "code" ? "number, few values" : r && r !== "measurement" ? `number, ${r}` : "number");
     head.append(el("th", { class: "colhead", style: `--col: ${columnColor(col)}` }, el("label", {}, columnBox(col), header), el("span", { class: "kind" }, kind)));
   }
   const rows = info.preview.map((cells, i) =>

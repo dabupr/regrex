@@ -371,4 +371,6 @@ test("a column with its unit in the header is shown as a number to tick, not as 
   const head = page.locator("#preview thead th").filter({ hasText: "Line total (€)" });
   await expect(head).not.toContainText("skipped");
   await expect(head.getByRole("checkbox")).toBeChecked();
+  // Qty holds 1 to 9: few values, not a "code".
+  await expect(page.locator("#preview thead th").filter({ hasText: "Qty" })).toContainText("number, few values");
 });
