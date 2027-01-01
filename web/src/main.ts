@@ -350,6 +350,11 @@ function renderData() {
       ? `${many(info.header_rows_left_out, "row")} repeating the header ${was(info.header_rows_left_out)} left out`
       : "",
     info.lines_below_data ? `${many(info.lines_below_data, "note")} below the data ${was(info.lines_below_data)} left out` : "",
+    info.rows_with_extra_cells.length
+      ? `${many(info.rows_with_extra_cells.length, "row")} ${info.rows_with_extra_cells.length === 1 ? "has" : "have"} more cells than there are column names ` +
+        `(row ${info.rows_with_extra_cells.slice(0, 3).join(", ")}${info.rows_with_extra_cells.length > 3 ? "…" : ""}): ` +
+        "a comma inside a value that is not in quotes moves the cells after it, so check those rows"
+      : "",
   ].filter(Boolean);
   const unsaved = info.formulas_without_values;
   if (unsaved.length)

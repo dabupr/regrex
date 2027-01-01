@@ -95,6 +95,8 @@ struct Info<'a> {
     lines_below_data: usize,
     /// Whether the header takes two lines, joined in the names.
     second_header_line: bool,
+    /// Rows (from 1) with more cells than the header has names.
+    rows_with_extra_cells: &'a [usize],
     /// Columns of a workbook with formulas but no saved values.
     formulas_without_values: Vec<regrex_io::report::SheetFormula>,
     header: &'a [String],
@@ -442,6 +444,7 @@ impl Dataset {
             header_rows_left_out: self.loaded.header_rows_left_out,
             lines_below_data: self.loaded.lines_below_data,
             second_header_line: self.loaded.second_header_line,
+            rows_with_extra_cells: &self.loaded.rows_with_extra_cells,
             formulas_without_values: regrex_io::report::SheetFormula::of(&self.loaded),
             header: &self.loaded.header,
             preview: self.loaded.rows.iter().take(PREVIEW_ROWS).collect(),
