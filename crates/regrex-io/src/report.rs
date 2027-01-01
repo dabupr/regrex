@@ -1042,6 +1042,9 @@ fn as_written(table: &Table, c: usize, value: f64) -> f64 {
     }
 }
 
+/// Most inputs of another form of a relation that is still listed.
+const ALSO_MAX_INPUTS: usize = 6;
+
 /// The formulas of `derived` to list, each with the other forms of its
 /// relation (see [`regrex_core::same_relations`]), by index in `derived`.
 pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<EquivalentJson>)> {
@@ -1051,6 +1054,9 @@ pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<Eq
         .map(|i| {
             let mut forms: Vec<EquivalentJson> = (0..derived.len())
                 .filter(|&j| same[j] == Some(i))
+                // A row total of twelve months solved for each month says
+                // nothing the total does not (#582).
+                .filter(|&j| derived[j].inputs.len() <= ALSO_MAX_INPUTS)
                 .map(|j| EquivalentJson {
                     column: table.names[derived[j].target].clone(),
                     formula: regrex_core::solved_form_text(table, &derived[i], &derived[j])
