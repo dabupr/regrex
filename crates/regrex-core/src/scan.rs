@@ -1204,6 +1204,11 @@ fn explain_column_inner(
     if distinct_values(y_all, 3) < 3 || table.is_category(target) {
         return None;
     }
+    // On a very wide table, a column no other column follows is left out
+    // before the search, which would take a second or more for each (#414).
+    if unrelated_in_wide_table(table, target) {
+        return None;
+    }
     let candidates_cols = select_inputs(table, target, config.max_inputs, skip);
     if candidates_cols.is_empty() {
         return None;
@@ -3734,6 +3739,40 @@ fn is_constant(x: &[f64]) -> bool {
 }
 
 /// Pearson correlation between `x` and `f(y)` over rows where both are finite.
+/// Columns of the other columns from which a table is wide enough for
+/// [`unrelated_in_wide_table`] to leave columns out.
+pub const WIDE_TABLE_COLUMNS: usize = 200;
+
+/// Whether `target` of a table with at least [`WIDE_TABLE_COLUMNS`] other
+/// numeric columns follows none of them: its correlation with each (as the
+/// search ranks inputs, or with the distance of the input from its mean,
+/// for `x^2`) stays near what that many unrelated columns give by chance.
+/// Such a column is not searched, and the report lists it (#414). A sum of
+/// many columns follows each of them too little to be found this way, so
+/// on a table this wide it is left out as well.
+pub fn unrelated_in_wide_table(table: &Table, target: usize) -> bool {
+    let y = &table.columns[target];
+    let others: Vec<usize> = (0..table.columns.len())
+        .filter(|&c| c != target && !table.is_category(c) && !is_constant(&table.columns[c]))
+        .collect();
+    if others.len() < WIDE_TABLE_COLUMNS || distinct_values(y, 3) < 3 || table.is_category(target) {
+        return false;
+    }
+    let n = y.iter().filter(|v| v.is_finite()).count().max(2) as f64;
+    // The largest of that many correlations of unrelated columns is about
+    // sqrt(2 ln k / n); half as much again, and at least 0.3, is a relation.
+    let chance = (2.0 * (others.len() as f64).ln() / n).sqrt();
+    let needed = (1.5 * chance).max(0.3);
+    let follows = |c: usize| {
+        let x = &table.columns[c];
+        let present: Vec<f64> = x.iter().copied().filter(|v| v.is_finite()).collect();
+        let mean = present.iter().sum::<f64>() / present.len().max(1) as f64;
+        let distance: Vec<f64> = x.iter().map(|v| (v - mean).abs()).collect();
+        input_score(x, y) >= needed || input_score(&distance, y) >= needed
+    };
+    !others.iter().any(|&c| follows(c))
+}
+
 fn correlation(x: &[f64], y: &[f64], f: impl Fn(f64) -> f64) -> f64 {
     let pairs: Vec<(f64, f64)> = x
         .iter()
@@ -4079,6 +4118,48 @@ pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `columns` random whole numbers from 1 to 99 on 200 rows, then
+    /// `total = c3 + c7`.
+    fn wide_table(columns: usize) -> Table {
+        let mut seed = 4u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (1 + seed % 99) as f64
+        };
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); columns];
+        for _ in 0..200 {
+            for c in &mut cols {
+                c.push(next());
+            }
+        }
+        let total: Vec<f64> = (0..200).map(|r| cols[3][r] + cols[7][r]).collect();
+        cols.push(total);
+        let mut names: Vec<String> = (0..columns).map(|i| format!("c{i}")).collect();
+        names.push("total".into());
+        Table {
+            names,
+            columns: cols,
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn a_very_wide_table_leaves_out_the_columns_no_other_follows() {
+        // #414: 300 random columns and a sum of two of them.
+        let wide = wide_table(300);
+        let total = 300;
+        assert!(!unrelated_in_wide_table(&wide, total));
+        assert!(!unrelated_in_wide_table(&wide, 3));
+        assert!(unrelated_in_wide_table(&wide, 0));
+        let found = scan(&wide, &ScanConfig::with_depth(Depth::Fast));
+        assert!(found.iter().any(|d| d.target == total && d.matched == 200));
+        // Below 200 other columns, nothing is left out.
+        let narrow = wide_table(150);
+        assert!((0..=150).all(|c| !unrelated_in_wide_table(&narrow, c)));
+    }
 
     #[test]
     fn depths_are_named_and_set_the_search() {

@@ -85,6 +85,11 @@ pub struct ScanReport {
     /// for a formula, and why (a category, a yes/no column, a constant).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_searched: Vec<NotSearchedJson>,
+    /// On a very wide table, the columns left out of the search because
+    /// they follow none of the other columns (see
+    /// [`regrex_core::unrelated_in_wide_table`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unrelated: Vec<String>,
 }
 
 /// A column asked for that the scan does not search for a formula.
@@ -1260,13 +1265,19 @@ fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
 
 /// The searched columns of `table` missing from `derived`, with the inputs
 /// a scan with the default settings tries for them.
-fn not_found(table: &Table, derived: &[DerivedColumn], stopped: &[usize]) -> Vec<NotFoundJson> {
+fn not_found(
+    table: &Table,
+    derived: &[DerivedColumn],
+    stopped: &[usize],
+    unrelated: &[usize],
+) -> Vec<NotFoundJson> {
     let config = ScanConfig::default();
     let copies = find_copies(table, &config);
     // A column whose search was cut short is in `partial`, not here: its
     // search may have found a formula given the time.
     let targets: Vec<usize> = (0..table.columns.len())
         .filter(|&c| !derived.iter().any(|d| d.target == c) && !stopped.contains(&c))
+        .filter(|c| !unrelated.contains(c))
         .collect();
     let tried = inputs_tried_all(table, &targets, &config, &copies);
     targets
@@ -1329,9 +1340,13 @@ impl ScanReport {
         // rows each takes a second or more, so they're made side by side.
         // The profile is made once for the structure, the placeholders and
         // the trends (3 s on 2 million rows).
+        let unrelated: Vec<usize> = (0..table.columns.len())
+            .filter(|&c| !derived.iter().any(|d| d.target == c))
+            .filter(|&c| regrex_core::unrelated_in_wide_table(table, c))
+            .collect();
         let (text_relations, not_found, rules, (profile, trends)) = side_by_side(
             || TextRelationJson::all(loaded),
-            || not_found(table, derived, stopped),
+            || not_found(table, derived, stopped, &unrelated),
             || RuleJson::all(table),
             || {
                 let profile = regrex_core::profile(table);
@@ -1392,6 +1407,7 @@ impl ScanReport {
             near_misses: Vec::new(),
             trends,
             not_searched: Vec::new(),
+            unrelated: unrelated.iter().map(|&c| names[c].clone()).collect(),
         }
     }
 
@@ -1754,6 +1770,19 @@ impl ScanReport {
             if !self.rules.iter().any(|r| r.column == n.column) {
                 let _ = writeln!(s, "\nNot searched: {}.", n.note);
             }
+        }
+        if !self.unrelated.is_empty() {
+            const SHOWN: usize = 10;
+            let mut names = self.unrelated[..self.unrelated.len().min(SHOWN)].join(", ");
+            if self.unrelated.len() > SHOWN {
+                let _ = write!(names, " and {} more", self.unrelated.len() - SHOWN);
+            }
+            let _ = writeln!(
+                s,
+                "\nNot searched: {} {} that no other column follows, on a table this wide ({names}).",
+                self.unrelated.len(),
+                if self.unrelated.len() == 1 { "column" } else { "columns" },
+            );
         }
         s
     }
