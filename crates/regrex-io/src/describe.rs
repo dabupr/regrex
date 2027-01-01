@@ -28,6 +28,26 @@ pub struct Description {
     /// a date); absent when there were none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// Whether the last row of the file was left out because it holds the
+    /// totals of the rows above (`Total,,26,5605.90`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub total_row_left_out: bool,
+    /// Rows that repeat the header (files joined one after another) and
+    /// were left out; absent when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`) that were left out; absent
+    /// when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_below_data: usize,
+    /// Whether the header takes two lines, joined in the column names
+    /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub second_header_line: bool,
+    /// Columns of a workbook with formulas but no saved values (a file
+    /// written by a script), and their formulas; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formulas_without_values: Vec<crate::report::SheetFormula>,
     /// The sheets of a workbook, or the tables of a database, when it has
     /// more than one: the others can be read with `sheet`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -60,6 +80,11 @@ impl Description {
             file: file.to_string(),
             rows: loaded.rows.len(),
             lines_above_header: loaded.lines_above_header,
+            total_row_left_out: loaded.total_row_left_out,
+            header_rows_left_out: loaded.header_rows_left_out,
+            lines_below_data: loaded.lines_below_data,
+            second_header_line: loaded.second_header_line,
+            formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
             structure: StructureJson::new(&loaded.table),
@@ -99,6 +124,38 @@ impl Description {
                 "Lines above the header left out: {}",
                 self.lines_above_header
             );
+        }
+        if self.total_row_left_out {
+            let _ = writeln!(
+                s,
+                "Last row left out: a summary of the rows above (totals or averages)"
+            );
+        }
+        if self.second_header_line {
+            let _ = writeln!(s, "Header on two lines: the names join them");
+        }
+        if self.lines_below_data > 0 {
+            let _ = writeln!(
+                s,
+                "Notes below the data left out: {}",
+                self.lines_below_data
+            );
+        }
+        if self.header_rows_left_out > 0 {
+            let _ = writeln!(
+                s,
+                "Rows that repeat the header left out: {}",
+                self.header_rows_left_out
+            );
+        }
+        if !self.formulas_without_values.is_empty() {
+            let _ = writeln!(
+                s,
+                "Formulas with no saved values (open and save the file in Excel or LibreOffice to read their values):"
+            );
+            for f in &self.formulas_without_values {
+                let _ = writeln!(s, "  {} = {}", f.column, f.formula);
+            }
         }
         if !self.sheets.is_empty() {
             let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));

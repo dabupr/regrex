@@ -32,6 +32,26 @@ pub struct ScanReport {
     /// a date, blank lines); absent when there were none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// Whether the last row of the file was left out because it holds the
+    /// totals of the rows above (`Total,,26,5605.90`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub total_row_left_out: bool,
+    /// Rows that repeat the header (files joined one after another) and
+    /// were left out; absent when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`) that were left out; absent
+    /// when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_below_data: usize,
+    /// Whether the header takes two lines, joined in the column names
+    /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub second_header_line: bool,
+    /// Columns of a workbook with formulas but no saved values (a file
+    /// written by a script), and their formulas; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formulas_without_values: Vec<crate::report::SheetFormula>,
     /// The sheets of a workbook, or the tables of a database, when it has
     /// more than one: the others can be read with `sheet`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -710,6 +730,13 @@ pub struct DerivedJson {
     /// physics; `-124 when brake_on = 1, else 0` says what the data holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<WhenJson>,
+    /// When the formula uses dates (read as days or minutes since
+    /// 1970-01-01), the same formula written with a date near the data and
+    /// differences in days, hours, minutes or seconds, for a reader:
+    /// `2024-03-01 00:00 + 2 min * km` for `ts = 2 * km + 28487520`.
+    /// `formula` stays the one to check or export.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_dates: Option<String>,
 }
 
 /// The values one column takes on the rows a formula holds on.
@@ -1173,7 +1200,7 @@ impl DerivedJson {
         let when = when_flag(table, d);
         DerivedJson {
             column: names[d.target].clone(),
-            formula: d.formula_text.clone(),
+            formula: faithful_text(table, d),
             inputs: d.inputs.iter().map(|&i| names[i].clone()).collect(),
             complexity: d.complexity,
             matched_rows: d.matched,
@@ -1219,6 +1246,7 @@ impl DerivedJson {
             equivalent: Vec::new(),
             checked_range: checked_range(table, d),
             when,
+            with_dates: None,
         }
     }
 }
@@ -1237,6 +1265,74 @@ fn known_candidate(expr: &regrex_core::Expr, inputs: &[String], target: &str) ->
         expr.eval_row(&row, &[])
     };
     KnownJson::identify(&candidate, &names, target)
+}
+
+/// The text of `d`'s formula, with enough digits in its constants that it
+/// gives back the values of the formula: `0.0166667 * start - 485094` on
+/// dates of 29 million minutes is off by about 1, so it is written
+/// `0.0166666666667 * start - 485094` instead. Six digits are enough for
+/// nearly every formula, and kept then.
+fn faithful_text(table: &Table, d: &DerivedColumn) -> String {
+    let names = &table.names;
+    let plain = d.formula.display_with(names).to_string();
+    if d.formula_text != plain {
+        return d.formula_text.clone();
+    }
+    let step = table
+        .decimals
+        .get(d.target)
+        .copied()
+        .flatten()
+        .map_or(0.0, |k| 0.5 * 10f64.powi(-(k as i32)));
+    let held: std::collections::HashSet<usize> = d.exceptions.iter().copied().collect();
+    let rows: Vec<Vec<f64>> = (0..table.n_rows())
+        .filter(|r| !held.contains(r))
+        .map(|r| table.columns.iter().map(|c| c[r]).collect::<Vec<f64>>())
+        .filter(|row| d.inputs.iter().all(|&i| row[i].is_finite()))
+        .take(200)
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let gives_back = |text: &str| {
+        let Ok(e) = regrex_core::parse::parse_expr(text, &refs) else {
+            return false;
+        };
+        rows.iter().all(|row| {
+            let (want, got) = (d.formula.eval_row(row, &[]), e.eval_row(row, &[]));
+            !want.is_finite() || (want - got).abs() <= (0.1 * step).max(1e-9 * want.abs())
+        })
+    };
+    if gives_back(&plain) {
+        return plain;
+    }
+    [9, 12, 15, 17]
+        .iter()
+        .map(|&k| d.formula.display_with(names).with_digits(k).to_string())
+        .find(|t| gives_back(t))
+        .unwrap_or(plain)
+}
+
+/// A column of a workbook that holds a formula but no saved value.
+#[derive(Debug, Clone, Serialize)]
+pub struct SheetFormula {
+    /// The column.
+    pub column: String,
+    /// Its formula, in column names when it only uses cells of its own row
+    /// (`Quantitat * Preu`), else as written in the sheet (`=SUM(C4:C28)`).
+    pub formula: String,
+}
+
+impl SheetFormula {
+    /// The formulas of `loaded`'s columns that have no saved values.
+    pub fn of(loaded: &Loaded) -> Vec<SheetFormula> {
+        loaded
+            .formulas_without_values
+            .iter()
+            .map(|(column, formula)| SheetFormula {
+                column: column.clone(),
+                formula: formula.clone(),
+            })
+            .collect()
+    }
 }
 
 /// Looks up the formula of a derived column in the library.
@@ -1363,6 +1459,11 @@ impl ScanReport {
             columns: names.clone(),
             skipped_columns: loaded.skipped.clone(),
             lines_above_header: loaded.lines_above_header,
+            total_row_left_out: loaded.total_row_left_out,
+            header_rows_left_out: loaded.header_rows_left_out,
+            lines_below_data: loaded.lines_below_data,
+            second_header_line: loaded.second_header_line,
+            formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
             structure: StructureJson::with_profile(&loaded.table, &profile),
@@ -1379,6 +1480,7 @@ impl ScanReport {
                 .filter(|(i, _)| !exactly(&derived[*i]))
                 .map(|(i, equivalent)| DerivedJson {
                     equivalent,
+                    with_dates: crate::dates::with_dates(loaded, &derived[i]),
                     ..DerivedJson::with_context(&loaded.table, &derived[i], derived)
                 })
                 .collect(),
@@ -1533,15 +1635,50 @@ impl ScanReport {
                 self.lines_above_header
             );
         }
+        if self.total_row_left_out {
+            let _ = writeln!(
+                s,
+                "Last row left out: a summary of the rows above (totals or averages)"
+            );
+        }
+        if self.second_header_line {
+            let _ = writeln!(s, "Header on two lines: the names join them");
+        }
+        if self.lines_below_data > 0 {
+            let _ = writeln!(
+                s,
+                "Notes below the data left out: {}",
+                self.lines_below_data
+            );
+        }
+        if self.header_rows_left_out > 0 {
+            let _ = writeln!(
+                s,
+                "Rows that repeat the header left out: {}",
+                self.header_rows_left_out
+            );
+        }
+        if !self.formulas_without_values.is_empty() {
+            let _ = writeln!(
+                s,
+                "Formulas with no saved values (open and save the file in Excel or LibreOffice to read their values):"
+            );
+            for f in &self.formulas_without_values {
+                let _ = writeln!(s, "  {} = {}", f.column, f.formula);
+            }
+        }
         if !self.sheets.is_empty() {
             let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
         }
-        if !self.skipped_columns.is_empty() {
-            let _ = writeln!(
-                s,
-                "Skipped (free text): {}",
-                self.skipped_columns.join(", ")
-            );
+        // Columns of formulas with no values are told about above.
+        let skipped: Vec<&str> = self
+            .skipped_columns
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !self.formulas_without_values.iter().any(|f| f.column == *c))
+            .collect();
+        if !skipped.is_empty() {
+            let _ = writeln!(s, "Skipped (free text): {}", skipped.join(", "));
         }
         if let Some(t) = self.tolerance {
             let _ = writeln!(
@@ -1654,6 +1791,13 @@ impl ScanReport {
             if let Some(w) = &d.when {
                 let about = if d.within.is_some() { "about " } else { "" };
                 let _ = write!(known, "\n  {:width$}   that is: {about}{}", "", w.text());
+            }
+            if let Some(dates) = &d.with_dates {
+                let _ = write!(
+                    known,
+                    "\n  {:width$}   with dates: {} = {dates}",
+                    "", d.column
+                );
             }
             for o in d.other.iter().chain(&d.more_formulas) {
                 let _ = write!(known, "\n  {:width$}   other rows: {}", "", o.summary());
@@ -1821,6 +1965,11 @@ fn copies_text(copies: &[&DerivedJson]) -> String {
                 .map(|d| format!("{} = {}{}", d.column, d.formula, differ(d))),
         );
         let _ = writeln!(s, "  {}", parts.join(", "));
+        for d in &changed {
+            if let Some(dates) = &d.with_dates {
+                let _ = writeln!(s, "    with dates: {} = {dates}", d.column);
+            }
+        }
     }
     s
 }

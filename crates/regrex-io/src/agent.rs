@@ -45,6 +45,26 @@ pub struct AgentReport {
     /// first row after the header.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_above_header: usize,
+    /// Whether the last row of the file was left out because it holds the
+    /// totals of the rows above (`Total,,26,5605.90`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub total_row_left_out: bool,
+    /// Rows that repeat the header (files joined one after another) and
+    /// were left out; absent when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`) that were left out; absent
+    /// when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lines_below_data: usize,
+    /// Whether the header takes two lines, joined in the column names
+    /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub second_header_line: bool,
+    /// Columns of a workbook with formulas but no saved values (a file
+    /// written by a script), and their formulas; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formulas_without_values: Vec<crate::report::SheetFormula>,
     /// The sheets of a workbook, or the tables of a database, when it has
     /// more than one: the others can be read with `sheet`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -126,6 +146,10 @@ pub struct AgentFormula {
     pub column: String,
     /// Its formula, with column names.
     pub formula: String,
+    /// The formula written with dates, when it uses date columns (see
+    /// [`crate::report::DerivedJson::with_dates`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_dates: Option<String>,
     /// Columns it uses.
     pub inputs: Vec<String>,
     /// Size of the formula.
@@ -293,6 +317,7 @@ impl AgentReport {
                     .into_iter()
                     .map(|e| format!("{} = {}", e.column, e.formula))
                     .collect(),
+                with_dates: crate::dates::with_dates(loaded, &derived[i]),
                 ..formula(table, &derived[i], derived, &context)
             })
             .collect();
@@ -335,6 +360,11 @@ impl AgentReport {
             file: file.to_string(),
             rows: table.n_rows(),
             lines_above_header: loaded.lines_above_header,
+            total_row_left_out: loaded.total_row_left_out,
+            header_rows_left_out: loaded.header_rows_left_out,
+            lines_below_data: loaded.lines_below_data,
+            second_header_line: loaded.second_header_line,
+            formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: out_columns,
             structure: StructureJson::with_profile(table, &profile),
@@ -733,6 +763,7 @@ fn formula(
     AgentFormula {
         column: json.column,
         formula: json.formula,
+        with_dates: None,
         inputs: json.inputs,
         complexity: json.complexity,
         matched_rows: json.matched_rows,

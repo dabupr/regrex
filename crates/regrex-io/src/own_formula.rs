@@ -193,17 +193,37 @@ pub fn likely_column<'a>(name: &str, names: &'a [String]) -> Option<&'a str> {
             best = Some((d, column));
         }
     }
-    // Else one name is the other's abbreviation (`qty` for `quantity`,
-    // `amt` for `amount`), when only one column fits.
-    best.map(|(_, c)| c).or_else(|| {
-        let mut fits = names
-            .iter()
-            .filter(|column| abbreviates(&wanted, &squash(column)));
-        match (fits.next(), fits.next()) {
-            (Some(only), None) => Some(only.as_str()),
-            _ => None,
-        }
-    })
+    // Else the name is one word of a column's name (`price` for
+    // `unit_price`), or one name is the other's abbreviation (`qty` for
+    // `quantity`, `amt` for `amount`), when only one column fits.
+    let word_of = |column: &str| {
+        column
+            .split(['_', '-', ' ', '.'])
+            .any(|w| w.to_lowercase() == name.to_lowercase())
+    };
+    let only = |mut fits: std::vec::IntoIter<&'a String>| match (fits.next(), fits.next()) {
+        (Some(only), None) => Some(only.as_str()),
+        _ => None,
+    };
+    best.map(|(_, c)| c)
+        .or_else(|| {
+            only(
+                names
+                    .iter()
+                    .filter(|c| word_of(c))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            )
+        })
+        .or_else(|| {
+            let mut fits = names
+                .iter()
+                .filter(|column| abbreviates(&wanted, &squash(column)));
+            match (fits.next(), fits.next()) {
+                (Some(only), None) => Some(only.as_str()),
+                _ => None,
+            }
+        })
 }
 
 /// Whether one of `a` and `b` abbreviates the other: it starts with the
@@ -334,6 +354,15 @@ mod tests {
         // Two columns it could abbreviate: no guess.
         let names: Vec<String> = ["number_a", "number_b"].map(String::from).into();
         assert_eq!(likely_column("num", &names), None);
+    }
+
+    #[test]
+    fn a_word_of_one_column_is_taken_for_it() {
+        let names: Vec<String> = ["qty", "unit_price", "total"].map(String::from).into();
+        assert_eq!(likely_column("price", &names), Some("unit_price"));
+        // A word of two columns: no guess.
+        let names: Vec<String> = ["unit_price", "list price"].map(String::from).into();
+        assert_eq!(likely_column("price", &names), None);
     }
 
     #[test]
