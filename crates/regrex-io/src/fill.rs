@@ -522,7 +522,8 @@ struct Style {
     suffix: String,
     percent: bool,
     comma: bool,
-    thousands: bool,
+    /// The mark that groups the thousands, when the column writes one.
+    thousands: Option<char>,
 }
 
 impl Style {
@@ -548,17 +549,24 @@ impl Style {
             .rows
             .iter()
             .any(|r| r.iter().any(crate::clearly_decimal_comma));
-        let group = if comma { '.' } else { ',' };
-        let thousands = cells.iter().any(|c| {
-            let digits: String = c
-                .chars()
-                .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',')
-                .collect();
-            digits.contains(group)
-                && digits
-                    .split(group)
-                    .skip(1)
-                    .all(|p| p.chars().take_while(char::is_ascii_digit).count() == 3)
+        // The mark between groups of three digits: `,` (1,234.50), `.`
+        // (1.234,50), a space (1 234,50) or an apostrophe (1'234.50).
+        let point = if comma { ',' } else { '.' };
+        let marks = [
+            ',', '.', ' ', '\u{a0}', '\u{202f}', '\u{2009}', '\'', '\u{2019}',
+        ];
+        let thousands = cells.iter().find_map(|c| {
+            let chars: Vec<char> = c.chars().collect();
+            chars.iter().enumerate().find_map(|(i, &m)| {
+                let grouped = marks.contains(&m)
+                    && m != point
+                    && i > 0
+                    && chars[i - 1].is_ascii_digit()
+                    && chars.len() >= i + 4
+                    && chars[i + 1..i + 4].iter().all(char::is_ascii_digit)
+                    && chars.get(i + 4).is_none_or(|n| !n.is_ascii_digit());
+                grouped.then_some(m)
+            })
         });
         Style {
             prefix,
@@ -582,7 +590,11 @@ impl Style {
                 number = format!("{:.*}", decimals, v * 100.0);
             }
         }
-        if self.prefix.is_empty() && self.suffix.is_empty() && !self.comma && !self.thousands {
+        if self.prefix.is_empty()
+            && self.suffix.is_empty()
+            && !self.comma
+            && self.thousands.is_none()
+        {
             return number;
         }
         let (sign, rest) = match number.strip_prefix('-') {
@@ -594,8 +606,7 @@ impl Style {
             None => (rest, None),
         };
         let mut whole = whole.to_string();
-        if self.thousands && !whole.contains('e') {
-            let group = if self.comma { '.' } else { ',' };
+        if let (Some(group), false) = (self.thousands, whole.contains('e')) {
             let digits: Vec<char> = whole.chars().collect();
             whole = String::new();
             for (i, ch) in digits.iter().enumerate() {
@@ -788,5 +799,10 @@ mod tests {
         assert_eq!(s.write("2500.5".into()), "$2,500.5");
         let s = style("a,b\n1,1.5\n2,\n3,2\n4,7\n");
         assert_eq!(s.write("1234.5".into()), "1234.5");
+        // Thousands grouped by a space or an apostrophe (#531).
+        let s = style("a;b\n1;9 636,44\n2;\n3;12,50\n4;1 000,00\n");
+        assert_eq!(s.write("6666.72".into()), "6 666,72");
+        let s = style("a,b\n1,9'636.44\n2,\n3,12.50\n");
+        assert_eq!(s.write("6666.72".into()), "6'666.72");
     }
 }

@@ -970,8 +970,9 @@ fn plain_number(s: &str) -> Option<(f64, u32)> {
     value.is_finite().then_some((value, fraction.len() as u32))
 }
 
-/// Spaces that group the thousands of a number.
-const GROUP_SPACES: [char; 4] = [' ', '\u{a0}', '\u{202f}', '\u{2009}'];
+/// Spaces that group the thousands of a number, and the apostrophes that
+/// Swiss files write for them (`1'234.50`).
+const GROUP_SPACES: [char; 6] = [' ', '\u{a0}', '\u{202f}', '\u{2009}', '\'', '\u{2019}'];
 
 /// `1 234 567,5` without its spaces, when they group the digits by three
 /// before the decimal separator; `None` for other spaces (`12 34`).
@@ -1583,6 +1584,13 @@ mod tests {
             parse_number_with("12\u{202f}500", false),
             Some((12500.0, 0))
         );
+        // Swiss thousands (#531).
+        assert_eq!(parse_number_with("9'636.44", false), Some((9636.44, 2)));
+        assert_eq!(
+            parse_number_with("1\u{2019}234\u{2019}567", false),
+            Some((1234567.0, 0))
+        );
+        assert_eq!(parse_number_with("12'34", false), None);
         assert_eq!(parse_number_with("1 234,500", false), Some((1234.5, 3)));
         assert_eq!(parse_number_with("12 34", false), None);
         assert_eq!(parse_number_with("123.45-", false), Some((-123.45, 2)));
