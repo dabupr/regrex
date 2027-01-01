@@ -82,6 +82,7 @@ const ui = {
   suspiciousMore: $<HTMLButtonElement>("suspicious-more"),
   export: $<HTMLButtonElement>("export"),
   settingsSummary: $("settings-summary"),
+  settingsPanel: $<HTMLDetailsElement>("settings"),
   only: $<HTMLSelectElement>("only"),
   operators: $("operators"),
   reset: $<HTMLButtonElement>("reset"),
@@ -218,6 +219,7 @@ async function loadSheet(
 
 async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?: { name: string; bytes: ArrayBuffer }) {
   showError(null);
+  abandonScan();
   // A large file takes seconds to read: say so, or the page seems to ignore it.
   const busy = setTimeout(() => {
     ui.reading.textContent = `Reading ${name} (${megabytes(bytes.byteLength)})…`;
@@ -226,18 +228,22 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
   }, 300);
   try {
     let info = await loadSheet(name, bytes, sheet, other);
-    // Without a choice, skip sheets or tables with no numbers (a list of customers).
-    if (info.columns.length === 0 && sheet === undefined) {
+    // Without a choice, skip sheets or tables with fewer than the two numeric
+    // columns a formula needs (a cover sheet, a list of customers with an ID).
+    if (info.columns.length < 2 && sheet === undefined) {
       for (const otherSheet of info.sheets.slice(1)) {
-        const next = await loadSheet(name, bytes, otherSheet, other);
-        if (next.columns.length > 0) {
+        const next = await loadSheet(name, bytes, otherSheet, other).catch(() => null);
+        if (next && next.columns.length >= 2) {
           info = next;
           sheet = otherSheet;
           break;
         }
       }
     }
-    if (info.preview.length === 0) throw new Error("The file has a header but no rows of data.");
+    if (info.preview.length === 0) {
+      const blank = bytes.byteLength <= 65_536 && new TextDecoder().decode(bytes).trim() === "";
+      throw new Error(blank ? "The file is empty." : "The file has a header but no rows of data.");
+    }
     if (info.columns.length === 0) {
       // A PDF, an image or a Word file has bytes that a text file never has.
       const ext = name.toLowerCase().split(".").pop() ?? "";
@@ -265,15 +271,47 @@ async function openFile(name: string, bytes: ArrayBuffer, sheet?: string, other?
   }
 }
 
+/** Stops a search still running on the file shown, without its results. */
+function abandonScan() {
+  if (!scanStop) return;
+  scanStop("replaced");
+  ui.scan.disabled = false;
+  ui.download.disabled = false;
+  ui.download.title = "";
+  ui.progress.hidden = true;
+  ui.progressLive.replaceChildren();
+}
+
 /** A file size as people read it: "18 MB", "640 kB". */
 function megabytes(bytes: number): string {
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
 }
 
+/** The page's own title, shown again on the start page. */
+const START_TITLE = document.title;
+
+/**
+ * The tab's title names the file and, once a search runs, where it is, so a
+ * visitor who waits in another tab sees when it ends.
+ */
+function setTitle(status?: string) {
+  document.title = state ? `${status ? `${status} · ` : ""}${state.name} – Regrex` : START_TITLE;
+}
+
+/** What the search found, short enough for a tab: `2 formulas, 3 suspicious rows`. */
+function foundTitle(): string {
+  if (!state) return "";
+  const found = state.derived.filter((d) => !d.copy_of).length;
+  const n = state.suspects.length;
+  const formulas = found === 0 ? "No formula" : found === 1 ? "1 formula" : `${found} formulas`;
+  return n ? `${formulas}, ${n === 1 ? "1 suspicious row" : `${n} suspicious rows`}` : formulas;
+}
+
 function renderData() {
   if (!state) return;
   const { info, name } = state;
+  setTitle();
   // Leaving the start page: Back in the browser comes back to it.
   // It also starts at the top: the example clicked may sit low on the start page.
   // Keyboard focus moves to the file name: the example or drop zone it was
@@ -362,6 +400,24 @@ function renderStructure() {
         (joined.repeated ? ` ${joined.repeated} rows of ${joined.file} repeat an earlier one and were left out.` : "");
   ui.addOther.textContent = joined ? "⇄ Match with another file" : "⇄ Match with a second file";
   ui.removeOther.hidden = !joined;
+}
+
+/** With no formula found, the settings that could still find one, as a note with a button to them. */
+function nothingTips(): HTMLElement[] {
+  const tips = [
+    settings.source === "library" ? "Where to look › Any formula, to build formulas that are not in the library" : "",
+    settings.profile !== "deep" ? "How hard to search › Deep, for longer formulas" : "",
+    settings.advanced.min_match > 70 ? "a lower share of Rows that must follow the formula, for a rule with many exceptions" : "",
+    settings.advanced.rel_tolerance < 0.01 ? "a higher Tolerance, for measured or noisy data" : "",
+  ].filter(Boolean);
+  if (!tips.length) return [];
+  const open = el("button", { type: "button", class: "link" }, "Open the search settings");
+  open.addEventListener("click", () => {
+    ui.settingsPanel.open = true;
+    ui.settingsPanel.scrollIntoView({ block: "start" });
+    ui.settingsPanel.querySelector("summary")?.focus();
+  });
+  return [el("p", { class: "note nothing-tips" }, `If you expect a formula, try in Search settings: ${tips.join("; ")}. `, open)];
 }
 
 /** Below this many rows, a search with no formula says that the file is too short. */
@@ -455,7 +511,7 @@ function renderColumnPanel() {
   ui.suggested.replaceChildren(
     ...(suggested.size ? [`Suggested to leave out (${suggested.size}, marked ⚑):`] : []),
     ...[...byReason].map(([why, cols]) => {
-      const shown = cols.slice(0, 4).flatMap((n, i) => [i ? ", " : "", el("code", {}, n)]);
+      const shown = cols.slice(0, 4).flatMap((n, i) => [i ? ", " : "", el("code", {}, shownName(n))]);
       const more = cols.length > 4 ? ` and ${cols.length - 4} more` : "";
       return el("span", { class: "reason" }, `${cols.length} with ${why}: `, ...shown, more, ".");
     }),
@@ -474,7 +530,7 @@ function renderColumnPanel() {
         { class: "column-group" },
         legend,
         ...g.columns.map((c) =>
-          el("label", { "data-name": c.toLowerCase() }, columnBox(c), " ", c, suggested.has(c) ? el("span", { class: "muted" }, " ⚑") : ""),
+          el("label", { "data-name": c.toLowerCase() }, columnBox(c), " ", shownName(c), suggested.has(c) ? el("span", { class: "muted" }, " ⚑") : ""),
         ),
       );
     }),
@@ -510,7 +566,7 @@ function renderColumnChoices() {
   ui.only.value = usable.includes(only) ? only : "";
   const own = ui.ownColumn.value;
   const all = state.info.columns.map((c) => c.name);
-  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, HIDDEN.test(c) ? `${c} (${columnLabel(c)})` : c)));
+  ui.ownColumn.replaceChildren(...all.map((c) => el("option", { value: c }, shownName(c))));
   if (all.includes(own)) ui.ownColumn.value = own;
 }
 
@@ -617,9 +673,10 @@ function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
   // A text column of the file (a name, a code) has no numbers to compute with.
   const header = new Set(state?.info.header ?? []);
   const texts = constants.filter((name) => header.has(name) && !columns.includes(name));
+  const notes: HTMLElement[] = [];
   if (texts.length) {
     const hidden = texts.flatMap((t) => columns.filter((c) => HIDDEN.test(c) && c.startsWith(`${t}#`)));
-    return [
+    notes.push(
       el(
         "p",
         { class: "own-note warn" },
@@ -627,7 +684,9 @@ function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
           `so Regrex fitted ${texts.length === 1 ? "it" : "them"} as a constant` +
           (hidden.length ? `. To use the number in it, write ${hidden.join(", ")}.` : "."),
       ),
-    ];
+    );
+    constants = constants.filter((name) => !texts.includes(name));
+    if (constants.length === 0) return notes;
   }
   const parts = constants.map((name) => {
     const meant = likelyColumn(name, columns);
@@ -639,7 +698,7 @@ function constantsNote(constants: string[], columns: string[]): HTMLElement[] {
       ? `${list} is not a column of the file, so Regrex fitted it as a constant.`
       : `${list} are not columns of the file, so Regrex fitted them as constants.`;
   const mistyped = constants.some((name) => likelyColumn(name, columns));
-  return [el("p", { class: mistyped ? "own-note warn" : "own-note muted" }, text)];
+  return [...notes, el("p", { class: mistyped ? "own-note warn" : "own-note muted" }, text)];
 }
 
 /** The column a mistyped name most likely stands for, if one is close. */
@@ -714,6 +773,7 @@ async function scanAll() {
   const options = scanOptions(ignore);
   state.options = options;
   state.nearMisses = [];
+  const hadFocus = document.activeElement === ui.scan;
   ui.scan.disabled = true;
   // The report is written from the finished search: until then it would be empty.
   ui.download.disabled = true;
@@ -721,12 +781,16 @@ async function scanAll() {
   // The live list is redrawn at every step, too often to be read out: a
   // screen reader hears that the search started, then the summary.
   $("progress-status").textContent = "Searching for formulas…";
+  setTitle("Searching…");
   ui.progress.hidden = false;
   ui.results.hidden = true;
   ui.suspicious.hidden = true;
   // The button is at the top and the progress under the table: bring the
   // progress, and the results that follow it, into view.
   ui.progress.scrollIntoView({ behavior: "smooth", block: "start" });
+  // The disabled button would drop the keyboard focus on the page: it goes
+  // to Stop, the one thing to press while searching.
+  if (hadFocus) ui.stop.focus({ preventScroll: true });
   state.derived = [];
   state.allForms = undefined;
   state.suspects = [];
@@ -734,12 +798,17 @@ async function scanAll() {
   const sheet = state.info.sheets.length > 1 ? ui.sheet.value : undefined;
   // Stopping (by hand or at the time limit) replaces the engine's worker.
   let stopped: "user" | "time" | undefined;
+  // Another file opened during the search: its results must not show.
+  let replaced = false;
   const stop = (why: "user" | "time") => {
     if (stopped) return;
     stopped = why;
     engine.restart();
   };
-  scanStop = () => stop("user");
+  scanStop = (why = "user") => {
+    replaced ||= why === "replaced";
+    stop("user");
+  };
   const limit = settings.advanced.time_limit;
   const timer = limit > 0 ? setTimeout(() => stop("time"), limit * 1000) : undefined;
   // Columns are handed out from a queue to one task per worker, so a slow
@@ -831,7 +900,11 @@ async function scanAll() {
         : (looked + checked) / Math.max(1, total);
     ui.meter.style.width = `${100 * share}%`;
   };
-  const live = liveResults(columns);
+  const shown = liveResults(columns);
+  const live = {
+    add: (d: Derived, all: Derived[]) => replaced || shown.add(d, all),
+    remove: (column: string) => replaced || shown.remove(column),
+  };
   // The worker that took a quick look at each column, to check it there.
   const slots = new Map<string, number | undefined>();
   // In column order, whatever order they were found in.
@@ -941,6 +1014,8 @@ async function scanAll() {
     clearTimeout(timer);
     scanStop = undefined;
   }
+  // The new file is loaded and shown by openFile: nothing more to do here.
+  if (replaced) return;
   try {
     // The new worker has no file yet. The formulas found so far are kept,
     // only diagnosed one by one instead of together.
@@ -957,9 +1032,10 @@ async function scanAll() {
       renderResults(checked, stopped && { why: stopped, skipped });
       suspectsShown = SUSPECTS_PAGE;
       renderSuspects();
-      // The button pressed was disabled during the search, which drops the
-      // keyboard focus: it goes on to the results.
-      if (document.activeElement === document.body || document.activeElement === ui.scan)
+      // The button pressed was disabled during the search, and Stop is
+      // hidden now: the keyboard focus goes on to the results.
+      const active = document.activeElement;
+      if (active === document.body || active === ui.scan || active === ui.stop)
         $("results-title").focus({ preventScroll: true });
       // The first chart opened is then drawn at once.
       engine.prepareCharts();
@@ -972,6 +1048,7 @@ async function scanAll() {
     ui.download.title = "";
     ui.progress.hidden = true;
     ui.progressLive.replaceChildren();
+    setTitle(ui.results.hidden ? undefined : foundTitle());
   }
 }
 
@@ -1131,7 +1208,7 @@ function timeLeft(elapsedMs: number, done: number, total: number): string {
 }
 
 /** Stops the running scan, if any. */
-let scanStop: (() => void) | undefined;
+let scanStop: ((why?: "user" | "replaced") => void) | undefined;
 
 /** Whether the rows that break a formula are few enough to be mistakes. */
 function fewExceptions(d: Derived): boolean {
@@ -1309,7 +1386,8 @@ function painted(text: string): (Node | string)[] {
 /** "uses a, b": the inputs of a formula, each in its colour. */
 function usesNode(inputs: string[]): HTMLElement {
   const names = inputs.flatMap((n, i) => (i ? [", ", columnName(n, "span")] : [columnName(n, "span")]));
-  return el("span", { class: "muted" }, "uses ", ...names);
+  // A formula of constants only (price = 7 * 7) uses no column.
+  return el("span", { class: "muted" }, inputs.length ? "uses " : "uses no column", ...names);
 }
 
 function formulaNode(d: Derived): HTMLElement {
@@ -1325,7 +1403,11 @@ function partialNote(d: Derived, exceptions: number): HTMLElement {
   const pct = share < 0.1 ? "less than 0.1%" : `${share < 10 ? share.toFixed(1) : Math.round(share)}%`;
   const rows = exceptions === 1 ? "1 row does" : `${exceptions.toLocaleString()} rows (${pct}) do`;
   const why = fewExceptions(d)
-    ? "So few that they are probably typing or copy mistakes: each one is listed below, and under Suspicious rows with the cell to check."
+    ? "So few that they are probably typing or copy mistakes: each one is listed below" +
+      // A formula of your own is not in the search's Suspicious rows.
+      (state?.derived.some((f) => f.column === d.column && f.formula === d.formula)
+        ? ", and under Suspicious rows with the cell to check."
+        : ".")
     : d.regime
       ? "They are usually where the type changes, or stretches where the value was set by hand."
       : "They may be a separate group (another rate, product or period) rather than mistakes.";
@@ -1584,11 +1666,16 @@ function derivedCard(d: Derived): HTMLElement {
             ? `${exceptions} rows follow another formula${wrong ? `, ${wrong} of them neither` : ""}${more}`
             : `${exceptions === 1 ? "1 row breaks" : `${exceptions} rows break`} the rule${more}`,
         ),
+        // On a phone the table scrolls by itself, not the whole page.
         el(
-          "table",
-          {},
-          el("thead", {}, el("tr", {}, el("th", {}, "Row"), el("th", {}, "In the file"), el("th", {}, "Formula gives"), el("th", {}, "Likely mistake"))),
-          el("tbody", {}, ...rows),
+          "div",
+          { class: "table-scroll" },
+          el(
+            "table",
+            {},
+            el("thead", {}, el("tr", {}, el("th", {}, "Row"), el("th", {}, "In the file"), el("th", {}, "Formula gives"), el("th", {}, "Likely mistake"))),
+            el("tbody", {}, ...rows),
+          ),
         ),
       ),
     );
@@ -1686,10 +1773,16 @@ function chartToggle(d: Derived): HTMLElement {
   return details;
 }
 
+/** Formulas up to which the dependency graph starts open. */
+const GRAPH_OPEN_MAX = 8;
+
 /** The dependency graph of the columns found, with each computed column linked to its card. */
 function renderGraph(derived: Derived[]) {
   const graph = dependencyGraph(derived);
   ui.graph.hidden = graph === null;
+  // With many formulas the graph is a tangle taller than the screen: it
+  // starts closed, under the cards that say the same thing.
+  ui.graph.open = derived.length <= GRAPH_OPEN_MAX;
   if (!graph) return ui.graphWrap.replaceChildren();
   for (const node of graph.querySelectorAll<SVGGElement>(".node.derived")) {
     node.setAttribute("tabindex", "0");
@@ -1745,17 +1838,26 @@ function renderResults(columns: string[], stopped?: { why: "user" | "time"; skip
             "No column could be computed from the others" +
               (next.length ? `. See below ${next.join(" and ")}.` : "."),
           ),
-          ...(state.info.rows < FEW_ROWS
+          ...(state.info.columns.length < 2
+            ? [
+                el(
+                  "p",
+                  { class: "note one-column" },
+                  `The file has only one numeric column, ${columnLabel(state.info.columns[0].name)}. A formula computes ` +
+                    "a column from others, so Regrex needs at least two numeric columns.",
+                ),
+              ]
+            : state.info.rows < FEW_ROWS
             ? [
                 el(
                   "p",
                   { class: "note few-rows" },
-                  `The file has only ${state.info.rows} rows. A formula is only shown when it holds on more rows ` +
-                    "than it has parts, otherwise it could fit by chance: even c = a + b needs 4 rows. " +
-                    "Try again with more rows.",
+                  `The file has only ${state.info.rows === 1 ? "1 row" : `${state.info.rows} rows`}. A formula is ` +
+                    "only shown when it holds on more rows than it has parts, otherwise it could fit by chance: " +
+                    "even c = a + b needs 4 rows. Try again with more rows.",
                 ),
               ]
-            : []),
+            : nothingTips()),
         ]
       : cards),
   );
@@ -1800,6 +1902,11 @@ function columnLabel(name: string): string {
   if (what === "ratio") return `the fraction in ${column}`;
   if (what === "count") return `the count of items in ${column}`;
   return `${column} (${what})`;
+}
+
+/** A column's name with, for a number read out of a text column, what it is: `product#num (the number in product)`. */
+function shownName(name: string): string {
+  return HIDDEN.test(name) ? `${name} (${columnLabel(name)})` : name;
 }
 
 function someNames(names: string[]): string {
@@ -1962,6 +2069,23 @@ function download() {
   URL.revokeObjectURL(a.href);
 }
 
+/** The keys that paste, which on a Mac are ⌘V. */
+const PASTE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘V" : "Ctrl+V";
+
+/** How to turn a file the page cannot read into one it can. */
+const EXPORT_HINTS: Record<string, string> = {
+  ".numbers": "In Numbers, choose File › Export To › CSV or Excel.",
+  ".gsheet": "In Google Sheets, choose File › Download › CSV or Microsoft Excel.",
+  ".xml": "Open it in your spreadsheet program and save it as CSV or Excel.",
+  ".dbf": "Open it in your spreadsheet program and save it as CSV or Excel.",
+  ".sav": "In SPSS, or with pandas (pd.read_spss), save it as CSV.",
+  ".dta": "In Stata, or with pandas (pd.read_stata), save it as CSV.",
+  ".rds": "In R, write.csv() saves it as CSV.",
+  ".pdf": `Copy the table out of the PDF into a spreadsheet, or paste it here with ${PASTE_KEY}.`,
+  ".docx": `Copy the table out of the document and paste it here with ${PASTE_KEY}.`,
+  ".html": `Copy the table out of the page and paste it here with ${PASTE_KEY}.`,
+};
+
 /** Whether a file name has an extension the page cannot read (the list is the file input's `accept`). */
 function unsupportedExtension(name: string): string | null {
   const dot = name.lastIndexOf(".");
@@ -1970,21 +2094,33 @@ function unsupportedExtension(name: string): string | null {
   return ui.file.accept.split(",").includes(ext) ? null : ext;
 }
 
-async function readFile(file: File) {
-  const ext = unsupportedExtension(file.name);
-  if (ext) {
-    const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
-    showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
-    return;
+async function readFile(file: File, second?: File) {
+  for (const f of second ? [file, second] : [file]) {
+    const ext = unsupportedExtension(f.name);
+    if (ext) {
+      const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
+      const how = EXPORT_HINTS[ext] ? ` ${EXPORT_HINTS[ext]}` : "";
+      showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.${how}`);
+      return;
+    }
   }
   applyExampleAdvanced(undefined);
-  await openFile(file.name, await file.arrayBuffer());
+  const other = second && { name: second.name, bytes: await second.arrayBuffer() };
+  await openFile(file.name, await file.arrayBuffer(), undefined, other);
 }
 
-ui.file.addEventListener("change", () => {
-  const f = ui.file.files?.[0];
-  if (f) void readFile(f);
-});
+/** Files dropped on the page: one is opened, two are opened together, their rows matched. */
+function dropped(files: FileList | undefined) {
+  if (!files?.length) return;
+  if (files.length > 2) {
+    showError(`${files.length} files were dropped: drop one file, or two to match their rows.`);
+    return;
+  }
+  void readFile(files[0], files[1]);
+}
+
+// Two files chosen together are opened together, as when dropped.
+ui.file.addEventListener("change", () => dropped(ui.file.files ?? undefined));
 ui.drop.addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") ui.file.click();
 });
@@ -1999,8 +2135,7 @@ for (const type of ["dragleave", "drop"]) {
 }
 ui.drop.addEventListener("drop", (e) => {
   e.preventDefault();
-  const f = (e as DragEvent).dataTransfer?.files[0];
-  if (f) void readFile(f);
+  dropped((e as DragEvent).dataTransfer?.files);
 });
 // A file dropped anywhere else, such as on the table of the file already
 // open, is opened too: the browser would otherwise leave the page to show it.
@@ -2010,8 +2145,7 @@ document.addEventListener("dragover", (e) => {
 document.addEventListener("drop", (e) => {
   if (e.defaultPrevented || !e.dataTransfer?.types.includes("Files")) return;
   e.preventDefault();
-  const f = e.dataTransfer.files[0];
-  if (f) void readFile(f);
+  dropped(e.dataTransfer.files);
 });
 async function fetchExample(file: string): Promise<ArrayBuffer> {
   const res = await fetch(`${import.meta.env.BASE_URL}examples/${file}`);
@@ -2046,7 +2180,7 @@ document.getElementById("examples")?.replaceChildren(
             { type: "button", class: "example" },
             el("b", {}, ex.title),
             el("span", { class: "finds" }, ex.finds),
-            el("span", { class: "source" }, ex.slow ? `${ex.source} · about 20 s` : ex.source),
+            el("span", { class: "source" }, ex.slow ? `${ex.source} · about 10 s` : ex.source),
           );
           b.addEventListener("click", () => void openExample(ex));
           return el("li", {}, b);
@@ -2055,6 +2189,10 @@ document.getElementById("examples")?.replaceChildren(
     ),
   ),
 );
+// On a Mac, pasting is ⌘V.
+if (PASTE_KEY === "⌘V") {
+  for (const key of document.querySelectorAll(".paste-key")) key.textContent = PASTE_KEY;
+}
 // Cells copied from a spreadsheet arrive as tab-separated text.
 document.addEventListener("paste", (e) => {
   if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -2062,8 +2200,58 @@ document.addEventListener("paste", (e) => {
   if (!text.trim()) return;
   e.preventDefault();
   applyExampleAdvanced(undefined);
-  void openFile("pasted cells", new TextEncoder().encode(withHeader(text)).buffer as ArrayBuffer);
+  if (/^\s*https?:\/\/\S+\s*$/.test(text)) void openUrl(text.trim());
+  else void openFile("pasted cells", new TextEncoder().encode(withHeader(text)).buffer as ArrayBuffer);
 });
+
+/**
+ * The address of a file on GitHub's page for it, turned into the file
+ * itself: `github.com/o/r/blob/main/a.csv` is `raw.githubusercontent.com/o/r/main/a.csv`.
+ */
+function rawUrl(url: string): string {
+  const m = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/(.+)$/);
+  return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}` : url;
+}
+
+/** Downloads a data file from a pasted link, or from `?url=` in the page's address, and opens it. */
+async function openUrl(link: string) {
+  const url = rawUrl(link);
+  let name = "download.csv";
+  try {
+    name = decodeURIComponent(new URL(url).pathname.split("/").pop() || "") || name;
+  } catch {
+    showError(`This is not a link to a file: ${link}`);
+    return;
+  }
+  const ext = unsupportedExtension(name);
+  if (ext && ![".html", ".htm", ".php", ".aspx"].includes(ext)) {
+    const formats = [...document.querySelectorAll("#formats b")].map((b) => b.textContent).join(", ");
+    showError(`Regrex cannot read ${ext} files. Supported formats: ${formats}.`);
+    return;
+  }
+  ui.reading.textContent = `Downloading ${name}…`;
+  ui.reading.hidden = false;
+  let bytes: ArrayBuffer;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`the server answered ${res.status} ${res.statusText}`.trim());
+    bytes = await res.arrayBuffer();
+  } catch (e) {
+    ui.reading.hidden = true;
+    const why = e instanceof TypeError ? "the site does not let other pages download it" : (e as Error).message;
+    showError(`Could not download ${name}: ${why}. Download the file and drop it here instead.`);
+    return;
+  }
+  ui.reading.hidden = true;
+  const start = new TextDecoder().decode(bytes.slice(0, 512)).trimStart().toLowerCase();
+  if (start.startsWith("<!doctype html") || start.startsWith("<html")) {
+    showError("This link is a web page, not a data file. Link to the file itself, such as the Raw button on GitHub.");
+    return;
+  }
+  // A link without an extension, such as an export URL, is read as CSV.
+  if (ext) name = name.replace(/\.[^.]+$/, ".csv");
+  await openFile(name, bytes);
+}
 
 /**
  * Pasted cells with numbers only, copied without their header row: the
@@ -2112,16 +2300,17 @@ ui.operators.addEventListener("change", () => {
 ui.reset.addEventListener("click", () => updateSettings(structuredClone(DEFAULTS)));
 ui.stop.addEventListener("click", () => scanStop?.());
 
-/** Back to the start page, to open another file; a running search stops. */
 /** The parts of the page that Back hid, to show again on Forward. */
 let hiddenByBack: HTMLElement[] = [];
 
+/** Back to the start page, to open another file; a running search stops. */
 function showStart() {
-  scanStop?.();
+  abandonScan();
   hiddenByBack = [ui.data, ui.results, ui.suspicious, ui.rechecked].filter((part) => !part.hidden);
   for (const part of [ui.data, ui.progress, ui.results, ui.suspicious, ui.rechecked]) part.hidden = true;
   ui.start.hidden = false;
   ui.how.hidden = false;
+  document.title = START_TITLE;
   showError(null);
   ui.file.value = "";
   window.scrollTo(0, 0);
@@ -2138,6 +2327,7 @@ window.addEventListener("popstate", () => {
     ui.data.hidden = false;
     // Forward after Back brings the results back too.
     for (const part of hiddenByBack) part.hidden = false;
+    setTitle(ui.results.hidden ? undefined : foundTitle());
   } else if (ui.start.hidden) showStart();
 });
 for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="source"]')) {
@@ -2200,3 +2390,7 @@ ui.suspiciousMore.addEventListener("click", () => {
   suspectsShown += SUSPECTS_PAGE;
   renderSuspects();
 });
+
+// A link such as …/regrex/?url=https://…/data.csv opens that file.
+const linkedFile = new URLSearchParams(location.search).get("url");
+if (linkedFile) void openUrl(linkedFile);

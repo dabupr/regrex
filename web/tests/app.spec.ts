@@ -379,6 +379,9 @@ test("reads Parquet, Arrow and SQLite files in the browser", async ({ page }) =>
   await page.goto("./");
   await page.locator("#file").setInputFiles({ name: "shop.sqlite", mimeType: "application/octet-stream", buffer: await fixture("shop.sqlite") });
   await expect(page.locator("#sheet-label")).toHaveText("Table");
+  // The first table has one numeric column, too few for a formula: the next one opens.
+  await expect(page.locator("#sheet")).toHaveValue("invoices");
+  await page.locator("#sheet").selectOption("customers");
   await expect(page.locator("#file-summary")).toHaveText("1 row, 1 numeric column, 1 text");
   await page.locator("#sheet").selectOption("invoices");
   await expect(page.locator("#file-summary")).toHaveText("60 rows, 8 numeric columns, 1 text");
@@ -641,7 +644,7 @@ test("copies the formulas as SQL, Python and Excel", async ({ page, context }) =
   await vat.locator(".copy-as").getByRole("button", { name: "SQL" }).click();
   await expect(vat.locator(".copy-status")).toHaveText("Copied the SQL formula.");
   // Rounded to cents, as the file writes the VAT.
-  expect(await clipboard()).toBe('ROUND((0.21 * "net"), 2)');
+  expect(await clipboard()).toBe('ROUND(0.21 * "net", 2)');
   await vat.locator(".copy-as").getByRole("button", { name: "Excel" }).click();
   // net is column G of the file.
   expect(await clipboard()).toContain("0.21 * G2");

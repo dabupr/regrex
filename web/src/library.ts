@@ -50,7 +50,7 @@ function card(f: LibraryFormula, domainName: string): HTMLElement {
     : el("span", {}, f.source_title);
   return el(
     "article",
-    { class: "card lib-card", id: f.id },
+    { class: "card lib-card", id: f.id, tabindex: "-1" },
     el("h2", {}, f.name),
     el("p", { class: "muted" }, domainName, f.tags.length ? ` · ${f.tags.join(", ")}` : ""),
     el("p", { class: "formula" }, `${f.output.symbol} = ${f.expression}`),
@@ -59,6 +59,9 @@ function card(f: LibraryFormula, domainName: string): HTMLElement {
     el("p", { class: "muted" }, "Source: ", source),
   );
 }
+
+/** Formulas shown at first, and added by each "Show more". */
+const PAGE = 50;
 
 async function main() {
   await init();
@@ -74,9 +77,28 @@ async function main() {
     // "bmi" finds "Body mass index": the initials of the name, before any parenthesis.
     const initials = words(f.name.split("(")[0]).map((w) => w[0]).join("");
     const formula = compact(`${f.output.symbol}=${f.expression}`);
-    return { f, order, name, all, initials, formula, node: card(f, domains.get(f.domain) ?? f.domain) };
+    // A card is only built once it is shown: a thousand at once take seconds on a phone.
+    let node: HTMLElement | undefined;
+    const shownCard = () => (node ??= card(f, domains.get(f.domain) ?? f.domain));
+    return { f, order, name, all, initials, formula, shownCard };
   });
-  ui.list.replaceChildren(...cards.map((c) => c.node));
+  let matching: typeof cards = [];
+  let limit = PAGE;
+  const more = el("button", { type: "button", class: "more-formulas" });
+  more.addEventListener("click", () => {
+    const next = matching[limit];
+    limit += PAGE;
+    render();
+    // Keyboard focus goes on to the first new formula.
+    next?.shownCard().focus();
+  });
+  const render = () => {
+    ui.list.replaceChildren(...matching.slice(0, limit).map((c) => c.shownCard()));
+    const left = matching.length - limit;
+    more.hidden = left <= 0;
+    more.textContent = `Show ${Math.min(PAGE, left)} more (${left} left)`;
+    ui.list.after(more);
+  };
 
   // A word of the search matches the start of a word of the formula, so
   // "vat" finds VAT and not "activation".
@@ -93,14 +115,15 @@ async function main() {
     for (const c of cards) {
       const matches = (w: string) => starts(c.all, w) || (w.length >= 2 && c.initials === w);
       const visible = (!domain || c.f.domain === domain) && query.every(matches) && c.formula.includes(typed);
-      c.node.hidden = !visible;
       if (!visible) continue;
       // Formulas whose name has every word come first.
       const inName = query.every((w) => starts(c.name, w) || c.initials === w);
       shown.push({ c, rank: inName ? 0 : 1 });
     }
     shown.sort((a, b) => a.rank - b.rank || a.c.order - b.c.order);
-    ui.list.append(...shown.map((s) => s.c.node));
+    matching = shown.map((s) => s.c);
+    limit = PAGE;
+    render();
     ui.count.textContent = `${shown.length} of ${cards.length} formulas`;
   };
   ui.q.addEventListener("input", filter);
@@ -108,7 +131,13 @@ async function main() {
   filter();
 
   // A link such as library.html#kinetic_energy opens on that formula.
-  const target = location.hash ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+  const id = decodeURIComponent(location.hash.slice(1));
+  const at = id ? matching.findIndex((c) => c.f.id === id) : -1;
+  if (at >= limit) {
+    limit = at + 1;
+    render();
+  }
+  const target = at >= 0 ? matching[at].shownCard() : null;
   if (target) {
     target.classList.add("target");
     target.scrollIntoView();

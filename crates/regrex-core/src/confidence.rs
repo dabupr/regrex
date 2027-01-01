@@ -119,7 +119,11 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
             &mut reasons,
         );
     } else if rows < SURE_ROWS {
-        cap(Confidence::Likely, format!("{rows} rows"), &mut reasons);
+        cap(
+            Confidence::Likely,
+            format!("only {rows} rows (sure takes {SURE_ROWS})"),
+            &mut reasons,
+        );
     }
     // Constants: those of the formula, or of the pieces of a regime, where
     // a piece fitted per run spends its constants on each run.
@@ -197,6 +201,8 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
         cap(Confidence::Likely, why, &mut reasons);
     }
     caveats.sort_by_key(|c| c.0);
+    // What held the formula back comes first, then what speaks for it.
+    reasons.sort_by_key(|r| caveats.iter().position(|c| &c.1 == r).unwrap_or(usize::MAX));
     Assessment {
         level,
         reasons,
@@ -264,6 +270,8 @@ mod tests {
         assert!(a.reasons.contains(&"only 18 rows".to_string()));
         let b = assess(&found(f, 40, 40));
         assert_eq!(b.level, Confidence::Likely, "{:?}", b.reasons);
+        assert_eq!(b.caveats[0], "only 40 rows (sure takes 50)");
+        assert_eq!(b.reasons[0], b.caveats[0], "what lowers it comes first");
         assert!(b
             .reasons
             .contains(&"2 fitted constants on 40 rows".to_string()));
@@ -286,7 +294,7 @@ mod tests {
         assert_eq!(a.level, Confidence::Likely);
         assert_eq!(
             a.reasons,
-            ["holds on all 1000 rows", "approximate, within 0.15"]
+            ["approximate, within 0.15", "holds on all 1000 rows"]
         );
     }
 }

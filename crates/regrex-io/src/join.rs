@@ -112,8 +112,22 @@ fn join_equal(a: &Loaded, b: &Loaded, b_name: &str) -> Result<(Loaded, Joined), 
         .filter(|&(i, j)| names_rows(a, &a.header[i]) && names_rows(b, &b.header[j]))
         .collect();
     if keys.is_empty() {
+        let shared = a
+            .header
+            .iter()
+            .filter(|n| same_name(&b.header, n).is_some())
+            .count();
+        let why = if shared > 0 {
+            "the columns both files have do not tell their rows apart"
+        } else {
+            "no column has the same name in both files"
+        };
         return Err(err(format!(
-            "{b_name} has no column with the same name as one of the first file, so its rows cannot be matched"
+            "the rows of {b_name} cannot be matched with those of the first file: {why}. \
+             Its columns are {}; the first file's are {}. Give the column that both files \
+             share (a code, an ID, a name) the same name in both.",
+            some_columns(&b.header),
+            some_columns(&a.header)
         )));
     }
     let key = |row: crate::Row<'_>, side: fn(&(usize, usize)) -> usize| -> Option<Vec<String>> {
@@ -649,6 +663,15 @@ fn join_nearest(a: &Loaded, b: &Loaded, b_name: &str) -> Option<(Loaded, Joined)
         along: along_names,
     };
     Some((build_table(header, rows, Vec::new()), joined))
+}
+
+/// Up to five column names, for an error message.
+fn some_columns(names: &[String]) -> String {
+    let mut out = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > 5 {
+        out.push_str(&format!(" and {} more", names.len() - 5));
+    }
+    out
 }
 
 #[cfg(test)]
