@@ -50,15 +50,13 @@ fn scan_csv_finds_formulas_and_exceptions() {
     assert_eq!(why["kind"], "wrong_constant");
     assert_eq!(why["description"], "used 0.1 instead of 0.21");
     assert_eq!(why["formula"], "0.1 * net");
-    // Row 17 has a wrong total. `net = total - vat` is the same relation,
-    // listed with it rather than apart.
+    // Row 17 has a wrong total. `net = total - vat` only restates it: net
+    // has a formula of its own, from the subtotal and the discount (#464).
     let total = derived(&report, "total");
     assert_eq!(total["formula"], "net + vat");
     assert_eq!(total["exception_rows"], serde_json::json!([17]));
-    assert_eq!(
-        total["equivalent"],
-        serde_json::json!([{ "column": "net", "formula": "total - vat" }])
-    );
+    let net = derived(&report, "net");
+    assert_eq!(net["formula"], "0.01 * subtotal * (100 - discount_pct)");
     let listed = |c: &str| {
         report["derived"]
             .as_array()
@@ -66,12 +64,7 @@ fn scan_csv_finds_formulas_and_exceptions() {
             .iter()
             .any(|d| d["column"] == c)
     };
-    assert!(!listed("net") && !listed("price"));
-    assert!(report["not_found"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|m| m["column"] != "net"));
+    assert!(!listed("price"));
 }
 
 #[test]
@@ -961,8 +954,9 @@ fn fill_repairs_missing_cells_and_flags_wrong_ones() {
 
 #[test]
 fn fill_solves_a_formula_for_an_input_with_empty_cells() {
-    // The scan gives `discount = 1 - total / (units * price)`; the empty
-    // totals are filled by solving it for `total`.
+    // The scan gives `total = units * price * (1 - discount)` (the
+    // discount of 3 values is an input, #436), which fills the empty
+    // totals.
     let dir = std::env::temp_dir().join("regrex-fill-solve");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("sales.csv");
@@ -984,13 +978,14 @@ fn fill_solves_a_formula_for_an_input_with_empty_cells() {
     let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap(), "--flag"]);
     assert!(ok, "{stderr}");
     assert!(
-        stderr.contains("total = (1 - discount) * units * price: 4 filled"),
+        stderr.contains("total = units * price * (1 - discount): 4 filled"),
         "{stderr}"
     );
     let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
     assert!(ok, "{stderr}");
     assert!(
-        scan.contains("also: total = (1 - discount) * units * price"),
+        scan.contains("total = units * price * (1 - discount)")
+            && scan.contains("also: discount = 1 - total / (units * price)"),
         "{scan}"
     );
     let rows: Vec<Vec<&str>> = stdout.lines().map(|l| l.split(',').collect()).collect();

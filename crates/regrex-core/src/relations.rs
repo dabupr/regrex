@@ -219,6 +219,70 @@ fn better(table: &Table, a: &DerivedColumn, b: &DerivedColumn) -> bool {
     (a.complexity, std::cmp::Reverse(a.target)) < (b.complexity, std::cmp::Reverse(b.target))
 }
 
+/// The text of `form`, another form of the relation `shown` states, as
+/// `shown` solved for its column when that holds on as many rows and is no
+/// longer: `tip_pct = 100 * tip / bill` for `tip = 0.01 * bill * tip_pct`,
+/// not the search's own `99.99 * tip / bill` (#527). `None` to keep
+/// `form`'s own text.
+pub fn solved_form_text(
+    table: &Table,
+    shown: &DerivedColumn,
+    form: &DerivedColumn,
+) -> Option<String> {
+    let t = form.target;
+    let solved = crate::solve::solve_for(&shown.formula, shown.target, t)?;
+    if solved.complexity() > form.complexity.max(form.formula.complexity()) {
+        return None;
+    }
+    let y = &table.columns[t];
+    let rows: Vec<usize> = (0..table.n_rows()).filter(|&r| y[r].is_finite()).collect();
+    let config = crate::scan::ScanConfig::default();
+    let tolerance = crate::scan::row_tolerance(table, t, &config);
+    let matched = crate::scan::matching_rows(&solved, table, &rows, y, &tolerance);
+    if matched.len() < form.matched {
+        return None;
+    }
+    let text = solved.display_with(&table.names).to_string();
+    (plainness(&solved, &text) < plainness(&form.formula, &form.formula_text)).then_some(text)
+}
+
+/// How hard a formula is to read, lower is plainer: its length, with
+/// fitted-looking constants (`0.5554`, `99.99`) and divisions by a
+/// fraction (`/ 1.5`) counted as more.
+fn plainness(e: &Expr, text: &str) -> usize {
+    fn walk(e: &Expr, cost: &mut usize) {
+        match e {
+            Expr::Const(k) => {
+                let digits = crate::expr::format_number(k.abs())
+                    .trim_start_matches(['0', '.'])
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .count();
+                // `2 / 3` is no fitted constant.
+                let fraction = (1..=12).any(|q| {
+                    let p = k * f64::from(q);
+                    (p - p.round()).abs() <= 1e-9 * p.abs().max(1.0)
+                });
+                if digits >= 4 && !fraction {
+                    *cost += 20;
+                }
+            }
+            Expr::Unary(_, a) => walk(a, cost),
+            Expr::Binary(op, a, b) => {
+                if *op == BinaryOp::Div && matches!(**b, Expr::Const(k) if k.fract() != 0.0) {
+                    *cost += 4;
+                }
+                walk(a, cost);
+                walk(b, cost);
+            }
+            _ => {}
+        }
+    }
+    let mut cost = text.len();
+    walk(e, &mut cost);
+    cost
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

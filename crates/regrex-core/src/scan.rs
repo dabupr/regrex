@@ -527,6 +527,9 @@ pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColu
         }
     }
     drop_rounded_restatements(table, &mut found);
+    break_cycles(table, config, &copies, &profile, &mut found, &|t, skip| {
+        explain_column_in(table, t, config, skip, &profile)
+    });
     solve_for_the_result(table, config, &profile, &mut found);
     (found, stopped)
 }
@@ -797,14 +800,390 @@ pub fn scan_detailed(
         }
     }
     drop_rounded_restatements(table, &mut out.derived);
-    solve_for_the_result(
+    break_cycles(
         table,
         config,
-        &crate::profile::profile(table),
+        &copies,
+        &profile,
         &mut out.derived,
+        &|t, skip| explain_column_detailed_in(table, t, config, skip, &profile, &|_| {}).found,
     );
+    solve_for_the_result(table, config, &profile, &mut out.derived);
     drop_restated_near_misses(&out.derived, &mut out.near_misses);
     out
+}
+
+/// Leaves out a near miss over exactly the columns of a formula found
+/// (`m3 = (m2 + 0.001) / ratio23` for `ratio23 = m2 / m3`): the same
+/// relation solved for another column, worse, not a second finding (#489).
+fn drop_restated_near_misses(found: &[DerivedColumn], near_misses: &mut Vec<NearMiss>) {
+    let columns = |target: usize, inputs: &[usize]| {
+        let mut c = inputs.to_vec();
+        c.push(target);
+        c.sort_unstable();
+        c.dedup();
+        c
+    };
+    let relations: Vec<Vec<usize>> = found
+        .iter()
+        .filter(|d| !d.copy && d.regime.is_none())
+        .map(|d| columns(d.target, &d.inputs))
+        .collect();
+    near_misses.retain(|m| !relations.contains(&columns(m.target, &m.inputs)));
+}
+
+/// Whether `d` only reads columns computed from its own target (`net =
+/// gross - vat`, with `vat = 0.21 * net` and `gross = net + vat`): a cycle
+/// that says nothing of where the target comes from (#464).
+fn in_a_cycle(d: &DerivedColumn, found: &[DerivedColumn]) -> bool {
+    let columns = |d: &DerivedColumn| {
+        let mut c = d.inputs.clone();
+        c.push(d.target);
+        c.sort_unstable();
+        c
+    };
+    let own = columns(d);
+    // Another form of the same relation (`price = subtotal / quantity` for
+    // `subtotal = price * quantity`) is no cycle; a relation of its own
+    // that reads the target (`vat = 0.21 * net`) is.
+    let mut other_relation = false;
+    let all = !d.copy
+        && !d.inputs.is_empty()
+        && d.inputs.iter().all(|&c| {
+            found.iter().any(|e| {
+                let reads = e.target == c && e.inputs.contains(&d.target);
+                if reads && columns(e) != own {
+                    other_relation = true;
+                }
+                reads
+            })
+        });
+    all && other_relation
+}
+
+/// The columns of a formula, its target among them, sorted.
+fn relation_columns(d: &DerivedColumn) -> Vec<usize> {
+    let mut c = d.inputs.clone();
+    c.push(d.target);
+    c.sort_unstable();
+    c
+}
+
+/// Share of rows on the commonest value for [`untangle`] to search a
+/// column again as one relation found twice.
+const UNTANGLE_COMMON_SHARE: f64 = 0.2;
+
+/// Share of the finite values equal to the commonest one.
+fn commonest_share(x: &[f64]) -> f64 {
+    let mut v: Vec<f64> = x.iter().copied().filter(|v| v.is_finite()).collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    let (mut best, mut run) = (1, 1);
+    for w in v.windows(2) {
+        run = if w[0] == w[1] { run + 1 } else { 1 };
+        best = best.max(run);
+    }
+    best as f64 / v.len() as f64
+}
+
+/// Two found formulas that read each other, searched again apart (#511):
+///
+/// - One relation found twice, for two of its columns (`pay = rate *
+///   (hours + 0.5 * overtime)` and `overtime = 2 * (pay / rate - hours)`):
+///   the second column may have a formula of its own without the first
+///   (`overtime = max(hours - 40, 0)`), which then takes the place of the
+///   restatement.
+/// - A formula that holds on only some rows and reads a column whose exact
+///   formula reads it back (`hours = 4.4 * log(rate / pay)^2 - 20.5` on 82
+///   of 90 rows, for `pay` from `hours`): it only bends the exact one
+///   around. It is searched again without that column, and dropped when
+///   nothing else explains it.
+fn untangle(
+    table: &Table,
+    config: &ScanConfig,
+    copies: &[Option<DerivedColumn>],
+    found: &mut Vec<DerivedColumn>,
+    explain: &Explain,
+) {
+    let exact = |d: &DerivedColumn| d.matched == d.checked && d.checked > 0;
+    // A formula that holds on only some rows, of some of the columns of an
+    // exact relation and split (if at all) by one of them, is that relation
+    // with a column left out (`unit_price = 1.111 * total / qty` on 53 of 80
+    // rows, a second formula where qty <= 49, for `total = qty * unit_price
+    // * (1 - discount_rate)`): dropped (#526).
+    let left_out = |d: &DerivedColumn, found: &[DerivedColumn]| {
+        let own = relation_columns(d);
+        let split = d
+            .other
+            .as_ref()
+            .and_then(|o| o.split.as_ref())
+            .map(|s| s.column);
+        !d.copy
+            && !exact(d)
+            && d.regime.is_none()
+            && found.iter().any(|e| {
+                let cols = relation_columns(e);
+                e.target != d.target
+                    && !e.copy
+                    && e.regime.is_none()
+                    && exact(e)
+                    && e.inputs.contains(&d.target)
+                    && cols.len() > own.len()
+                    && own.iter().all(|c| cols.contains(c))
+                    && split.is_none_or(|c| cols.contains(&c))
+            })
+    };
+    let dropped: Vec<usize> = found
+        .iter()
+        .filter(|d| left_out(d, found))
+        .map(|d| d.target)
+        .collect();
+    found.retain(|d| !dropped.contains(&d.target));
+    let mut i = 0;
+    while i < found.len() {
+        if config.search.stop.is_stopped() {
+            return;
+        }
+        let d = found[i].clone();
+        if d.copy {
+            i += 1;
+            continue;
+        }
+        let own = relation_columns(&d);
+        // Only a column that sits on one value on many rows (an overtime of
+        // 0) is likely to have a formula of its own, of a bend or a cap:
+        // searching every other form again costs too much.
+        let same = found.iter().find(|e| {
+            commonest_share(&table.columns[d.target]) >= UNTANGLE_COMMON_SHARE
+                && e.target != d.target
+                && !e.copy
+                && exact(e)
+                && e.inputs.contains(&d.target)
+                && relation_columns(e) == own
+        });
+        // A second formula set by a rule (`vat = 0.1 * net where year >=
+        // 2023`) is a change of regime, not a bent curve.
+        let ruled = d.regime.is_some() || d.other.as_ref().is_some_and(|o| o.split.is_some());
+        let bent = if exact(&d) || ruled {
+            None
+        } else {
+            found.iter().find(|e| {
+                e.target != d.target
+                    && !e.copy
+                    && exact(e)
+                    && d.inputs.contains(&e.target)
+                    && e.inputs.contains(&d.target)
+                    && relation_columns(e) != own
+            })
+        };
+        let is_same = same.is_some();
+        let Some(other) = same.or(bent).cloned() else {
+            i += 1;
+            continue;
+        };
+        let mut skip = copies.to_vec();
+        if skip[other.target].is_none() {
+            skip[other.target] = Some(other.clone());
+        }
+        // For one relation found twice, only a formula of fewer of its
+        // columns, all of them given, takes the restatement's place: any
+        // other is a second relation put together from the first.
+        let given = |c: &usize| !found.iter().any(|e| e.target == *c && !e.copy);
+        let again = explain(d.target, &skip).filter(|n| {
+            explained_well(Some(n))
+                && !n.inputs.contains(&other.target)
+                && (exact(n) || !exact(&d))
+                && (!is_same || n.inputs.iter().all(|c| own.contains(c) && given(c)))
+        });
+        match again {
+            Some(n) => {
+                found[i] = n;
+                i += 1;
+            }
+            None if !is_same => {
+                found.remove(i);
+            }
+            None => i += 1,
+        }
+    }
+}
+
+/// Searches one column again, with some columns left out as copies.
+type Explain<'a> = dyn Fn(usize, &[Option<DerivedColumn>]) -> Option<DerivedColumn> + 'a;
+
+/// For a column explained only in a cycle, searches again without the
+/// columns computed from it: the column itself, and the columns of a few
+/// values not explained yet (a discount), whose formula
+/// [`solve_for_the_result`] may then turn around for it (#464).
+fn break_cycles(
+    table: &Table,
+    config: &ScanConfig,
+    copies: &[Option<DerivedColumn>],
+    profile: &crate::profile::Profile,
+    found: &mut Vec<DerivedColumn>,
+    explain: &Explain,
+) {
+    use crate::profile::Role;
+    untangle(table, config, copies, found, explain);
+    let mut cycles: Vec<usize> = found
+        .iter()
+        .filter(|d| in_a_cycle(d, found))
+        .map(|d| d.target)
+        .collect();
+    // A column with no formula of its own, read by a chain of two found
+    // formulas (`vat = 0.21 * net`, `gross = net + vat`): its own formula
+    // was left as a restatement of the chain (`net = gross - vat`).
+    for t in 0..table.columns.len() {
+        let measurement = profile
+            .columns
+            .get(t)
+            .is_some_and(|p| p.role == Role::Measurement);
+        if !measurement || table.is_category(t) || found.iter().any(|d| d.target == t) {
+            continue;
+        }
+        let readers: Vec<&DerivedColumn> = found
+            .iter()
+            .filter(|d| !d.copy && d.inputs.contains(&t))
+            .collect();
+        let chain = readers
+            .iter()
+            .any(|a| readers.iter().any(|b| b.inputs.contains(&a.target)));
+        if chain {
+            cycles.push(t);
+        }
+    }
+    // A column with no formula among whose inputs is a found formula of
+    // some of the others (`avg = (hw + midterm + final) / 3` for `grade =
+    // 0.2 * hw + 0.3 * midterm + 0.5 * final`): the found one only blurs
+    // the search, and is left out of it (#482).
+    let mut redundant: Vec<usize> = Vec::new();
+    for t in 0..table.columns.len() {
+        let measurement = profile
+            .columns
+            .get(t)
+            .is_some_and(|p| p.role == Role::Measurement);
+        if !measurement
+            || table.is_category(t)
+            || cycles.contains(&t)
+            || found.iter().any(|d| d.target == t)
+        {
+            continue;
+        }
+        let tried = inputs_tried(table, t, config, copies);
+        let blurs = found.iter().any(|d| {
+            !d.copy
+                && d.inputs.len() >= 2
+                && tried.contains(&d.target)
+                && !d.inputs.contains(&t)
+                && d.inputs.iter().all(|c| tried.contains(c))
+        });
+        if blurs {
+            redundant.push(t);
+        }
+    }
+    for t in redundant {
+        if config.search.stop.is_stopped() {
+            return;
+        }
+        let tried = inputs_tried(table, t, config, copies);
+        let mut skip = copies.to_vec();
+        for d in found.iter() {
+            if !d.copy
+                && d.inputs.len() >= 2
+                && tried.contains(&d.target)
+                && !d.inputs.contains(&t)
+                && d.inputs.iter().all(|c| tried.contains(c))
+                && skip[d.target].is_none()
+            {
+                skip[d.target] = Some(d.clone());
+            }
+        }
+        if let Some(d) = explain(t, &skip).filter(|d| explained_well(Some(d))) {
+            found.push(d);
+            continue;
+        }
+        // Or a column of a few values that reads it (`hw`, 0 to 10), for
+        // [`solve_for_the_result`] to turn around.
+        let explained: Vec<usize> = found.iter().map(|d| d.target).collect();
+        for u in 0..table.columns.len() {
+            let few = profile
+                .columns
+                .get(u)
+                .is_some_and(|p| matches!(p.role, Role::Regime | Role::Flag | Role::Code));
+            if u == t || !few || explained.contains(&u) || skip[u].is_some() {
+                continue;
+            }
+            if let Some(d) =
+                explain(u, &skip).filter(|d| d.inputs.contains(&t) && explained_well(Some(d)))
+            {
+                found.push(d);
+                break;
+            }
+        }
+    }
+    for t in cycles {
+        if config.search.stop.is_stopped() {
+            return;
+        }
+        let own = found.iter().position(|d| d.target == t);
+        // Every column computed from it, not only those it reads.
+        let downstream: Vec<usize> = found
+            .iter()
+            .filter(|e| e.target != t && e.inputs.contains(&t))
+            .map(|e| e.target)
+            .collect();
+        let mut skip = copies.to_vec();
+        for &c in &downstream {
+            if skip[c].is_none() {
+                skip[c] = found.iter().find(|e| e.target == c).cloned();
+            }
+        }
+        // A formula of its own must be no worse than the one in the cycle:
+        // an exact `gbp = 0.86 * eur` does not give way to a curve of the
+        // row number within 0.01 (#524).
+        let no_worse = |d: &DerivedColumn| {
+            own.is_none_or(|i| {
+                let old = &found[i];
+                d.matched >= old.matched && (d.within.is_none() || old.within.is_some())
+            })
+        };
+        if let Some(d) = explain(t, &skip).filter(|d| explained_well(Some(d)) && no_worse(d)) {
+            match own {
+                Some(i) => found[i] = d,
+                None => found.push(d),
+            }
+            continue;
+        }
+        let explained: Vec<usize> = found.iter().map(|d| d.target).collect();
+        for u in 0..table.columns.len() {
+            let few = profile
+                .columns
+                .get(u)
+                .is_some_and(|p| matches!(p.role, Role::Regime | Role::Flag | Role::Code));
+            if u == t || !few || explained.contains(&u) || downstream.contains(&u) {
+                continue;
+            }
+            if let Some(d) = explain(u, &skip).filter(|d| d.inputs.contains(&t)) {
+                found.push(d);
+            }
+        }
+        // A column whose inputs are each an exact formula of it alone
+        // (`usd = 1.08 * eur`, `gbp = 0.86 * eur` for `eur = 0.515 * (usd +
+        // gbp)`) is where they come from: it is an input (#524).
+        if let Some(i) = found.iter().position(|d| d.target == t && !d.copy) {
+            let source = found[i].inputs.iter().all(|&c| {
+                found
+                    .iter()
+                    .any(|e| e.target == c && !e.copy && e.matched == e.checked && e.inputs == [t])
+            });
+            if source {
+                found.remove(i);
+            }
+        }
+    }
+    found.sort_by_key(|d| d.target);
 }
 
 /// A formula for a column with a few values (a discount of 0, 5 or 10 %,
@@ -816,13 +1195,19 @@ fn solve_for_the_result(
     table: &Table,
     config: &ScanConfig,
     profile: &crate::profile::Profile,
-    found: &mut [DerivedColumn],
+    found: &mut Vec<DerivedColumn>,
 ) {
     use crate::profile::Role;
-    let explained: Vec<usize> = found.iter().map(|d| d.target).collect();
+    let explained: Vec<usize> = found
+        .iter()
+        .filter(|d| !in_a_cycle(d, found))
+        .map(|d| d.target)
+        .collect();
+    let cyclic: Vec<bool> = found.iter().map(|d| in_a_cycle(d, found)).collect();
+    let mut solved_for = Vec::new();
     for d in found.iter_mut() {
         let role = profile.columns.get(d.target).map(|p| p.role);
-        if !matches!(role, Some(Role::Regime | Role::Flag))
+        if !matches!(role, Some(Role::Regime | Role::Flag | Role::Code))
             || d.copy
             || d.steps
             || d.regime.is_some()
@@ -861,7 +1246,14 @@ fn solve_for_the_result(
             continue;
         }
         *d = derived(table, x, solved, &rows, &matched);
+        solved_for.push(x);
     }
+    // The cycle that stood for a column now solved for gives way.
+    let mut i = 0;
+    found.retain(|d| {
+        i += 1;
+        !(cyclic[i - 1] && solved_for.contains(&d.target))
+    });
     found.sort_by_key(|d| d.target);
     solve_for_the_left_out(table, config, found);
 }
@@ -918,24 +1310,6 @@ fn solve_for_the_left_out(table: &Table, config: &ScanConfig, found: &mut [Deriv
             found[i] = b;
         }
     }
-}
-
-/// Leaves out a near miss over the same columns as a formula found: it
-/// states the same relation, worse (`m3 = (m2 + 0.001) / ratio23` next to
-/// `ratio23 = m2 / m3`).
-fn drop_restated_near_misses(derived: &[DerivedColumn], near_misses: &mut Vec<NearMiss>) {
-    let columns = |inputs: &[usize], target: usize| {
-        let mut c = inputs.to_vec();
-        c.push(target);
-        c.sort_unstable();
-        c.dedup();
-        c
-    };
-    let found: Vec<Vec<usize>> = derived
-        .iter()
-        .map(|d| columns(&d.inputs, d.target))
-        .collect();
-    near_misses.retain(|m| !found.contains(&columns(&m.inputs, m.target)));
 }
 
 /// Leaves out a formula for a whole-number column that only holds once
@@ -1429,6 +1803,9 @@ fn explain_column_inner(
         None => linear.clone()?,
     };
     formula = crate::simplify::merge_like_terms(&formula);
+    if let Some(sum) = crate::solve::uneven_weighted_sum(&formula) {
+        formula = sum;
+    }
     if let Some((map, map_rows)) = linear {
         let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y_all);
         // The map wins when it holds on more rows, or on as many with a
@@ -1472,6 +1849,18 @@ fn explain_column_inner(
         if let Some((sum, sum_rows)) =
             crate::sums::sparse_sum(table, &candidates_cols, target, &rows, config)
         {
+            if more(sum_rows.len(), &sum, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &sum, &rows, sum_rows.len())
+            {
+                formula = sum;
+                matched = sum_rows;
+            }
+        }
+    }
+    // A plain sum of many columns (`total = mon + tue + wed + thu + fri`),
+    // of columns with a few values each.
+    if short(matched.len()) && !stopped() {
+        if let Some((sum, sum_rows)) = sum_of_columns(table, target, &rows, config, skip) {
             if more(sum_rows.len(), &sum, matched.len(), &formula)
                 && !matches_by_chance(table, target, config, &sum, &rows, sum_rows.len())
             {
@@ -1573,6 +1962,34 @@ fn explain_column_inner(
             {
                 formula = grown;
                 matched = grown_rows;
+            }
+        }
+    }
+    // With few inputs, formulas without constants a size or two longer
+    // (`sqrt(dx^2 + dy^2)`, `r1 * r2 / (r1 + r2)`), once per column.
+    if short(matched.len()) && !stopped() {
+        if let Some((longer, longer_rows)) =
+            longer_plain(table, &candidates_cols, target, &rows, config)
+        {
+            if more(longer_rows.len(), &longer, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &longer, &rows, longer_rows.len())
+            {
+                formula = longer;
+                matched = longer_rows;
+            }
+        }
+    }
+    // A product of two columns times a line in a third (`units *
+    // unit_price * (1 - discount_pct / 100)`): too long for the search.
+    if short(matched.len()) && !stopped() {
+        if let Some((product, product_rows)) =
+            scaled_product(table, &candidates_cols, target, &rows, config)
+        {
+            if more(product_rows.len(), &product, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &product, &rows, product_rows.len())
+            {
+                formula = product;
+                matched = product_rows;
             }
         }
     }
@@ -1712,6 +2129,7 @@ fn explain_column_inner(
         &matched,
         &row_tolerance(table, target, config),
     );
+    let (formula, matched) = shorter_constants(table, target, formula, &rows, matched, config);
     let mut found = derived(table, target, formula, &rows, &matched);
     // A map fitted on two inputs beat every look-alike; its small terms
     // (a tiny rotation) are the rule, not a stand-in.
@@ -1871,9 +2289,41 @@ fn explain_column_inner(
 /// explains more of `rows`; only the rows that break it stay exceptions.
 pub(crate) fn with_rounding_rule(
     table: &Table,
-    mut found: DerivedColumn,
+    found: DerivedColumn,
     rows: &[usize],
 ) -> DerivedColumn {
+    let line = without_fitted_shifts(&found.formula);
+    let original = found.clone();
+    let ruled = with_a_rule(table, found, rows);
+    // A formula that holds only within a margin can come with shifts and a
+    // scale near 1 that the fit tuned to the rounding: `1 * (eur /
+    // eur_per_usd + 112065) - 112065, within 0.01` is `eur / eur_per_usd,
+    // within 0.01` (#487).
+    if let Some(x) = line.filter(|_| ruled.within.is_some()) {
+        let plain = DerivedColumn {
+            formula_text: x.display_with(&table.names).to_string(),
+            complexity: x.complexity(),
+            formula: x,
+            matched: 0,
+            rounding: None,
+            within: None,
+            ..original
+        };
+        let plain = with_a_rule(table, plain, rows);
+        // On as many rows, within no wider a margin.
+        let margin = |d: &DerivedColumn| d.within.unwrap_or(f64::INFINITY);
+        if plain.within.is_some()
+            && plain.matched >= ruled.matched
+            && margin(&plain) <= margin(&ruled)
+        {
+            return plain;
+        }
+    }
+    ruled
+}
+
+/// [`with_rounding_rule`] for the formula as it is.
+fn with_a_rule(table: &Table, mut found: DerivedColumn, rows: &[usize]) -> DerivedColumn {
     if let Some(plain) = crate::rounding::without_half_unit(table, &found) {
         if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, rows) {
             if rule_rows.len() >= found.matched {
@@ -1897,6 +2347,80 @@ pub(crate) fn with_rounding_rule(
         }
     }
     found
+}
+
+/// Most a constant may move when it is written shorter: 0.1%.
+const SHORTER_CONSTANT_MOVE: f64 = 1e-3;
+
+/// `formula` with each long constant written with fewer significant
+/// digits (`1000162` as `1000000`, `0.210004` as `0.21`) when that
+/// matches at least as many of `rows`: a constant fitted on a sample takes
+/// in its noise, and the data says no more than the short one.
+fn shorter_constants(
+    table: &Table,
+    target: usize,
+    mut formula: Expr,
+    rows: &[usize],
+    mut matched: Vec<usize>,
+    config: &ScanConfig,
+) -> (Expr, Vec<usize>) {
+    fn constants(e: &Expr, out: &mut Vec<f64>) {
+        match e {
+            Expr::Const(c) => out.push(*c),
+            Expr::Unary(_, a) => constants(a, out),
+            Expr::Binary(_, a, b) => {
+                constants(a, out);
+                constants(b, out);
+            }
+            Expr::Var(_) | Expr::Param(_) => {}
+        }
+    }
+    fn replaced(e: &Expr, from: f64, to: f64) -> Expr {
+        match e {
+            Expr::Const(c) if *c == from => Expr::Const(to),
+            Expr::Unary(op, a) => Expr::unary(*op, replaced(a, from, to)),
+            Expr::Binary(op, a, b) => {
+                Expr::binary(*op, replaced(a, from, to), replaced(b, from, to))
+            }
+            _ => e.clone(),
+        }
+    }
+    // Whole numbers are given to within half a unit, which a much shorter
+    // constant keeps to as well: `congress = 0.00137 * termstart + 91.5`
+    // says less than `0.00136894` (a congress every 730.5 days).
+    if table
+        .decimals
+        .get(target)
+        .copied()
+        .flatten()
+        .is_none_or(|d| d == 0)
+    {
+        return (formula, matched);
+    }
+    let mut values = Vec::new();
+    constants(&formula, &mut values);
+    let tolerance = row_tolerance(table, target, config);
+    let y = &table.columns[target];
+    for c in values {
+        if c == 0.0 || !c.is_finite() || crate::expr::constant_complexity(c) < 3 {
+            continue;
+        }
+        let magnitude = c.abs().log10().floor() as i32;
+        for digits in 1..=3 {
+            let scale = 10f64.powi(digits - 1 - magnitude);
+            let short = (c * scale).round() / scale;
+            if short == c || short == 0.0 || ((short - c) / c).abs() > SHORTER_CONSTANT_MOVE {
+                continue;
+            }
+            let candidate = replaced(&formula, c, short);
+            let now = matching_rows(&candidate, table, rows, y, &tolerance);
+            if now.len() >= matched.len() {
+                (formula, matched) = (candidate, now);
+                break;
+            }
+        }
+    }
+    (formula, matched)
 }
 
 /// The main formula of a derived column.
@@ -3081,6 +3605,19 @@ fn search_rows(
         .collect()
 }
 
+/// Inputs up to which [`best_formula`] also searches longer formulas
+/// without constants.
+const LONGER_PLAIN_INPUTS: usize = 2;
+/// Their largest size.
+const LONGER_PLAIN_SIZE: usize = 7;
+/// Only in tables of at most this many columns: in wider ones a column
+/// left unexplained is mostly a given one, and the search a waste.
+const LONGER_PLAIN_COLUMNS: usize = 3;
+/// Tables of up to this many columns try pairs of the first
+/// [`LONGER_PLAIN_PAIRS_OF`] candidates.
+const LONGER_PLAIN_WIDE: usize = 8;
+const LONGER_PLAIN_PAIRS_OF: usize = 3;
+
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
 
@@ -3242,6 +3779,52 @@ fn larger_or_smaller(
             }
         }
     }
+    // The largest or smallest of three or more columns (`best_q = max(q1,
+    // q2, q3, q4)`, #512): the columns the target never falls below (or
+    // rises above) and equals alone on a fair share of the rows.
+    for op in [BinaryOp::Max, BinaryOp::Min] {
+        let beyond = |v: f64, r: usize| match op {
+            BinaryOp::Max => v > y[r] + tolerance(r),
+            _ => v < y[r] - tolerance(r),
+        };
+        let bound: Vec<usize> = cols
+            .iter()
+            .copied()
+            .filter(|&c| {
+                let x = &table.columns[c];
+                rows.iter().all(|&r| x[r].is_finite() && !beyond(x[r], r))
+            })
+            .collect();
+        if bound.len() < 3 {
+            continue;
+        }
+        // Rows each column alone equals the target on.
+        let members: Vec<usize> = bound
+            .iter()
+            .copied()
+            .filter(|&c| {
+                let alone = rows
+                    .iter()
+                    .filter(|&&r| {
+                        let x = |c: usize| table.columns[c][r];
+                        near(r, x(c))
+                            && bound
+                                .iter()
+                                .all(|&o| o == c || (x(o) - x(c)).abs() > tolerance(r))
+                    })
+                    .count();
+                alone >= side
+            })
+            .collect();
+        if members.len() < 3 {
+            continue;
+        }
+        let e = members
+            .iter()
+            .map(|&c| Expr::Var(c))
+            .reduce(|a, b| Expr::binary(op, a, b))?;
+        consider(e);
+    }
     best
 }
 
@@ -3307,6 +3890,256 @@ fn compounding(
                     for growth in forms {
                         let e = Expr::binary(BinaryOp::Mul, Expr::Var(x), growth);
                         // Most shapes fail on the first few rows already.
+                        if matching_rows(&e, table, &sample, y, &tolerance).len() * 4
+                            < sample.len() * 3
+                        {
+                            continue;
+                        }
+                        let m = matching_rows(&e, table, rows, y, &tolerance);
+                        if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                            best = Some((e, m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.filter(|(_, m)| !m.is_empty())
+}
+
+/// `e` without the small shifts and the scales near 1 a fit leaves on a
+/// formula that only holds within a margin: `(eur + 0.03) / rate - 0.033`
+/// and `1 * (eur / rate + 112065) - 112065` are `eur / rate`. `None`
+/// when there is nothing to take out.
+fn without_fitted_shifts(e: &Expr) -> Option<Expr> {
+    fn strip(e: &Expr) -> Expr {
+        match e {
+            Expr::Binary(BinaryOp::Add | BinaryOp::Sub, x, b) if matches!(**b, Expr::Const(_)) => {
+                strip(x)
+            }
+            Expr::Binary(BinaryOp::Add, b, x) if matches!(**b, Expr::Const(_)) => strip(x),
+            Expr::Binary(BinaryOp::Mul, k, x) | Expr::Binary(BinaryOp::Mul, x, k) if matches!(**k, Expr::Const(c) if (c - 1.0).abs() <= 1e-3) => {
+                strip(x)
+            }
+            Expr::Binary(op, a, b) => Expr::binary(*op, strip(a), strip(b)),
+            Expr::Unary(op, a) => Expr::unary(*op, strip(a)),
+            e => e.clone(),
+        }
+    }
+    let x = strip(e);
+    (x != *e && !matches!(x, Expr::Const(_))).then_some(x)
+}
+
+/// Columns [`sum_of_columns`] looks at, best ranked first.
+const SUM_OF_COLUMNS: usize = 16;
+/// Rows the weights of [`sum_of_columns`] are fitted on.
+const SUM_FIT_ROWS: usize = 400;
+
+/// The target as a sum and difference of three or more columns, each
+/// once: `total = mon + tue + wed + thu + fri` (#501). The weights are
+/// fitted on all the columns at once and must come out as 1, -1 or 0.
+fn sum_of_columns(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    skip: &[bool],
+) -> Option<(Expr, Vec<usize>)> {
+    if table.is_timestamp(target) {
+        return None;
+    }
+    let cols: Vec<usize> = ranked_inputs(table, target, skip)
+        .into_iter()
+        .filter(|&c| !table.is_timestamp(c))
+        .take(SUM_OF_COLUMNS)
+        .collect();
+    if cols.len() < 3 {
+        return None;
+    }
+    let y = &table.columns[target];
+    let usable: Vec<usize> = rows
+        .iter()
+        .copied()
+        .filter(|&r| cols.iter().all(|&c| table.columns[c][r].is_finite()))
+        .collect();
+    let fit = spread(&usable, SUM_FIT_ROWS);
+    if fit.len() < 2 * cols.len() + 10 {
+        return None;
+    }
+    let a: Vec<Vec<f64>> = cols
+        .iter()
+        .map(|&c| fit.iter().map(|&r| table.columns[c][r]).collect())
+        .collect();
+    let b: Vec<f64> = fit.iter().map(|&r| y[r]).collect();
+    let weights = crate::sums::least_squares(&a, &b)?;
+    let mut terms: Vec<(usize, f64)> = Vec::new();
+    for (&c, &w) in cols.iter().zip(&weights) {
+        let r = w.round();
+        if (w - r).abs() > 0.02 || r.abs() > 1.0 {
+            return None;
+        }
+        if r != 0.0 {
+            terms.push((c, r));
+        }
+    }
+    if terms.len() < 3 || !terms.iter().any(|t| t.1 > 0.0) {
+        return None;
+    }
+    terms.sort_by_key(|&(c, w)| (w < 0.0, c));
+    let mut sum = Expr::Var(terms[0].0);
+    for &(c, w) in &terms[1..] {
+        let op = if w > 0.0 {
+            BinaryOp::Add
+        } else {
+            BinaryOp::Sub
+        };
+        sum = Expr::binary(op, sum, Expr::Var(c));
+    }
+    let tolerance = row_tolerance(table, target, config);
+    let m = matching_rows(&sum, table, rows, y, &tolerance);
+    (!m.is_empty()).then_some((sum, m))
+}
+
+/// Values the target of [`longer_plain`] takes at least: a column of a
+/// few values (a year) is no distance.
+const LONGER_PLAIN_VALUES: usize = 20;
+
+/// Formulas without constants, up to [`LONGER_PLAIN_SIZE`], of at most
+/// [`LONGER_PLAIN_INPUTS`] inputs in a table of at most
+/// [`LONGER_PLAIN_COLUMNS`] columns (#450): `distance = sqrt(dx^2 +
+/// dy^2)`, `r_parallel = r1 * r2 / (r1 + r2)`. One search on a spread of
+/// the rows, the best formula counted on all of them.
+fn longer_plain(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    // With more candidates, each pair of the first few (`diag =
+    // sqrt(width^2 + length^2)` beside an area and a perimeter, #538).
+    if cols.len() > LONGER_PLAIN_INPUTS {
+        if table.columns.len() > LONGER_PLAIN_WIDE {
+            return None;
+        }
+        let first = &cols[..cols.len().min(LONGER_PLAIN_PAIRS_OF)];
+        let mut best: Option<(Expr, Vec<usize>)> = None;
+        for (i, &a) in first.iter().enumerate() {
+            for &b in &first[i + 1..] {
+                if let Some(found) = longer_plain_of(table, &[a, b], target, rows, config) {
+                    if best.as_ref().is_none_or(|(_, m)| found.1.len() > m.len()) {
+                        best = Some(found);
+                    }
+                }
+            }
+        }
+        return best;
+    }
+    if table.columns.len() > LONGER_PLAIN_COLUMNS {
+        return None;
+    }
+    longer_plain_of(table, cols, target, rows, config)
+}
+
+/// [`longer_plain`] on the inputs `cols`, whatever the table's width.
+fn longer_plain_of(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    use crate::expr::UnaryOp;
+    let y = &table.columns[target];
+    if distinct_values(y, LONGER_PLAIN_VALUES) < LONGER_PLAIN_VALUES
+        || table.is_timestamp(target)
+        // A row number is within rounding of many such formulas.
+        || evenly_spaced(y, rows)
+    {
+        return None;
+    }
+    let mut longer = config.clone();
+    longer.search.max_size = longer.search.max_size.max(LONGER_PLAIN_SIZE);
+    longer.search.max_params = 0;
+    // Roots and squares only: transcendental functions at this size are
+    // many and mostly curve fitting, and the search ran for seconds in the
+    // browser.
+    longer
+        .search
+        .unary_ops
+        .retain(|op| matches!(op, UnaryOp::Neg | UnaryOp::Square | UnaryOp::Sqrt));
+    let tolerance = row_tolerance(table, target, config);
+    let spread_rows = spread(rows, config.subset_rows);
+    search_rows(table, cols, target, &spread_rows, &longer)
+        .into_iter()
+        .map(|f| {
+            let m = matching_rows(&f, table, rows, y, &tolerance);
+            (f, m)
+        })
+        .max_by(|a, b| {
+            a.1.len()
+                .cmp(&b.1.len())
+                .then(b.0.complexity().cmp(&a.0.complexity()))
+        })
+        .filter(|(_, m)| !m.is_empty())
+}
+
+/// `a * b * (k0 + k1 * c)` for three inputs, with short constants: a net
+/// amount from units, a price and a discount in percent (#464). The line
+/// is fitted to `target / (a * b)` on a spread of rows.
+pub(crate) fn scaled_product(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    if cols.len() < 3 || table.is_timestamp(target) {
+        return None;
+    }
+    let tolerance = row_tolerance(table, target, config);
+    let y = &table.columns[target];
+    let sample = spread(rows, COMPOUNDING_SAMPLE * 4);
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for (i, &a) in cols.iter().enumerate() {
+        for &b in &cols[i + 1..] {
+            for &c in cols {
+                if c == a || c == b || [a, b, c].iter().any(|&k| table.is_timestamp(k)) {
+                    continue;
+                }
+                let (xa, xb, xc) = (&table.columns[a], &table.columns[b], &table.columns[c]);
+                let points: Vec<(f64, f64)> = sample
+                    .iter()
+                    .filter(|&&r| xa[r] * xb[r] != 0.0)
+                    .map(|&r| (xc[r], y[r] / (xa[r] * xb[r])))
+                    .collect();
+                if points.len() < 4 {
+                    continue;
+                }
+                let n = points.len() as f64;
+                let (mx, my) = points
+                    .iter()
+                    .fold((0.0, 0.0), |(sx, sy), (x, y)| (sx + x / n, sy + y / n));
+                let (sxx, sxy) = points.iter().fold((0.0, 0.0), |(sxx, sxy), (x, y)| {
+                    (sxx + (x - mx) * (x - mx), sxy + (x - mx) * (y - my))
+                });
+                if sxx <= 0.0 || sxy == 0.0 {
+                    continue;
+                }
+                let k1 = sxy / sxx;
+                let k0 = my - k1 * mx;
+                let product = Expr::binary(BinaryOp::Mul, Expr::Var(a), Expr::Var(b));
+                for v1 in crate::fit::nice_values(k1).into_iter().take(4) {
+                    for v0 in crate::fit::nice_values(k0).into_iter().take(4) {
+                        if v1 == 0.0 {
+                            continue;
+                        }
+                        let line = Expr::binary(
+                            BinaryOp::Add,
+                            Expr::Const(v0),
+                            Expr::binary(BinaryOp::Mul, Expr::Const(v1), Expr::Var(c)),
+                        );
+                        let e = Expr::binary(BinaryOp::Mul, product.clone(), line);
                         if matching_rows(&e, table, &sample, y, &tolerance).len() * 4
                             < sample.len() * 3
                         {
@@ -3642,6 +4475,7 @@ fn input_rounding(formula: &Expr, table: &Table) -> (f64, bool) {
                 .get(c)
                 .copied()
                 .flatten()
+                .map(|d| given_decimals(&table.columns[c], d))
                 // Whole numbers are mostly counts, given exactly.
                 .filter(|&d| d > 0)
                 .map_or(0.0, |d| w.abs() * 0.5 * 10f64.powi(-(d as i32)))
@@ -3665,6 +4499,18 @@ fn constants_are_short(formula: &Expr) -> bool {
         Expr::Unary(_, a) => constants_are_short(a),
         Expr::Binary(_, a, b) => constants_are_short(a) && constants_are_short(b),
     }
+}
+
+/// The decimals a column really gives, of the `written` ones: fewer when
+/// every value ends in zeros (`8.00`, `17.10`, `0.60`), padded to a width
+/// as a report prints them. The sum of two such columns is off by up to
+/// 0.1, not 0.01. Only on columns of at least 20 values: fewer end in
+/// zeros by chance.
+fn given_decimals(values: &[f64], written: u32) -> u32 {
+    if written == 0 || values.iter().filter(|v| v.is_finite()).count() < 20 {
+        return written;
+    }
+    infer_decimals(values).map_or(written, |d| d.min(written))
 }
 
 /// [`count_matching`] with the compiled formula, a block of rows at a
@@ -3826,6 +4672,9 @@ const COMPILED_BLOCK: usize = 4096;
 /// powers are also caught.
 fn select_inputs(table: &Table, target: usize, max_inputs: usize, skip: &[bool]) -> Vec<usize> {
     let ranked = ranked_inputs(table, target, skip);
+    if let Some(three) = product_of_three(table, target, &ranked, max_inputs) {
+        return three;
+    }
     let mut cols: Vec<usize> = ranked.iter().copied().take(max_inputs).collect();
     // One more input at most: the only one left out of a narrow table, or
     // the second factor of a product.
@@ -3852,6 +4701,63 @@ fn select_inputs(table: &Table, target: usize, max_inputs: usize, skip: &[bool])
     drop_flags_of_values(table, &mut cols);
     cols.sort_unstable();
     cols
+}
+
+/// How closely `target / (x0 * x1)` must follow a third column for
+/// [`product_of_three`].
+const PRODUCT_OF_THREE_SCORE: f64 = 0.9999;
+
+/// The two best ranked columns and one more when the target is their
+/// product times a line in the third, almost exactly: a net amount is
+/// units times price times `1 - discount / 100` (#464). Only these three
+/// are searched: with the columns that merely look like one of them
+/// (weight, shipping, an id), the formula is too long to be found.
+fn product_of_three(
+    table: &Table,
+    target: usize,
+    ranked: &[usize],
+    taken: usize,
+) -> Option<Vec<usize>> {
+    if table.is_timestamp(target) || ranked.len() < 3 {
+        return None;
+    }
+    let (a, b) = (ranked[0], ranked[1]);
+    if table.is_timestamp(a) || table.is_timestamp(b) {
+        return None;
+    }
+    let y = &table.columns[target];
+    let ratio: Vec<f64> = (0..y.len())
+        .map(|r| {
+            let d = table.columns[a][r] * table.columns[b][r];
+            if d != 0.0 {
+                y[r] / d
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+    // A product of the two alone needs no third column.
+    let finite: Vec<f64> = ratio.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.len() < 8
+        || finite
+            .iter()
+            .all(|&v| (v - finite[0]).abs() <= 1e-9 * v.abs())
+    {
+        return None;
+    }
+    let shortlist = ranked.len().min(taken * 4);
+    let c = ranked
+        .get(2..shortlist)?
+        .iter()
+        .copied()
+        .filter(|&c| !table.is_timestamp(c))
+        .map(|c| (correlation(&table.columns[c], &ratio).abs(), c))
+        .filter(|(s, _)| s.is_finite() && *s >= PRODUCT_OF_THREE_SCORE)
+        .max_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)))?
+        .1;
+    let mut cols = vec![a, b, c];
+    cols.sort_unstable();
+    Some(cols)
 }
 
 /// Leaves out a yes/no flag (`member`, 0 or 1) when another input is an
@@ -4043,6 +4949,16 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
         .map(|(a, b)| if *b != 0.0 { a / b } else { f64::NAN })
         .collect();
     let residual = linear_residual(x0, y);
+    let differences: Vec<Vec<f64>> = ranked
+        .iter()
+        .take(taken)
+        .map(|&c| {
+            y.iter()
+                .zip(&table.columns[c])
+                .map(|(a, b)| a - b)
+                .collect()
+        })
+        .collect();
     // Only the next few are looked at: wide files have hundreds of columns,
     // and among so many one would follow the leftover by chance.
     let shortlist = ranked.len().min(taken * 4);
@@ -4054,6 +4970,14 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
             let score = [
                 correlation(x, &ratio).abs(),
                 residual.as_ref().map_or(0.0, |r| correlation(x, r).abs()),
+                // What one of the inputs taken leaves, as in a plain sum
+                // (`total = offense + defense`) whose parts both rank below
+                // columns that look like the total.
+                differences
+                    .iter()
+                    .map(|d| correlation(x, d).abs())
+                    .filter(|v| v.is_finite())
+                    .fold(0.0, f64::max),
             ]
             .into_iter()
             .filter(|v| v.is_finite())
@@ -5656,6 +6580,81 @@ mod tests {
     }
 
     #[test]
+    fn a_long_fitted_constant_is_written_short_when_it_matches_as_well() {
+        // Per capita to three decimals: `1000162 * co2 / population`, fitted
+        // on a sample, matches no more rows than a million.
+        let n = 200;
+        let co2: Vec<f64> = (0..n).map(|i| 1.0 + f64::from(i * 37 % 101)).collect();
+        let population: Vec<f64> = (0..n).map(|i| 1e5 * f64::from(3 + i * 13 % 47)).collect();
+        let per_capita: Vec<f64> = co2
+            .iter()
+            .zip(&population)
+            .map(|(c, p)| (1e6 * c / p * 1000.0).round() / 1000.0)
+            .collect();
+        let table = Table {
+            names: vec!["co2".into(), "population".into(), "per_capita".into()],
+            columns: vec![co2, population, per_capita],
+            decimals: vec![Some(0), Some(0), Some(3)],
+            ..Table::default()
+        };
+        let fitted = Expr::Binary(
+            BinaryOp::Div,
+            Box::new(Expr::Binary(
+                BinaryOp::Mul,
+                Box::new(Expr::Const(1_000_162.0)),
+                Box::new(Expr::Var(0)),
+            )),
+            Box::new(Expr::Var(1)),
+        );
+        let config = ScanConfig::default();
+        let rows: Vec<usize> = (0..n as usize).collect();
+        let y = &table.columns[2];
+        let matched = matching_rows(
+            &fitted,
+            &table,
+            &rows,
+            y,
+            &row_tolerance(&table, 2, &config),
+        );
+        let (formula, now) = shorter_constants(&table, 2, fitted, &rows, matched.clone(), &config);
+        assert_eq!(
+            formula.display_with(&table.names).to_string(),
+            "1000000 * co2 / population"
+        );
+        assert!(now.len() >= matched.len() && now.len() == n as usize);
+    }
+
+    #[test]
+    fn both_parts_of_a_sum_are_inputs_when_lookalikes_of_the_total_rank_higher() {
+        // `total = offense + defense`: look-alikes of the total fill the
+        // first slots, then offense; defense ranks below them all, and no
+        // fit of the total on a look-alike leaves it.
+        let n = 80;
+        let offense: Vec<f64> = (0..n)
+            .map(|i| 3.0 * (((i * 17) % 23) as f64 - 11.0))
+            .collect();
+        let defense: Vec<f64> = (0..n).map(|i| ((i * 29) % 13) as f64 - 6.0).collect();
+        let total: Vec<f64> = offense.iter().zip(&defense).map(|(a, b)| a + b).collect();
+        let mut table = with_lookalikes(
+            vec!["offense", "defense", "total"],
+            vec![offense, defense, total],
+            2,
+            4,
+        );
+        // Unrelated columns, some ranked above defense: it is not the
+        // only one left.
+        for k in 0..6 {
+            table.names.push(format!("other{k}"));
+            table
+                .columns
+                .push((0..n).map(|i| ((i * (k + 5) * 11) % 19) as f64).collect());
+            table.decimals.push(None);
+        }
+        let inputs = select_inputs(&table, 2, 5, &[]);
+        assert!(inputs.contains(&0) && inputs.contains(&1), "{inputs:?}");
+    }
+
+    #[test]
     fn the_second_factor_of_a_product_is_an_input_even_if_it_varies_little() {
         let n = 60;
         let net: Vec<f64> = (0..n)
@@ -5918,6 +6917,38 @@ mod tests {
         assert!(found
             .iter()
             .all(|d| !d.formula_text.contains("abs") || d.target == 2));
+    }
+
+    #[test]
+    fn a_sum_of_columns_padded_with_zeros_takes_their_real_rounding() {
+        // Parts given to one decimal but written with two (`8.00`, `17.10`),
+        // totals to two: the rounded parts add up to within 0.1.
+        let fresh: Vec<f64> = (0..30)
+            .map(|i| f64::from(i * 7 % 23) + 0.1 * f64::from(i % 10))
+            .collect();
+        let processed: Vec<f64> = (0..30)
+            .map(|i| f64::from(i * 11 % 17) + 0.1 * f64::from(i * 3 % 10))
+            .collect();
+        let total: Vec<f64> = fresh
+            .iter()
+            .zip(&processed)
+            .enumerate()
+            .map(|(i, (f, p))| {
+                ((f + p + 0.04 * (f64::from(i as u32 % 5) - 2.0)) * 100.0).round() / 100.0
+            })
+            .collect();
+        let table = Table {
+            names: vec!["fresh".into(), "processed".into(), "total".into()],
+            columns: vec![fresh, processed, total],
+            decimals: vec![Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let sum = Expr::Binary(
+            BinaryOp::Add,
+            Box::new(Expr::Var(0)),
+            Box::new(Expr::Var(1)),
+        );
+        assert!((input_rounding(&sum, &table).0 - 0.1).abs() < 1e-12);
     }
 
     #[test]
@@ -6190,6 +7221,218 @@ mod tests {
     }
 
     #[test]
+    fn a_net_amount_is_found_besides_its_tax_and_total() {
+        // net = units * price * (1 - discount / 100), vat = 0.21 * net,
+        // gross = net + vat, and a weight and shipping that follow the
+        // units: net = gross - vat only restates the total (#464).
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let cents = |x: f64| (x * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 8];
+        for _ in 0..300 {
+            let units = 1.0 + next(12);
+            let price = cents(5.0 + next(20000) / 100.0);
+            let discount = 5.0 * next(4);
+            let net = cents(units * price * (1.0 - discount / 100.0));
+            let vat = cents(0.21 * net);
+            let weight = ((units * (1.2 + next(80) / 100.0)) * 1000.0).round() / 1000.0;
+            let shipping = cents(0.5 * weight + 4.99);
+            let row = [
+                units,
+                price,
+                discount,
+                net,
+                vat,
+                cents(net + vat),
+                weight,
+                shipping,
+            ];
+            for (c, v) in columns.iter_mut().zip(row) {
+                c.push(v);
+            }
+        }
+        let names = [
+            "units",
+            "unit_price",
+            "discount_pct",
+            "net",
+            "vat",
+            "gross",
+            "weight_kg",
+            "shipping",
+        ];
+        let table = Table {
+            names: names.iter().map(|&n| n.into()).collect(),
+            columns,
+            decimals: vec![
+                Some(0),
+                Some(2),
+                Some(0),
+                Some(2),
+                Some(2),
+                Some(2),
+                Some(3),
+                Some(2),
+            ],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        let net = found.iter().find(|d| d.target == 3).expect("net");
+        assert_eq!(net.inputs, vec![0, 1, 2], "{texts:?}");
+        assert_eq!(net.matched, 300, "{texts:?}");
+        assert!(texts.contains(&"0.21 * net"), "{texts:?}");
+        assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_conversion_within_a_margin_has_no_offsets_that_cancel() {
+        // eur = usd * rate to cents: usd = eur / rate only within 0.01, not
+        // `1 * (eur / rate + 112065) - 112065` (#487).
+        let mut seed = 11u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 3];
+        for _ in 0..60 {
+            let usd = (500.0 + next(90000)) / 100.0;
+            let rate = (8500.0 + next(1000)) / 10000.0;
+            let row = [usd, rate, (usd * rate * 100.0).round() / 100.0];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["usd", "rate", "eur"].map(String::from).to_vec(),
+            columns,
+            decimals: vec![Some(2), Some(4), Some(2)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let usd = explain_column(&table, 0, &config).expect("usd");
+        assert!(
+            usd.formula_text.starts_with("eur / rate"),
+            "{}",
+            usd.formula_text
+        );
+    }
+
+    #[test]
+    fn a_sum_of_two_terms_on_sixty_rows() {
+        // x = v0 * t + 0.5 * a * t^2 to cents, on 60 rows (#494).
+        let mut seed = 31u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let (t, v0, a) = (1.0 + next(40), next(200) / 10.0, (10.0 + next(190)) / 100.0);
+            let x = ((v0 * t + 0.5 * a * t * t) * 100.0).round() / 100.0;
+            for (col, v) in columns.iter_mut().zip([t, v0, a, x]) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["t", "v0", "a", "x"].map(String::from).to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(1), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(
+            found.iter().any(|d| d.matched == 60 && d.inputs.len() == 3),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_total_of_five_columns_of_a_few_values() {
+        // total = mon + tue + wed + thu + fri, hours of 0, 4, 6, 7.5, 8 or
+        // 9 (#501).
+        let mut seed = 41u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as usize
+        };
+        let hours = [0.0, 4.0, 6.0, 7.5, 8.0, 9.0];
+        let mut columns = vec![vec![]; 6];
+        for _ in 0..80 {
+            let days: Vec<f64> = (0..5).map(|_| hours[next(6)]).collect();
+            for (col, v) in columns.iter_mut().zip(&days) {
+                col.push(*v);
+            }
+            columns[5].push(days.iter().sum());
+        }
+        let table = Table {
+            names: ["mon", "tue", "wed", "thu", "fri", "total"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(1); 6],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(texts.contains(&"mon + tue + wed + thu + fri"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_weighted_grade_is_found_besides_an_average() {
+        // avg = (hw + midterm + final) / 3 blurs the search of grade =
+        // 0.2 * hw + 0.3 * midterm + 0.5 * final (#482).
+        let mut seed = 7u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let cents = |x: f64| (x * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 5];
+        for _ in 0..60 {
+            let (a, b, c) = (next(11), next(11), next(11));
+            let row = [
+                a,
+                b,
+                c,
+                cents((a + b + c) / 3.0),
+                cents(0.2 * a + 0.3 * b + 0.5 * c),
+            ];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["hw", "midterm", "final", "avg", "grade"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(0), Some(0), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<&str> = found.iter().map(|d| d.formula_text.as_str()).collect();
+        assert!(
+            texts.contains(&"0.2 * hw + 0.3 * midterm + 0.5 * final"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
     fn the_larger_of_two_columns_and_a_cap_are_found() {
         // winning = max(bid_a, bid_b), losing = min(bid_a, bid_b), paid =
         // min(claim, 500) (#440).
@@ -6229,6 +7472,210 @@ mod tests {
         assert_eq!(text(2), "max(bid_a, bid_b)");
         assert_eq!(text(3), "min(bid_a, bid_b)");
         assert_eq!(text(5), "min(claim, 500)");
+    }
+
+    #[test]
+    fn the_largest_of_four_columns_is_found() {
+        // best_q = max(q1, q2, q3, q4); year = q1 + q2 + q3 + q4 is never
+        // the largest (#512).
+        let mut seed = 9u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (100 + (seed >> 33) % 900) as f64
+        };
+        let mut columns = vec![vec![]; 6];
+        for _ in 0..60 {
+            let q = [next(), next(), next(), next()];
+            let row = [
+                q[0],
+                q[1],
+                q[2],
+                q[3],
+                q.iter().sum(),
+                q.iter().copied().fold(0.0, f64::max),
+            ];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["q1", "q2", "q3", "q4", "year", "best_q"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0); 6],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let best = found.iter().find(|d| d.target == 5).expect("best_q");
+        assert_eq!(best.formula_text, "max(q1, q2, q3, q4)");
+        assert_eq!(best.matched, 60);
+    }
+
+    #[test]
+    fn prices_in_three_currencies_come_from_one() {
+        // usd = 1.08 * eur, gbp = 0.86 * eur: no curve of the row number
+        // for gbp, and eur is the input (#524).
+        let mut seed = 12u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (100 + (seed >> 33) % 99_900) as f64 / 100.0
+        };
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 4];
+        for i in 0..60 {
+            let eur = next();
+            for (col, v) in
+                columns
+                    .iter_mut()
+                    .zip([f64::from(i), eur, round2(1.08 * eur), round2(0.86 * eur)])
+            {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["item", "eur", "usd", "gbp"].map(String::from).to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.as_str())
+        };
+        assert_eq!(text(3), Some("0.86 * eur"), "{found:?}");
+        // eur is at most usd turned around, one relation with it.
+        assert!(text(1).is_none_or(|t| t == "0.925926 * usd"), "{found:?}");
+    }
+
+    #[test]
+    fn no_unit_price_from_a_total_with_discounts_by_quantity() {
+        // total = qty * unit_price * (1 - discount_rate): unit_price =
+        // 1.111 * total / qty on some rows is that total turned around
+        // without the discount (#526).
+        let mut seed = 13u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..80 {
+            let qty = (1 + next(120)) as f64;
+            let price = (100 + next(4900)) as f64 / 100.0;
+            let d = if qty < 10.0 {
+                0.0
+            } else if qty < 50.0 {
+                0.05
+            } else {
+                0.1
+            };
+            let total = (qty * price * (1.0 - d) * 100.0).round() / 100.0;
+            for (col, v) in columns.iter_mut().zip([qty, price, d, total]) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["qty", "unit_price", "discount_rate", "total"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        assert!(!found.iter().any(|d| d.target == 1), "{found:?}");
+        assert!(found.iter().any(|d| d.target == 3 && d.matched == 80));
+    }
+
+    #[test]
+    fn the_diagonal_beside_an_area_and_a_perimeter() {
+        // diag = sqrt(width^2 + length^2), with area and perimeter of the
+        // same two in the table (#538).
+        let mut seed = 38u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 5];
+        for _ in 0..60 {
+            let w = round2(2.0 + 6.0 * next());
+            let l = round2(2.0 + 10.0 * next());
+            let row = [
+                w,
+                l,
+                round2(w * l),
+                round2(2.0 * (w + l)),
+                round2(w.hypot(l)),
+            ];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["width", "length", "area", "perimeter", "diag"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(2); 5],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let diag = found.iter().find(|d| d.target == 4).expect("diag");
+        assert_eq!(diag.formula_text, "sqrt(width^2 + length^2)");
+    }
+
+    #[test]
+    fn overtime_is_found_apart_from_the_pay() {
+        // pay = rate * (hours + 0.5 * overtime), overtime = max(hours - 40,
+        // 0): overtime is not the pay turned around, and hours no bent
+        // function of pay / rate (#511).
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..90 {
+            let hours = 20.0 + next(36);
+            let rate = 10.0 + next(3000) / 100.0;
+            let overtime = (hours - 40.0f64).max(0.0);
+            let pay = (rate * (hours.min(40.0) + 1.5 * overtime) * 100.0).round() / 100.0;
+            for (col, v) in columns.iter_mut().zip([hours, rate, overtime, pay]) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["hours", "rate", "overtime", "pay"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+        };
+        assert_eq!(text(2).as_deref(), Some("max(hours - 40, 0)"));
+        assert_eq!(text(0), None, "{found:?}");
+        assert!(text(3).is_some_and(|t| t.contains("overtime")));
     }
 
     #[test]
@@ -6308,10 +7755,7 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         assert!(found.iter().all(|d| d.target != 2));
         let d = found.iter().find(|d| d.target == 3).expect("Importe");
-        assert_eq!(
-            d.formula_text,
-            "0.01 * Unidades * Precio * (100 - Descuento)"
-        );
+        assert_eq!(d.formula_text, "Unidades * Precio * (1 - 0.01 * Descuento)");
         assert_eq!(d.matched, 60);
     }
 
@@ -6407,6 +7851,53 @@ mod tests {
             "principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))"
         );
         assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn a_distance_and_resistors_in_parallel_from_rounded_values() {
+        // sqrt(dx^2 + dy^2) and r1 * r2 / (r1 + r2), to 2 and 3 decimals:
+        // longer than the usual search, found by the one for few inputs.
+        let mut seed = 31u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let round = |v: f64, d: i32| (v * 10f64.powi(d)).round() / 10f64.powi(d);
+        let (mut a, mut b, mut c) = (vec![], vec![], vec![]);
+        let (mut p, mut q, mut r) = (vec![], vec![], vec![]);
+        for _ in 0..60 {
+            let (dx, dy) = ((1 + next(100)) as f64, (1 + next(100)) as f64);
+            a.push(dx);
+            b.push(dy);
+            c.push(round(dx.hypot(dy), 2));
+            let (r1, r2) = (
+                (100 + next(900)) as f64 / 100.0,
+                (100 + next(900)) as f64 / 100.0,
+            );
+            p.push(r1);
+            q.push(r2);
+            r.push(round(r1 * r2 / (r1 + r2), 3));
+        }
+        let hyp = Table {
+            names: ["dx", "dy", "distance"].map(String::from).to_vec(),
+            columns: vec![a, b, c],
+            decimals: vec![Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&hyp, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("distance");
+        assert_eq!(d.formula_text, "sqrt(dx^2 + dy^2)");
+        let parallel = Table {
+            names: ["r1", "r2", "r_parallel"].map(String::from).to_vec(),
+            columns: vec![p, q, r],
+            decimals: vec![Some(2), Some(2), Some(3)],
+            ..Table::default()
+        };
+        let found = scan(&parallel, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("r_parallel");
+        assert_eq!(d.formula_text, "r1 * r2 / (r1 + r2)");
     }
 
     #[test]

@@ -100,7 +100,10 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         let target = &cols[t];
         let k = target.values.len();
         let flag = !target.category && k == 2;
-        if !(flag || target.category && (2..=MAX_LABELS).contains(&k)) {
+        // A number of a few values set in tiers of another column (a
+        // shipping rate by bands of weight, #537).
+        let tiers = !target.category && (3..=MAX_LABELS).contains(&k);
+        if !(flag || tiers || target.category && (2..=MAX_LABELS).contains(&k)) {
             continue;
         }
         let y: Vec<Option<usize>> = table.columns[t].iter().map(|&v| target.key(v)).collect();
@@ -137,6 +140,17 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         if (0..cols.len())
             .any(|c| c != t && (target.category || cols[c].distinct > 2) && ctx.one_to_one(c))
         {
+            continue;
+        }
+        if tiers {
+            // Only exact cuts of one column of many values: a few numbers
+            // also follow any column by chance, or as codes.
+            let rule = (0..cols.len())
+                .filter(|&c| c != t && !excluded.contains(&c) && cols[c].distinct > MAX_KEYS)
+                .filter_map(|c| ctx.thresholds(c, None))
+                .filter(|r| r.wrong.is_empty())
+                .find_map(|r| ctx.accept(r));
+            out.extend(rule);
             continue;
         }
         let rule = ctx
@@ -292,6 +306,11 @@ impl Ctx<'_> {
 
     /// Keeps `rule` if it holds on enough rows.
     fn accept(&self, rule: Rule) -> Option<Rule> {
+        self.accept_from(rule, MIN_ROWS_TWO)
+    }
+
+    /// [`Ctx::accept`] with the rows a rule on two columns needs.
+    fn accept_from(&self, rule: Rule, min_rows_two: usize) -> Option<Rule> {
         let mut counts = vec![0usize; self.k];
         for (r, y) in self.y.iter().enumerate() {
             if let Some(c) = y {
@@ -306,7 +325,7 @@ impl Ctx<'_> {
         if two && !rule.wrong.is_empty() {
             return None;
         }
-        let min_rows = if two { MIN_ROWS_TWO } else { MIN_ROWS };
+        let min_rows = if two { min_rows_two } else { MIN_ROWS };
         (rule.checked >= min_rows
             && rarest >= MIN_CLASS
             && rule.wrong.len() <= self.allowed(rule.checked, rarest))
@@ -762,7 +781,9 @@ impl Ctx<'_> {
                 }
             }
         }
-        self.accept(best?)
+        // `a > b` has nothing to tune, unlike two thresholds: it needs
+        // no more rows than a rule on one column (#486).
+        self.accept_from(best?, MIN_ROWS)
     }
 
     /// Whether the sign of `d` goes with the flag on nearly all of a few
@@ -1158,6 +1179,32 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_set_by_comparing_two_columns_on_a_few_rows() {
+        // reorder = 1 when demand > stock, on 60 rows (#486).
+        let mut seed = 4u64;
+        let (mut demand, mut stock) = (vec![], vec![]);
+        for _ in 0..60 {
+            demand.push((1.0 + 200.0 * lcg(&mut seed)).round() + 0.5);
+            stock.push((500.0 * lcg(&mut seed)).round());
+        }
+        let reorder: Vec<f64> = demand
+            .iter()
+            .zip(&stock)
+            .map(|(d, s)| f64::from(u8::from(d > s)))
+            .collect();
+        let t = table(
+            &["demand", "stock", "reorder"],
+            vec![demand, stock, reorder],
+            vec![None, None, None],
+        );
+        assert!(
+            texts(&t).contains(&"reorder = 1 when demand >= stock, else 0".to_string()),
+            "{:?}",
+            texts(&t)
+        );
+    }
+
+    #[test]
     fn a_flag_set_by_a_remainder() {
         let n: Vec<f64> = (0..60).map(|i| ((i * 37 + 11) % 1000) as f64).collect();
         let odd: Vec<f64> = n.iter().map(|v| v % 2.0).collect();
@@ -1306,6 +1353,39 @@ mod tests {
             .collect();
         let t = table(&["a", "b", "c", "d", "e"], cols, vec![None; 5]);
         assert!(texts(&t).is_empty(), "{:?}", texts(&t));
+    }
+
+    #[test]
+    fn a_rate_in_bands_of_weight() {
+        // shipping = 4.5 up to 1 kg, 7.9 up to 5, 12.5 up to 10, else 19.9
+        // (#537).
+        let mut seed = 5u64;
+        let (mut weight, mut rate) = (Vec::new(), Vec::new());
+        for i in 0..80 {
+            let (lo, hi) = [(0.1, 1.0), (1.0, 5.0), (5.0, 10.0), (10.0, 30.0)][i % 4];
+            let w = ((lo + (hi - lo) * lcg(&mut seed)) * 10.0f64).round() / 10.0;
+            weight.push(w);
+            rate.push(if w <= 1.0 {
+                4.5
+            } else if w <= 5.0 {
+                7.9
+            } else if w <= 10.0 {
+                12.5
+            } else {
+                19.9
+            });
+        }
+        let t = table(
+            &["weight", "shipping"],
+            vec![weight, rate],
+            vec![None, None],
+        );
+        let rules = find_rules(&t, &[]);
+        let rule = rules.iter().find(|r| r.column == 1).expect("a rule");
+        assert!(rule.text.starts_with("4.5 when weight < "), "{}", rule.text);
+        assert!(rule.wrong.is_empty());
+        // Nor the other way around: a weight of 60 values has no rule.
+        assert!(!rules.iter().any(|r| r.column == 0));
     }
 
     #[test]

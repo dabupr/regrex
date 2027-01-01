@@ -62,19 +62,33 @@ pub(crate) fn explain_by_steps_in(
     {
         return None;
     }
-    let candidates: Vec<usize> = (0..table.columns.len())
-        .filter(|&c| {
-            c != target
-                && c != order.column
-                && !skip.get(c).copied().unwrap_or(false)
-                && !table.is_category(c)
-                && profile.columns[c].role == Role::Measurement
-                && profile.columns[c].distinct >= 3
-        })
-        .collect();
+    let candidates_with = |skipped: bool| -> Vec<usize> {
+        (0..table.columns.len())
+            .filter(|&c| {
+                c != target
+                    && c != order.column
+                    && skipped == skip.get(c).copied().unwrap_or(false)
+                    && !table.is_category(c)
+                    && profile.columns[c].role == Role::Measurement
+                    && profile.columns[c].distinct >= 3
+            })
+            .collect()
+    };
+    let candidates = candidates_with(false);
     let steps = steps(table, order);
+    // A column left out as a copy of another (`principal = 300 -
+    // interest`) may be the one a running total adds: `balance = previous
+    // balance - principal` (#502).
+    let copies = candidates_with(true);
+    let with_copies = || {
+        (!copies.is_empty())
+            .then(|| running_total(table, target, &copies, &steps, config))
+            .flatten()
+    };
     distance(table, target, &candidates, &steps, config)
         .or_else(|| running_total(table, target, &candidates, &steps, config))
+        .or_else(with_copies)
+        .or_else(|| running_total_per_label(table, target, &candidates, order, profile, config))
         .or_else(|| change(table, target, &candidates, &steps, config))
         .or_else(|| window(table, target, &candidates, order, config))
         .or_else(|| count_so_far(table, target, order, config))
@@ -161,14 +175,10 @@ fn count_steps(
             .all(|&c| table.columns[c][a].is_finite() && table.columns[c][b].is_finite())
     };
     let stride = (steps.len() / SAMPLE_STEPS).max(1);
-    let (n, ok) = steps
-        .iter()
-        .step_by(stride)
-        .filter(|s| known(s))
-        .fold((0, 0), |(n, ok), &(a, b)| {
-            (n + 1, ok + holds(a, b) as usize)
-        });
     // A sample can be unlucky; ask a little less of it.
+    let (n, ok) = sample_steps(steps, stride, min_match - 0.05, |s| {
+        known(s).then(|| holds(s.0, s.1))
+    })?;
     if n < MIN_STRETCH || (ok as f64) < (min_match - 0.05) * n as f64 {
         return None;
     }
@@ -182,6 +192,32 @@ fn count_steps(
     }
     let checked = rows.len() + failed.len();
     ((rows.len() as f64) >= min_match * checked as f64).then_some((rows, failed))
+}
+
+/// How many of every `stride`-th step are known (`check` gives `Some`)
+/// and how many of those hold (`Some(true)`), or `None` as soon as so many
+/// fail that fewer than `need` of them can hold, whatever the rest give.
+fn sample_steps(
+    steps: &[(usize, usize)],
+    stride: usize,
+    need: f64,
+    mut check: impl FnMut(&(usize, usize)) -> Option<bool>,
+) -> Option<(usize, usize)> {
+    let sampled = steps.len().div_ceil(stride);
+    // At most `sampled` steps are known: more failures than a share
+    // `1 - need` of them rules out the share `need` holding.
+    let most_failed = (1.0 - need) * sampled as f64;
+    let (mut n, mut ok) = (0, 0);
+    for s in steps.iter().step_by(stride) {
+        if let Some(held) = check(s) {
+            n += 1;
+            ok += held as usize;
+            if (n - ok) as f64 > most_failed {
+                return None;
+            }
+        }
+    }
+    Some((n, ok))
 }
 
 /// Each step of `target` is the distance between consecutive points of
@@ -302,16 +338,13 @@ fn whole_distance_rows(
     // Most columns are ruled out on a sample of single steps first: each
     // step must be the distance to within the chainage's rounding.
     let stride = (steps.len() / SAMPLE_STEPS).max(1);
-    let (n, ok) = steps
-        .iter()
-        .step_by(stride)
-        .filter(|&&(a, b)| known(a) && known(b))
-        .fold((0, 0), |(n, ok), &(a, b)| {
+    let (n, ok) = sample_steps(steps, stride, config.min_match - 0.05, |&(a, b)| {
+        (known(a) && known(b)).then(|| {
             // Points that stay put prove nothing.
             let dt = (t[b] - t[a]).abs();
-            let near = dt >= 1.0 && (dt - step_distance(a, b)).abs() <= 1.0 + coords;
-            (n + 1, ok + near as usize)
-        });
+            dt >= 1.0 && (dt - step_distance(a, b)).abs() <= 1.0 + coords
+        })
+    })?;
     if n < MIN_STRETCH || (ok as f64) < (config.min_match - 0.05) * n as f64 {
         return None;
     }
@@ -367,19 +400,28 @@ fn running_total(
     let mut best: Option<Found> = None;
     for &c in candidates {
         let x = &table.columns[c];
-        let Some((rows, failed)) = running_total_of(
-            table,
-            target,
-            &[c],
-            &|r| x[r],
-            rounding(table, c),
-            steps,
-            config,
-        ) else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
-            best = Some((names[c].clone(), vec![c], rows, failed));
+        // What is added, or taken away (`balance = previous balance -
+        // principal`, #502).
+        for sign in [1.0, -1.0] {
+            let Some((rows, failed)) = running_total_of(
+                table,
+                target,
+                &[c],
+                &|r| sign * x[r],
+                rounding(table, c),
+                steps,
+                config,
+            ) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                let text = if sign > 0.0 {
+                    names[c].clone()
+                } else {
+                    format!("-{}", names[c])
+                };
+                best = Some((text, vec![c], rows, failed));
+            }
         }
     }
     // One column times a constant step (`velocity = previous velocity + 0.5
@@ -408,7 +450,7 @@ fn running_total(
             else {
                 continue;
             };
-            if !k.is_finite() || k == 0.0 || k.abs() == 1.0 {
+            if !k.is_finite() || k == 0.0 || (k.abs() - 1.0).abs() < 1e-6 {
                 continue;
             }
             let Some((rows, failed)) = running_total_of(
@@ -430,19 +472,30 @@ fn running_total(
     }
     // Two columns: what comes in and what goes out (`stock = previous stock
     // + received - shipped`).
-    if best.is_none() && candidates.len() <= MAX_PAIR_CANDIDATES {
+    // Also when one column holds only on the rows where the other is blank.
+    let few = |b: &Found| 2 * b.2.len() < steps.len();
+    if best.as_ref().is_none_or(few) && candidates.len() <= MAX_PAIR_CANDIDATES {
         for (i, &a) in candidates.iter().enumerate() {
             for &b in &candidates[i + 1..] {
                 let (xa, xb) = (&table.columns[a], &table.columns[b]);
+                // Debit and credit in two columns, each blank where the
+                // other has the amount (#473): a blank adds nothing.
+                let blank_is_zero = blank_for_zero(xa) && blank_for_zero(xb);
+                let (va, vb) = if blank_is_zero {
+                    (zero_for_blank(xa), zero_for_blank(xb))
+                } else {
+                    (xa.clone(), xb.clone())
+                };
+                let read: &[usize] = if blank_is_zero { &[] } else { &[a, b] };
                 let tol = rounding(table, a) + rounding(table, b);
                 let forms: [(String, &dyn Fn(usize) -> f64); 3] = [
-                    (format!("{} + {}", names[a], names[b]), &|r| xa[r] + xb[r]),
-                    (format!("{} - {}", names[a], names[b]), &|r| xa[r] - xb[r]),
-                    (format!("{} - {}", names[b], names[a]), &|r| xb[r] - xa[r]),
+                    (format!("{} + {}", names[a], names[b]), &|r| va[r] + vb[r]),
+                    (format!("{} - {}", names[a], names[b]), &|r| va[r] - vb[r]),
+                    (format!("{} - {}", names[b], names[a]), &|r| vb[r] - va[r]),
                 ];
                 for (text, value) in forms {
                     let Some((rows, failed)) =
-                        running_total_of(table, target, &[a, b], value, tol, steps, config)
+                        running_total_of(table, target, read, value, tol, steps, config)
                     else {
                         continue;
                     };
@@ -454,13 +507,97 @@ fn running_total(
         }
     }
     let (text, inputs, rows, failed) = best?;
+    let added = match text.strip_prefix('-') {
+        Some(taken) => format!("- {taken}"),
+        None => format!("+ {text}"),
+    };
     Some(derived(
         target,
-        format!("previous {} + {}", names[target], text),
+        format!("previous {} {added}", names[target]),
         inputs,
         rows,
         failed,
     ))
+}
+
+/// A column whose blanks stand for zero: it has blanks, no zeros, and
+/// numbers on at least a few rows.
+fn blank_for_zero(x: &[f64]) -> bool {
+    let blanks = x.iter().filter(|v| v.is_nan()).count();
+    let numbers = x.iter().filter(|v| v.is_finite()).count();
+    blanks > 0 && numbers >= MIN_STRETCH && !x.contains(&0.0)
+}
+
+/// The column with its blanks read as zero.
+fn zero_for_blank(x: &[f64]) -> Vec<f64> {
+    x.iter()
+        .map(|&v| if v.is_nan() { 0.0 } else { v })
+        .collect()
+}
+
+/// Labels a column may have for [`running_total_per_label`].
+const MAX_RUNNING_LABELS: usize = 20;
+
+/// A running total kept apart for each label of a column, the rows of the
+/// labels mixed: `region_total = previous region_total of the same region
+/// + units` (#490).
+fn running_total_per_label(
+    table: &Table,
+    target: usize,
+    candidates: &[usize],
+    order: &Order,
+    profile: &Profile,
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let x = &table.columns[order.column];
+    let labels = (0..table.columns.len()).filter(|&g| {
+        g != target
+            && g != order.column
+            && profile.columns.get(g).is_some_and(|p| {
+                (2..=MAX_RUNNING_LABELS).contains(&p.distinct)
+                    && (table.is_category(g)
+                        || matches!(p.role, Role::Flag | Role::Regime | Role::Code))
+            })
+    });
+    for g in labels {
+        let col = &table.columns[g];
+        let mut last: std::collections::HashMap<(usize, u64), usize> = Default::default();
+        let mut steps = Vec::new();
+        for &r in &order.sorted {
+            if !col[r].is_finite() {
+                continue;
+            }
+            let key = (order.group_of[r], col[r].to_bits());
+            if let Some(&a) = last.get(&key) {
+                if x[r] > x[a] {
+                    steps.push((a, r));
+                }
+            }
+            last.insert(key, r);
+        }
+        // Only when the labels are mixed: in runs, the plain running total
+        // already sees them apart.
+        let adjacent = order
+            .sorted
+            .windows(2)
+            .filter(|w| col[w[0]] == col[w[1]])
+            .count();
+        if adjacent == order.sorted.len().saturating_sub(1) {
+            continue;
+        }
+        let others: Vec<usize> = candidates.iter().copied().filter(|&c| c != g).collect();
+        if let Some(mut d) = running_total(table, target, &others, &steps, config) {
+            let name = &table.names[target];
+            d.formula_text = d.formula_text.replacen(
+                &format!("previous {name}"),
+                &format!("previous {name} of the same {}", table.names[g]),
+                1,
+            );
+            d.inputs.push(g);
+            return Some(d);
+        }
+    }
+    None
 }
 
 /// Most candidate columns for which [`running_total`] tries pairs.
@@ -1485,6 +1622,84 @@ mod tests {
         );
         let d = explain(&t, "stock").expect("stock");
         assert_eq!(d.formula_text, "previous stock + received - shipped");
+    }
+
+    #[test]
+    fn a_running_total_per_label_with_the_rows_mixed() {
+        // region_total = previous region_total of the same region + units
+        // (#490).
+        let mut seed = 23u64;
+        let (mut row, mut region, mut units, mut total) = (vec![], vec![], vec![], vec![]);
+        let mut sums = [0.0; 2];
+        for i in 0..60 {
+            let g = usize::from(lcg(&mut seed, 2) > 0.0);
+            let u = 1.0 + lcg(&mut seed, 50);
+            sums[g] += u;
+            row.push(i as f64);
+            region.push(g as f64);
+            units.push(u);
+            total.push(sums[g]);
+        }
+        let t = table(
+            &["row", "region", "units", "region_total"],
+            vec![row, region, units, total],
+            vec![Some(0); 4],
+        );
+        let d = explain(&t, "region_total").expect("region_total");
+        assert_eq!(
+            d.formula_text,
+            "previous region_total of the same region + units"
+        );
+    }
+
+    #[test]
+    fn a_balance_that_goes_down_by_a_column() {
+        // balance = previous balance - principal, principal = 300 -
+        // interest (#502).
+        let (mut month, mut interest, mut principal, mut balance) =
+            (vec![], vec![], vec![], vec![]);
+        let mut b: f64 = 10000.0;
+        for i in 0..80 {
+            let int = round(b * 0.01, 2);
+            let p = round(300.0 - int, 2);
+            b = round(b - p, 2);
+            month.push(i as f64);
+            interest.push(int);
+            principal.push(p);
+            balance.push(b);
+        }
+        let t = table(
+            &["month", "interest", "principal", "balance"],
+            vec![month, interest, principal, balance],
+            vec![Some(0), Some(2), Some(2), Some(2)],
+        );
+        let d = explain(&t, "balance").expect("balance");
+        assert_eq!(d.formula_text, "previous balance - principal");
+    }
+
+    #[test]
+    fn a_balance_from_debit_and_credit_left_blank() {
+        // balance = previous balance + credit - debit, with the debit blank
+        // on a credit row and the credit blank on a debit row (#473).
+        let mut seed = 11u64;
+        let (mut day, mut debit, mut credit, mut balance) = (vec![], vec![], vec![], vec![]);
+        let mut b = 1000.0;
+        for i in 0..50 {
+            let amount = round(1.0 + lcg(&mut seed, 30000) / 100.0, 2);
+            let pay = lcg(&mut seed, 3) > 0.0;
+            b = round(b + if pay { -amount } else { amount }, 2);
+            day.push(i as f64);
+            debit.push(if pay { amount } else { f64::NAN });
+            credit.push(if pay { f64::NAN } else { amount });
+            balance.push(b);
+        }
+        let t = table(
+            &["day", "debit", "credit", "balance"],
+            vec![day, debit, credit, balance],
+            vec![Some(0), Some(2), Some(2), Some(2)],
+        );
+        let d = explain(&t, "balance").expect("balance");
+        assert_eq!(d.formula_text, "previous balance + credit - debit");
     }
 
     #[test]
