@@ -361,60 +361,114 @@ fn running_total(
     steps: &[(usize, usize)],
     config: &ScanConfig,
 ) -> Option<DerivedColumn> {
-    let t = &table.columns[target];
-    let mut best: Option<(usize, Vec<usize>, Vec<usize>)> = None;
+    let names = &table.names;
+    // (text of what is added, columns read, rows that hold, rows that don't)
+    type Found = (String, Vec<usize>, Vec<usize>, Vec<usize>);
+    let mut best: Option<Found> = None;
     for &c in candidates {
         let x = &table.columns[c];
-        let tol = 2.0 * rounding(table, target) + rounding(table, c);
-        // A step within the rounding says nothing about the column added,
-        // but one that is small on both sides follows it too (a deposit of
-        // -1, #386).
-        let small = |a: usize, b: usize| x[b].abs() <= tol && (t[b] - t[a]).abs() <= tol;
-        let holds = |a: usize, b: usize| {
-            let dt = t[b] - t[a];
-            (x[b].abs() > tol || small(a, b)) && (dt - x[b]).abs() <= tol.max(1e-9 * dt.abs())
-        };
-        let Some((rows, checked)) =
-            count_steps(table, &[target, c], steps, config.min_match, holds)
-        else {
+        let Some((rows, failed)) = running_total_of(
+            table,
+            target,
+            &[c],
+            &|r| x[r],
+            rounding(table, c),
+            steps,
+            config,
+        ) else {
             continue;
         };
-        // Most of the steps that hold must say something.
-        let mut held = vec![false; t.len()];
-        for &r in &rows {
-            held[r] = true;
-        }
-        let telling = steps
-            .iter()
-            .filter(|&&(a, b)| held[b] && !small(a, b))
-            .count();
-        if 2 * telling < rows.len() {
-            continue;
-        }
-        // Steps the column added must vary by more than the tolerance: a
-        // row number grows by 1 a row, which any column between 0 and 2
-        // "adds" within the rounding (`id = previous id + height_m`, #429).
-        let (lo, hi) = rows
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
-                (lo.min(x[r]), hi.max(x[r]))
-            });
-        if hi - lo <= 2.0 * tol {
-            continue;
-        }
-        if best.as_ref().is_none_or(|b| rows.len() > b.1.len()) {
-            best = Some((c, rows, checked));
+        if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+            best = Some((names[c].clone(), vec![c], rows, failed));
         }
     }
-    let (c, rows, checked) = best?;
-    let names = &table.names;
+    // Two columns: what comes in and what goes out (`stock = previous stock
+    // + received - shipped`).
+    if best.is_none() && candidates.len() <= MAX_PAIR_CANDIDATES {
+        for (i, &a) in candidates.iter().enumerate() {
+            for &b in &candidates[i + 1..] {
+                let (xa, xb) = (&table.columns[a], &table.columns[b]);
+                let tol = rounding(table, a) + rounding(table, b);
+                let forms: [(String, &dyn Fn(usize) -> f64); 3] = [
+                    (format!("{} + {}", names[a], names[b]), &|r| xa[r] + xb[r]),
+                    (format!("{} - {}", names[a], names[b]), &|r| xa[r] - xb[r]),
+                    (format!("{} - {}", names[b], names[a]), &|r| xb[r] - xa[r]),
+                ];
+                for (text, value) in forms {
+                    let Some((rows, failed)) =
+                        running_total_of(table, target, &[a, b], value, tol, steps, config)
+                    else {
+                        continue;
+                    };
+                    if best.as_ref().is_none_or(|bst| rows.len() > bst.2.len()) {
+                        best = Some((text, vec![a, b], rows, failed));
+                    }
+                }
+            }
+        }
+    }
+    let (text, inputs, rows, failed) = best?;
     Some(derived(
         target,
-        format!("previous {} + {}", names[target], names[c]),
-        vec![c],
+        format!("previous {} + {}", names[target], text),
+        inputs,
         rows,
-        checked,
+        failed,
     ))
+}
+
+/// Most candidate columns for which [`running_total`] tries pairs.
+const MAX_PAIR_CANDIDATES: usize = 12;
+
+/// The rows where `target` is the row before plus `value`, and those where
+/// it is not, when it holds on enough steps that say something.
+fn running_total_of(
+    table: &Table,
+    target: usize,
+    cols: &[usize],
+    value: &dyn Fn(usize) -> f64,
+    value_rounding: f64,
+    steps: &[(usize, usize)],
+    config: &ScanConfig,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let t = &table.columns[target];
+    let tol = 2.0 * rounding(table, target) + value_rounding;
+    // A step within the rounding says nothing about the column added,
+    // but one that is small on both sides follows it too (a deposit of
+    // -1, #386).
+    let small = |a: usize, b: usize| value(b).abs() <= tol && (t[b] - t[a]).abs() <= tol;
+    let holds = |a: usize, b: usize| {
+        let dt = t[b] - t[a];
+        let v = value(b);
+        (v.abs() > tol || small(a, b)) && (dt - v).abs() <= tol.max(1e-9 * dt.abs())
+    };
+    let mut all = vec![target];
+    all.extend_from_slice(cols);
+    let (rows, failed) = count_steps(table, &all, steps, config.min_match, holds)?;
+    // Most of the steps that hold must say something.
+    let mut held = vec![false; t.len()];
+    for &r in &rows {
+        held[r] = true;
+    }
+    let telling = steps
+        .iter()
+        .filter(|&&(a, b)| held[b] && !small(a, b))
+        .count();
+    if 2 * telling < rows.len() {
+        return None;
+    }
+    // Steps the column added must vary by more than the tolerance: a
+    // row number grows by 1 a row, which any column between 0 and 2
+    // "adds" within the rounding (`id = previous id + height_m`, #429).
+    let (lo, hi) = rows
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+            (lo.min(value(r)), hi.max(value(r)))
+        });
+    if hi - lo <= 2.0 * tol {
+        return None;
+    }
+    Some((rows, failed))
 }
 
 /// Ways a column can change from the row before: the text of the formula
@@ -1363,6 +1417,28 @@ mod tests {
         let d = rank(&t, 2, &ScanConfig::default(), &profile, &[]).expect("place");
         assert_eq!(d.formula_text, "rank of points, largest first");
         assert_eq!(d.matched, 40);
+    }
+
+    #[test]
+    fn stock_from_what_comes_in_and_goes_out() {
+        let mut seed = 4u64;
+        let (mut day, mut received, mut shipped, mut stock) = (vec![], vec![], vec![], vec![]);
+        let mut s = 100.0;
+        for i in 0..80 {
+            let (a, b) = (lcg(&mut seed, 21), lcg(&mut seed, 21));
+            s += a - b;
+            day.push(i as f64 + 1.0);
+            received.push(a);
+            shipped.push(b);
+            stock.push(s);
+        }
+        let t = table(
+            &["day", "received", "shipped", "stock"],
+            vec![day, received, shipped, stock],
+            vec![Some(0); 4],
+        );
+        let d = explain(&t, "stock").expect("stock");
+        assert_eq!(d.formula_text, "previous stock + received - shipped");
     }
 
     #[test]
