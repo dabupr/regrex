@@ -3229,7 +3229,7 @@ pub(crate) fn matching_rows(
     if let Some(matched) = matching_rows_compiled(formula, table, rows, y, tolerance) {
         return matched;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     rows.iter()
         .copied()
@@ -3241,7 +3241,13 @@ pub(crate) fn matching_rows(
             // An exact check (no tolerance) takes no rounding of the inputs.
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
-                t => t + inputs,
+                t => {
+                    t + if scaled {
+                        inputs.min(SCALED_ROUNDING * t)
+                    } else {
+                        inputs
+                    }
+                }
             };
             pred.is_finite() && (pred - y[r]).abs() <= allowed
         })
@@ -3261,7 +3267,7 @@ fn count_matching(
     if let Some(counted) = count_matching_compiled(formula, table, rows, y, tolerance, need) {
         return counted;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
     let mut matched = 0;
     for (i, &r) in rows.iter().enumerate() {
@@ -3274,7 +3280,13 @@ fn count_matching(
         let pred = formula.eval_row(&row_values, &[]);
         let allowed = match tolerance(r) {
             0.0 => 0.0,
-            t => t + inputs,
+            t => {
+                t + if scaled {
+                    inputs.min(SCALED_ROUNDING * t)
+                } else {
+                    inputs
+                }
+            }
         };
         if pred.is_finite() && (pred - y[r]).abs() <= allowed {
             matched += 1;
@@ -3366,21 +3378,29 @@ fn restates_a_sum(formula: &Expr) -> bool {
 
 /// How far the rounding of its inputs can move a sum or difference: `a + b`,
 /// with `a` and `b` given to 3 decimals, can be off by 0.001 from the sum
-/// of the values before rounding (`c`, rounded to 3 decimals itself). Zero
-/// for any other formula, whose rounding is taken in by the column's own,
+/// of the values before rounding (`c`, rounded to 3 decimals itself), and
+/// a unit conversion `k * a + c` by `k` times `a`'s rounding (the second
+/// value is then true, see [`SCALED_ROUNDING`]). Zero for any other formula, whose rounding is taken in by the column's own,
 /// and for whole-number inputs.
-fn input_rounding(formula: &Expr, table: &Table) -> f64 {
+fn input_rounding(formula: &Expr, table: &Table) -> (f64, bool) {
     // Only plain sums and differences of two columns: a fitted coefficient
     // can take in the rounding itself, and would let a loose fit through,
     // and the rounding of three or more columns to one decimal (iris) is
     // enough for chance sums to hold on half the rows.
     let Some(found) = linear_coefficients(formula) else {
-        return 0.0;
+        return (0.0, false);
     };
-    if found.len() != 2 || found.iter().any(|&(_, w)| w.abs() != 1.0) {
-        return 0.0;
+    // Or one column times a short number (a unit conversion, `1.8 *
+    // temp_c + 32`, #445): the rounding of the reading, scaled.
+    let conversion = found.len() == 1
+        && !(0.95..=1.05).contains(&found[0].1.abs())
+        && found[0].1 != 0.0
+        && crate::expr::constant_complexity(found[0].1) == 1
+        && constants_are_short(formula);
+    if !conversion && (found.len() != 2 || found.iter().any(|&(_, w)| w.abs() != 1.0)) {
+        return (0.0, false);
     }
-    found
+    let amount = found
         .iter()
         .map(|&(c, w)| {
             table
@@ -3392,7 +3412,25 @@ fn input_rounding(formula: &Expr, table: &Table) -> f64 {
                 .filter(|&d| d > 0)
                 .map_or(0.0, |d| w.abs() * 0.5 * 10f64.powi(-(d as i32)))
         })
-        .sum()
+        .sum();
+    (amount, conversion)
+}
+
+/// How many times the target's own rounding the scaled rounding of a
+/// converted reading may add (#445): a coarse reading scaled up (`2000 *
+/// km` with km to 2 decimals) would hide real exceptions.
+const SCALED_ROUNDING: f64 = 2.0;
+
+/// Whether every number in the formula has at most two significant
+/// digits (or is `π` or `e`).
+fn constants_are_short(formula: &Expr) -> bool {
+    match formula {
+        Expr::Const(c) => crate::expr::constant_complexity(*c) == 1,
+        Expr::Var(_) => true,
+        Expr::Param(_) => false,
+        Expr::Unary(_, a) => constants_are_short(a),
+        Expr::Binary(_, a, b) => constants_are_short(a) && constants_are_short(b),
+    }
 }
 
 /// [`count_matching`] with the compiled formula, a block of rows at a
@@ -3409,7 +3447,7 @@ fn count_matching_compiled(
     if rows.len() < COMPILED_MATCH_ROWS {
         return None;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let (mut matched, mut seen) = (0, 0);
     let mut enough = true;
     predictions_in_blocks(formula, table, rows, |block, predicted| {
@@ -3420,7 +3458,13 @@ fn count_matching_compiled(
         for (&r, &pred) in block.iter().zip(predicted) {
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
-                t => t + inputs,
+                t => {
+                    t + if scaled {
+                        inputs.min(SCALED_ROUNDING * t)
+                    } else {
+                        inputs
+                    }
+                }
             };
             if pred.is_finite() && (pred - y[r]).abs() <= allowed {
                 matched += 1;
@@ -3444,13 +3488,19 @@ fn matching_rows_compiled(
     if rows.len() < COMPILED_MATCH_ROWS {
         return None;
     }
-    let inputs = input_rounding(formula, table);
+    let (inputs, scaled) = input_rounding(formula, table);
     let mut matched = Vec::new();
     predictions_in_blocks(formula, table, rows, |block, predicted| {
         for (&r, &pred) in block.iter().zip(predicted) {
             let allowed = match tolerance(r) {
                 0.0 => 0.0,
-                t => t + inputs,
+                t => {
+                    t + if scaled {
+                        inputs.min(SCALED_ROUNDING * t)
+                    } else {
+                        inputs
+                    }
+                }
             };
             if pred.is_finite() && (pred - y[r]).abs() <= allowed {
                 matched.push(r);
@@ -5646,6 +5696,51 @@ mod tests {
         assert_eq!(text(2), "max(bid_a, bid_b)");
         assert_eq!(text(3), "min(bid_a, bid_b)");
         assert_eq!(text(5), "min(claim, 500)");
+    }
+
+    #[test]
+    fn unit_conversions_of_rounded_readings_are_found() {
+        // temp_f = round(1.8 * t + 32, 1) from temp_c = round(t, 1): the
+        // reading's rounding, times 1.8, is more than temp_f's own (#445).
+        let mut seed = 30u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let round = |v: f64, d: i32| (v * 10f64.powi(d)).round() / 10f64.powi(d);
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..300 {
+            let (v, t) = (40.0 * next(), -5.0 + 40.0 * next());
+            let row = [
+                round(v, 2),
+                round(3.6 * v, 1),
+                round(t, 1),
+                round(1.8 * t + 32.0, 1),
+            ];
+            for (c, x) in columns.iter_mut().zip(row) {
+                c.push(x);
+            }
+        }
+        let table = Table {
+            names: ["speed_ms", "speed_kmh", "temp_c", "temp_f"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(2), Some(1), Some(1), Some(1)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| (d.formula_text.clone(), d.matched))
+                .unwrap_or_default()
+        };
+        assert_eq!(text(1), ("3.6 * speed_ms".to_string(), 300));
+        assert_eq!(text(3), ("1.8 * temp_c + 32".to_string(), 300));
     }
 
     #[test]
