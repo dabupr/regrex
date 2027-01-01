@@ -205,11 +205,69 @@ pub fn open_any(
             }
             continue;
         }
-        let index = column_index(&loaded.table, name)?;
+        // A text column, left out of the numbers already, is ignored
+        // without an error: the caller need not know which columns were
+        // read as numbers.
+        if find_exact(&loaded.table, name).is_none()
+            && loaded
+                .header
+                .iter()
+                .any(|h| h.trim().eq_ignore_ascii_case(name.trim()))
+        {
+            continue;
+        }
+        let index = column_index(&loaded.table, name).map_err(|_| {
+            let header: Vec<String> = loaded.header.iter().map(|h| h.trim().to_string()).collect();
+            let guess = crate::own_formula::likely_column(name, &header)
+                .map(|c| format!("; did you mean {c:?}?"))
+                .unwrap_or_default();
+            format!(
+                "cannot ignore {name:?}: the table has no column by that name{guess} (columns: {})",
+                header.join(", ")
+            )
+        })?;
         loaded.table.remove_column(index);
+    }
+    // An ignored column is no category, free text or column read as
+    // numbers in the report: it is ignored, and said so.
+    if !ignore.is_empty() {
+        let is_ignored = |column: &str| {
+            let bare = column.split('#').next().unwrap_or(column);
+            ignore
+                .iter()
+                .any(|i| i.eq_ignore_ascii_case(column) || i.eq_ignore_ascii_case(bare))
+        };
+        loaded.skipped.retain(|c| !is_ignored(c));
+        loaded.categories.retain(|c| !is_ignored(c));
+        loaded.converted.retain(|(c, _)| !is_ignored(c));
+        loaded.ignored = ignore.to_vec();
+    }
+    // The first sheet is a cover, a summary or a list of customers with an
+    // ID: with fewer than the two numeric columns a formula needs, the
+    // first sheet that has them is the table (as the web app opens it).
+    // Numbers read out of codes (`c12` as `name#num`) don't count.
+    let numeric = |l: &Loaded| l.table.names.iter().filter(|n| !n.contains('#')).count();
+    if sheet.is_none() && numeric(&loaded) < 2 && loaded.sheets.len() > 1 {
+        let mut with_numbers = loaded.sheets[1..].iter().filter_map(|name| {
+            open_any(path, Some(name), with, ignore)
+                .ok()
+                .filter(|o| numeric(&o.loaded) >= 2)
+                .map(|o| (name, o))
+        });
+        if let Some((name, mut found)) = with_numbers.next() {
+            found.loaded.sheet_read = Some(name.clone());
+            found.loaded.sheet = Some(name.clone());
+            return Ok(found);
+        }
     }
     if loaded.rows.is_empty() && !loaded.header.is_empty() {
         return Err("the file has column names but no rows of data".into());
+    }
+    if loaded.sheets.len() > 1 {
+        loaded.sheet = match sheet {
+            Some(asked) => crate::pick_sheet(&loaded.sheets, asked, "sheet", "the file").ok(),
+            None => loaded.sheets.first().cloned(),
+        };
     }
     Ok(Opened { loaded, joined })
 }
@@ -234,7 +292,7 @@ pub fn check_sheet(path: &Path, sheet: Option<&str>) -> Result<(), String> {
         .to_ascii_lowercase();
     let kind = match ext.as_str() {
         "csv" | "tsv" | "txt" => "a CSV file",
-        "json" | "ndjson" | "jsonl" => "a JSON file",
+        "json" | "ndjson" | "jsonl" | "geojson" => "a JSON file",
         "parquet" | "pq" => "a Parquet file",
         "arrow" | "feather" | "arrows" | "ipc" => "an Arrow file",
         _ => return Ok(()),
@@ -280,5 +338,35 @@ mod tests {
         assert!(!o.loaded.table.names.iter().any(|n| n == "x"));
         assert!(open(&a, None, None, &["nope".to_string()]).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cover_sheet_gives_way_to_the_only_sheet_with_numbers() {
+        // Sheets Resum (two lines of text), Dades (the table) and Buida.
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/cover_sheet.xlsx"
+        ));
+        for opened in [open(path, None, None, &[]), open_any(path, None, None, &[])] {
+            let loaded = opened.unwrap().loaded;
+            assert_eq!(loaded.sheet_read.as_deref(), Some("Dades"));
+            assert_eq!(loaded.rows.len(), 30);
+        }
+        let asked = open_any(path, Some("resum"), None, &[]).unwrap().loaded;
+        assert_eq!(asked.sheet_read, None);
+        assert_eq!(asked.sheet.as_deref(), Some("Resum"));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn a_table_of_ids_gives_way_to_the_next_table_with_numbers() {
+        // customers has only an ID for numbers; orders has qty, price and
+        // total (the database the web app's tests open).
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/tables.sqlite"
+        ));
+        let loaded = open(path, None, None, &[]).unwrap().loaded;
+        assert_eq!(loaded.sheet_read.as_deref(), Some("orders"));
     }
 }

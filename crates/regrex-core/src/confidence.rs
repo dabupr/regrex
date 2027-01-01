@@ -103,7 +103,13 @@ pub fn assess(d: &DerivedColumn) -> Assessment {
     if covered == rows {
         reasons.push(format!("{holds} on all {rows} rows"));
     } else {
-        let share = format!("{holds} on {:.0}% of {rows} rows", 100.0 * ratio);
+        // 4997 of 5000 rows is 99.9%, not 100%: not all of them hold.
+        let percent = if (100.0 * ratio).round() >= 100.0 {
+            format!("{:.1}", (1000.0 * ratio).floor() / 10.0)
+        } else {
+            format!("{:.0}", 100.0 * ratio)
+        };
+        let share = format!("{holds} on {percent}% of {rows} rows");
         if ratio < 0.95 {
             cap(Confidence::Doubtful, share, &mut reasons);
         } else if ratio < 0.99 {

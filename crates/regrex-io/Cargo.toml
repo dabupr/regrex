@@ -25,6 +25,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Optional readers, off by default to keep the WebAssembly build small.
 arrow-array = { version = "60", optional = true }
 arrow-cast = { version = "60", default-features = false, optional = true }
+arrow-schema = { version = "60", optional = true }
 arrow-ipc = { version = "60", features = ["lz4", "zstd"], optional = true }
 parquet = { version = "60", optional = true }
 rusqlite = { version = "0.44", features = ["bundled", "serialize"], optional = true }
@@ -32,9 +33,9 @@ bytes = { version = "1", optional = true }
 
 [features]
 # Apache Parquet files (.parquet).
-parquet = ["dep:parquet", "dep:bytes", "dep:arrow-array", "dep:arrow-cast"]
+parquet = ["dep:parquet", "dep:bytes", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
 # Arrow IPC files and streams (.arrow, .feather, .arrows).
-arrow = ["dep:arrow-ipc", "dep:arrow-array", "dep:arrow-cast"]
+arrow = ["dep:arrow-ipc", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema"]
 # SQLite databases (.sqlite, .db): each table is like a sheet.
 sqlite = ["dep:rusqlite"]
 # Every optional format.

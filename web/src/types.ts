@@ -23,6 +23,11 @@ export interface DatasetInfo {
   skipped: string[];
   /** Lines above the header that were left out (a title, a date, a blank line). */
   lines_above_header: number;
+  total_row_left_out: boolean;
+  header_rows_left_out: number;
+  lines_below_data: number;
+  second_header_line: boolean;
+  formulas_without_values: { column: string; formula: string }[];
   /** Text columns read as categories: they decide which formula applies. */
   categories: string[];
   /** How the table is laid out and what each column is for. */
@@ -185,7 +190,8 @@ export interface Derived {
   /** The same relation solved for its other columns, which get no card of their own. */
   equivalent?: { column: string; formula: string }[];
   /** For a product with a 0/1 column, the formula where that column is 1 (it is 0 elsewhere). */
-  when?: { column: string; formula: string };
+  /** `formula` where `column` is 1; `otherwise` (absent: 0) where it is 0. */
+  when?: { column: string; formula: string; otherwise?: string };
   /** The formula as code, for the "Copy as" menu (set by the engine for formulas found on all rows). */
   export?: Partial<Record<ExportTarget, Exported>>;
 }

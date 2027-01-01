@@ -100,6 +100,13 @@ pub struct Loaded {
     /// columns (`Sales,,Costs,`) and the second the columns (`Q1,Q2,Q1,Q2`),
     /// joined in the names (`Sales Q1`).
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`), as they were asked for.
+    pub ignored: Vec<String>,
+    /// The sheet read in place of the first one, which has fewer than the
+    /// two numeric columns a formula needs, when no sheet was asked for.
+    pub sheet_read: Option<String>,
+    /// The sheet or table read, when the file has two or more.
+    pub sheet: Option<String>,
     /// Columns of a workbook that hold formulas but no saved values, as a
     /// file written by a script is: `(column, formula)`, the formula in
     /// column names when it only uses cells of its own row (`Quantitat *
@@ -125,7 +132,7 @@ impl Loaded {
         self.header.iter().position(|h| h == name).or_else(|| {
             self.header
                 .iter()
-                .position(|h| regrex_core::units::split_header(h).0 == name)
+                .position(|h| one_line(regrex_core::units::split_header(h).0) == name)
         })
     }
 }
@@ -216,7 +223,7 @@ pub fn is_json(file_name: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(ext.as_str(), "json" | "ndjson" | "jsonl")
+    matches!(ext.as_str(), "json" | "ndjson" | "jsonl" | "geojson")
 }
 
 /// File formats read by the optional cargo features.
@@ -398,7 +405,10 @@ fn finish(
 /// a single cell. 0 otherwise, so the first line is taken as before.
 pub fn header_line(text: &str) -> usize {
     const LOOK: usize = 30;
-    let lines: Vec<&str> = text.lines().take(LOOK + 3).collect();
+    let lines: Vec<&str> = csv_lines(text, LOOK + 3)
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect();
     let fields = |line: &str, d: u8| -> usize {
         if line.trim().is_empty() {
             return 0;
@@ -456,6 +466,59 @@ pub fn header_line(text: &str) -> usize {
     0
 }
 
+/// The first `max` lines of CSV text and where each starts, a quoted cell
+/// that holds a line break (`"unit\nprice"`) kept in its line.
+fn csv_lines(text: &str, max: usize) -> Vec<(usize, &str)> {
+    let mut lines = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (i, b) in text.bytes().enumerate() {
+        if lines.len() >= max {
+            return lines;
+        }
+        match b {
+            b'"' => quoted = !quoted,
+            b'\n' if !quoted => {
+                lines.push((start, text[start..i].trim_end_matches('\r')));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() && lines.len() < max {
+        lines.push((start, text[start..].trim_end_matches('\r')));
+    }
+    lines
+}
+
+/// `text` with tabs between its cells when its columns are separated by
+/// spaces only: no `,`, `;`, tab or `|` on its first lines, and each of
+/// them split by spaces into the same number of cells, two or more.
+/// `None` for any other text.
+fn whitespace_table(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(20)
+        .collect();
+    if lines.len() < 2 || lines.iter().any(|l| l.contains([',', ';', '\t', '|', '"'])) {
+        return None;
+    }
+    let width = lines[0].split_whitespace().count();
+    if width < 2 || lines.iter().any(|l| l.split_whitespace().count() != width) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split_whitespace().collect();
+        out.push_str(&cells.join("\t"));
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// The delimiter a CSV header line uses: the most frequent of `|`, `;`,
 /// tab and `,` (a comma when none is there).
 fn delimiter_of(line: &str) -> u8 {
@@ -472,15 +535,24 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     // Skip a title, a date or blank lines above the header.
     let skip = header_line(text);
     let text = if skip > 0 {
-        let start = text
-            .match_indices('\n')
-            .nth(skip - 1)
-            .map_or(text.len(), |(i, _)| i + 1);
+        let start = csv_lines(text, skip + 1)
+            .get(skip)
+            .map_or(text.len(), |&(i, _)| i);
         &text[start..]
     } else {
         text
     };
-    let first_line = text.lines().next().unwrap_or("");
+    // Columns lined up with spaces (`numpy.savetxt`, `.dat` files): read
+    // as separated by tabs.
+    let spaced;
+    let text = match whitespace_table(text) {
+        Some(t) => {
+            spaced = t;
+            spaced.as_str()
+        }
+        None => text,
+    };
+    let first_line = csv_lines(text, 1).first().map_or("", |&(_, l)| l);
     let delimiter = delimiter_of(first_line);
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
@@ -504,6 +576,20 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     // and most rows have as many cells as the header.
     let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
     let mut rows = TextRows::with_capacity(lines, lines * header.len(), text.len());
+    // A first line of numbers only is a row, not a header (a file saved
+    // with no names): the columns are `column1`, `column2`... Years
+    // (`2023,2024`) name columns, so they stay names.
+    let is_number =
+        |s: &str| parse_number_with(s, false).is_some() || parse_number_with(s, true).is_some();
+    let is_year =
+        |s: &str| s.len() == 4 && s.parse::<u32>().is_ok_and(|y| (1800..=2200).contains(&y));
+    if !header.is_empty()
+        && header.iter().all(|h| is_number(h.trim()))
+        && !header.iter().all(|h| is_year(h.trim()))
+    {
+        rows.push(header.iter());
+        header = (1..=header.len()).map(|i| format!("column{i}")).collect();
+    }
     let mut record = csv::StringRecord::new();
     loop {
         match reader.read_record(&mut record) {
@@ -756,6 +842,15 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if let Some(plain) = plain_number(s) {
         return Some(plain);
     }
+    // The minus sign of typeset text (U+2212), as word processors and
+    // web pages write it: −5%.
+    let typeset;
+    let s = if s.contains('\u{2212}') {
+        typeset = s.replace('\u{2212}', "-");
+        typeset.as_str()
+    } else {
+        s
+    };
     // Accounts write a negative amount in brackets: (396.83) is -396.83.
     let (s, bracketed) = match s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
         Some(inner) => (inner.trim(), true),
@@ -764,6 +859,11 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     let (s, percent) = match s.strip_suffix('%') {
         Some(rest) => (rest.trim(), true),
         None => (s, false),
+    };
+    // Per mille: `3.6 ‰` is 0.0036.
+    let (s, per_mille) = match s.strip_suffix('\u{2030}') {
+        Some(rest) if !percent => (rest.trim(), true),
+        _ => (s, false),
     };
     // A minus sign before the currency sign: -$12.50.
     let (s, minus) = match s.strip_prefix('-') {
@@ -818,9 +918,17 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
             .count() as u32,
         None => 0,
     };
+    // `5.048E+03` is written to the unit, `4.63e-03` to 5 decimals.
+    if let Some(e) = normalized.find(['e', 'E']) {
+        let exponent: i32 = normalized[e + 1..].parse().ok()?;
+        decimals = (decimals as i32 - exponent).clamp(0, 30) as u32;
+    }
     let value = if percent {
         decimals += 2;
         value / 100.0
+    } else if per_mille {
+        decimals += 3;
+        value / 1000.0
     } else {
         value
     };
@@ -873,11 +981,20 @@ fn without_group_spaces(s: &str) -> Option<String> {
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
 pub(crate) fn clearly_decimal_comma(s: &str) -> bool {
-    let s = s.trim();
+    // The number before a unit or a currency: `121,1 g`, `0,419 g/cm³`.
+    let s = s
+        .trim()
+        .split(|c: char| c.is_alphabetic() || "€$£¥%°µ/".contains(c))
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['-', '+', '\u{2212}']);
     s.matches(',').count() == 1
         && !s.contains('.')
         && s.rsplit(',').next().is_some_and(|after| {
-            !after.is_empty() && after.len() != 3 && after.chars().all(|c| c.is_ascii_digit())
+            let digits = !after.is_empty() && after.chars().all(|c| c.is_ascii_digit());
+            // `0,419`: no thousands are written with a leading zero.
+            digits && (after.len() != 3 || s.starts_with("0,"))
         })
 }
 
@@ -957,9 +1074,19 @@ fn with_second_header_line(header: &[String], rows: &TextRows) -> Option<(Vec<St
     {
         return None;
     }
-    // The header must leave some of these columns unnamed or name a group
-    // over several of them, else the first row is just a row of text.
-    if !named.iter().any(|&c| header[c].trim().is_empty()) {
+    // A row of units under the names (`Length,Width` over `m,m`): the
+    // units go into the names, `Length (m)`, where Regrex reads them.
+    let units_row = named.iter().all(|&c| {
+        let u = cell(c).trim_start_matches('[').trim_end_matches(']');
+        let u = u.trim_start_matches('(').trim_end_matches(')');
+        !header[c].trim().is_empty()
+            && !is_number(u)
+            && u.chars().count() <= 12
+            && regrex_core::units::parse_unit(u).is_ok()
+    });
+    // Else the header must leave some of these columns unnamed or name a
+    // group over several of them, or the first row is just a row of text.
+    if !units_row && !named.iter().any(|&c| header[c].trim().is_empty()) {
         return None;
     }
     let below = (1..rows.len()).take(20);
@@ -973,6 +1100,26 @@ fn with_second_header_line(header: &[String], rows: &TextRows) -> Option<(Vec<St
     });
     if !numbers_below {
         return None;
+    }
+    if units_row {
+        let names = (0..header.len())
+            .map(|c| {
+                let top = header[c].trim();
+                let u = cell(c)
+                    .trim_start_matches(['[', '('])
+                    .trim_end_matches([']', ')']);
+                if u.is_empty() {
+                    top.to_string()
+                } else {
+                    format!("{top} ({u})")
+                }
+            })
+            .collect();
+        let mut kept = TextRows::new();
+        for r in 1..rows.len() {
+            kept.push(rows.row(r).iter());
+        }
+        return Some((names, kept));
     }
     let mut group = String::new();
     let names = (0..header.len())
@@ -1022,6 +1169,16 @@ fn unique_header(header: Vec<String>) -> Vec<String> {
             raw.replacen(&name, &format!("{name}_{k}"), 1)
         })
         .collect()
+}
+
+/// A name written on two lines in a spreadsheet (`unit⏎price`) as one,
+/// with a space.
+pub(crate) fn one_line(name: String) -> String {
+    if name.contains(['\n', '\r', '\t']) {
+        name.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        name
+    }
 }
 
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
@@ -1094,6 +1251,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         let numeric = parsed.iter().filter(|p| p.is_some()).count();
         // `speed (m/s)` is the column `speed`, in metres per second.
         let (name, mut unit) = regrex_core::units::split_header(header_name);
+        let name = one_line(name);
         let name = if name.is_empty() {
             format!("column{}", c + 1)
         } else {
@@ -1153,6 +1311,9 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         sheet_origin: (0, 0),
         file_columns,
         second_header_line,
+        ignored: Vec::new(),
+        sheet_read: None,
+        sheet: None,
         formulas_without_values: Vec::new(),
     }
 }
@@ -1380,6 +1541,13 @@ mod tests {
     #[test]
     fn negative_amounts_in_brackets_or_before_a_currency_sign() {
         assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        assert_eq!(parse_number_with("3.6 \u{2030}", false), Some((0.0036, 4)));
+        // Scientific notation: written to the unit, or to 5 decimals.
+        assert_eq!(parse_number_with("5.048E+03", false), Some((5048.0, 0)));
+        assert_eq!(parse_number_with("4.63e-03", false), Some((0.00463, 5)));
+        // The typeset minus sign (U+2212).
+        assert_eq!(parse_number_with("\u{2212}5%", false), Some((-0.05, 2)));
+        assert_eq!(parse_number_with("\u{2212}12.5", false), Some((-12.5, 1)));
         // Thousands grouped with spaces, and a minus after the amount.
         assert_eq!(parse_number_with("1 234,56", false), Some((1234.56, 2)));
         assert_eq!(
@@ -1697,6 +1865,66 @@ mod tests {
         let s = regrex_core::units::parse_unit("s").unwrap();
         assert_eq!(loaded.table.units[0], Some(s));
         assert_eq!(loaded.header[0], "time (s)");
+    }
+
+    #[test]
+    fn columns_lined_up_with_spaces_are_read() {
+        let (header, rows) = parse_csv("t   x    y\n1   2.5  3\n2  3.5   4\n").unwrap();
+        assert_eq!(header, ["t", "x", "y"]);
+        assert_eq!(rows.row(1).get(1), Some("3.5"));
+        // A sentence is no table.
+        assert!(whitespace_table("hello world\nbye now\nok\n").is_none());
+    }
+
+    #[test]
+    fn a_first_line_of_numbers_is_a_row_not_names() {
+        let (header, rows) = parse_csv("1.5,2,3\n2.5,3,4\n").unwrap();
+        assert_eq!(header, ["column1", "column2", "column3"]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.row(0).get(0), Some("1.5"));
+        // Years name the columns.
+        let (header, rows) = parse_csv("2023,2024\n5,6\n").unwrap();
+        assert_eq!(header, ["2023", "2024"]);
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn a_row_of_units_under_the_names_goes_into_them() {
+        let mut text = String::from("Item,Length,Width,Area\n,m,[m],m²\n");
+        for i in 1..=10 {
+            text.push_str(&format!("I{i},{i},2,{}\n", 2 * i));
+        }
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.rows.len(), 10);
+        assert!(loaded.second_header_line);
+        assert_eq!(loaded.header[1..], ["Length (m)", "Width (m)", "Area (m²)"]);
+    }
+
+    #[test]
+    fn a_header_cell_with_a_line_break_stays_one_cell() {
+        let mut text = String::from("\"unit\nprice\",qty,total\n");
+        for i in 1..=10 {
+            text.push_str(&format!("{i},2,{}\n", 2 * i));
+        }
+        let (header, rows) = parse_csv(&text).unwrap();
+        assert_eq!(header, ["unit\nprice", "qty", "total"]);
+        assert_eq!(rows.len(), 10);
+        assert_eq!(header_line(&text), 0);
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.table.names[0], "unit price");
+    }
+
+    #[test]
+    fn a_decimal_comma_is_told_before_a_unit() {
+        assert!(clearly_decimal_comma("121,1 g"));
+        assert!(clearly_decimal_comma("0,419 g/cm³"));
+        assert!(clearly_decimal_comma("12,50 €"));
+        assert!(!clearly_decimal_comma("1,335 g/cm³"));
+        assert!(!clearly_decimal_comma("1,234"));
+        let text = "m;v;d\nM0;121,1 g;0,419 g/cm³\nM1;88,0 g;1,335 g/cm³\n";
+        let loaded = load_bytes("dens.csv", text.as_bytes(), None).unwrap();
+        let d = loaded.table.names.iter().position(|n| n == "d").unwrap();
+        assert_eq!(loaded.table.columns[d], vec![0.419, 1.335]);
     }
 
     #[test]

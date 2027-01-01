@@ -84,9 +84,15 @@ pub fn export_on(
         table,
         target,
     };
+    // A formula that is another one rearranged (`net = gross - vat` beside
+    // `gross = net + vat`) is left out, as in the report: written into a
+    // sheet, the two would make a circular reference.
+    let same = regrex_core::same_relations(table, derived);
     derived
         .iter()
-        .map(|d| {
+        .zip(&same)
+        .filter(|(_, same)| same.is_none())
+        .map(|(d, _)| {
             let column = table.names[d.target].clone();
             match w.derived(d) {
                 Ok((code, note)) => Exported {
@@ -171,8 +177,10 @@ pub fn render_joined(
             out.push_str("import numpy as np\n");
             let codes = || exported.iter().filter_map(|e| e.code.as_deref());
             let numbers = codes().any(|c| c.contains("_number("));
-            // Columns of numbers with a unit, or written as text, are read with pandas.
-            if numbers || codes().any(|c| c.contains("pd.to_numeric(")) {
+            // Columns of numbers with a unit, written as text, or of dates are read with pandas.
+            if numbers
+                || codes().any(|c| c.contains("pd.to_numeric(") || c.contains("pd.to_datetime("))
+            {
                 out.push_str("import pandas as pd\n");
             }
             out.push_str("\n\n");
@@ -341,6 +349,15 @@ impl Writer<'_> {
                     Sum,
                 )
             }
+            // `-1 * x / y + 1` is written `1 - x / y`.
+            Expr::Binary(BinaryOp::Add, a, b) if minus_one_times(a).is_some() => {
+                let x = minus_one_times(a).expect("checked");
+                self.term(&Expr::binary(BinaryOp::Sub, (**b).clone(), x))?
+            }
+            Expr::Binary(BinaryOp::Add, a, b) if minus_one_times(b).is_some() => {
+                let x = minus_one_times(b).expect("checked");
+                self.term(&Expr::binary(BinaryOp::Sub, (**a).clone(), x))?
+            }
             Expr::Binary(op, a, b) => {
                 let (a, b) = (self.term(a)?, self.term(b)?);
                 // A right operand that is negated keeps its brackets: `a - (-b)`.
@@ -435,6 +452,9 @@ impl Writer<'_> {
     fn column(&self, i: usize) -> Code {
         let name = &self.table.names[i];
         if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == name) {
+            if let Some(code) = self.date_column(name, how) {
+                return code;
+            }
             return self
                 .without_unit(name, how)
                 .ok_or_else(|| format!("{name} is read from text ({how})"));
@@ -464,19 +484,25 @@ impl Writer<'_> {
         Ok(match self.target {
             Target::Sql => sql_name(header),
             Target::Python => format!("df[{}]", py_string(header)),
-            Target::Excel => format!(
-                "{}{}",
-                column_letters(
-                    self.loaded
-                        .file_columns
-                        .get(position)
-                        .copied()
-                        .unwrap_or(position)
-                        + self.loaded.sheet_origin.1
-                ),
-                excel_row(self.loaded)
-            ),
+            Target::Excel => self.column_cell(position),
         })
+    }
+
+    /// The spreadsheet cell of the first data row of the file's column at
+    /// `position`, such as `B2`.
+    fn column_cell(&self, position: usize) -> String {
+        format!(
+            "{}{}",
+            column_letters(
+                self.loaded
+                    .file_columns
+                    .get(position)
+                    .copied()
+                    .unwrap_or(position)
+                    + self.loaded.sheet_origin.1
+            ),
+            excel_row(self.loaded)
+        )
     }
 
     /// The first cell of the column at `position` that is not a plain
@@ -507,6 +533,50 @@ impl Writer<'_> {
             .rows
             .iter()
             .any(|r| r.iter().any(crate::clearly_decimal_comma))
+    }
+
+    /// A column of dates (or dates with times), as Regrex reads it: days
+    /// (minutes) since 1970-01-01. Python reads dates written as
+    /// `2024-03-01` or `2024-03-01 07:02`; a spreadsheet counts days from
+    /// its own start. SQL has no common way. `None` when `how` is not a
+    /// date reading.
+    fn date_column(&self, name: &str, how: &str) -> Option<Code> {
+        let minutes = match how {
+            crate::cells::DATES_NOTE => false,
+            crate::cells::DATE_TIMES_NOTE => true,
+            _ => return None,
+        };
+        let position = self.loaded.header_position(name)?;
+        let header = &self.loaded.header[position];
+        Some(match self.target {
+            Target::Sql => Err(format!(
+                "{name} holds dates, which each database counts in its own way"
+            )),
+            Target::Python => {
+                let iso = (0..self.loaded.rows.len())
+                    .map(|r| self.loaded.rows.cell(r, position).trim())
+                    .filter(|c| !crate::cells::is_missing(c))
+                    .all(iso_date);
+                if !iso {
+                    return Some(Err(format!(
+                        "{name} holds dates that are not written as 2024-03-01, which pandas may read in another order"
+                    )));
+                }
+                let unit = if minutes { "minutes" } else { "days" };
+                Ok(format!(
+                    "((pd.to_datetime(df[{}]) - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta({unit}=1))",
+                    py_string(header)
+                ))
+            }
+            Target::Excel => {
+                let cell = self.column_cell(position);
+                Ok(if minutes {
+                    format!("(({cell} - DATE(1970, 1, 1)) * 1440)")
+                } else {
+                    format!("({cell} - DATE(1970, 1, 1))")
+                })
+            }
+        })
     }
 
     /// A column of numbers followed by a unit (`24.1 km`), read as the
@@ -809,6 +879,40 @@ fn first_row(exported: &[Exported]) -> usize {
         .unwrap_or(2)
 }
 
+/// Whether `cell` is a date written as `2024-03-01`, maybe with a time
+/// (`2024-03-01 07:02`, `2024-03-01T07:02:05`).
+fn iso_date(cell: &str) -> bool {
+    let b = cell.as_bytes();
+    let digits =
+        |r: std::ops::Range<usize>| b.get(r).is_some_and(|s| s.iter().all(u8::is_ascii_digit));
+    if !(digits(0..4)
+        && b.get(4) == Some(&b'-')
+        && digits(5..7)
+        && b.get(7) == Some(&b'-')
+        && digits(8..10))
+    {
+        return false;
+    }
+    match b.get(10) {
+        None => true,
+        Some(b' ' | b'T') => {
+            let time = &cell[11..];
+            let mut parts = time.split(':');
+            let two = |p: Option<&str>| {
+                p.is_some_and(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_digit()))
+            };
+            two(parts.next())
+                && two(parts.next())
+                && parts.next().is_none_or(|sec| {
+                    let whole = sec.split('.').next().unwrap_or("");
+                    whole.len() == 2 && sec.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                })
+                && parts.next().is_none()
+        }
+        _ => false,
+    }
+}
+
 /// Spreadsheet letters of the column at `position` (0 is `A`, 26 is `AA`).
 fn column_letters(position: usize) -> String {
     let mut n = position + 1;
@@ -819,6 +923,20 @@ fn column_letters(position: usize) -> String {
         n = (n - 1) / 26;
     }
     letters.iter().rev().collect()
+}
+
+/// `x` for a term `-1 * x` (also `-1 * x / y` and `-1 * x * y`, as
+/// `x / y` and `x * y`).
+fn minus_one_times(e: &Expr) -> Option<Expr> {
+    match e {
+        Expr::Binary(BinaryOp::Mul, a, b) if matches!(**a, Expr::Const(c) if c == -1.0) => {
+            Some((**b).clone())
+        }
+        Expr::Binary(op @ (BinaryOp::Mul | BinaryOp::Div), a, b) => {
+            minus_one_times(a).map(|x| Expr::binary(*op, x, (**b).clone()))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -849,6 +967,9 @@ mod tests {
             sheet_origin: (0, 0),
             file_columns: Vec::new(),
             second_header_line: false,
+            ignored: Vec::new(),
+            sheet_read: None,
+            sheet: None,
             formulas_without_values: Vec::new(),
         }
     }
@@ -876,6 +997,24 @@ mod tests {
             .code
             .clone()
             .unwrap()
+    }
+
+    #[test]
+    fn a_term_times_minus_one_is_subtracted() {
+        use regrex_core::{BinaryOp, Expr};
+        let names = ["x".to_string(), "y".to_string()];
+        let term = Expr::binary(
+            BinaryOp::Mul,
+            Expr::Const(-1.0),
+            Expr::binary(BinaryOp::Div, Expr::Var(0), Expr::Const(2.0)),
+        );
+        let expr = Expr::binary(BinaryOp::Add, term, Expr::Const(1.0));
+        let d = DerivedColumn::new(1, expr, &names, 2, 2);
+        let code = export(&loaded(), &[d], Target::Excel)[0]
+            .code
+            .clone()
+            .unwrap();
+        assert_eq!(code, "1 - B2 / 2");
     }
 
     #[test]
@@ -948,6 +1087,37 @@ mod tests {
         let e = &export(&l, &[derived("2 * x")], Target::Python)[0];
         assert!(e.code.is_none());
         assert!(e.note.as_deref().unwrap().contains("times as minutes"));
+    }
+
+    #[test]
+    fn date_inputs_are_exported_as_days_or_minutes_since_1970() {
+        let csv = b"start,end,minutes\n2024-03-01 07:02,2024-03-01 08:56,114\n2024-03-01 09:10,2024-03-01 09:40,30\n2024-03-02 23:50,2024-03-03 00:20,30\n";
+        let l = crate::load_bytes("t.csv", csv, None).unwrap();
+        let d = derived_on(&l, "end - start");
+        let code = |t| export(&l, std::slice::from_ref(&d), t)[0].code.clone();
+        let python = code(Target::Python).unwrap();
+        assert!(python.contains("pd.to_datetime(df[\"end\"])"), "{python}");
+        assert!(python.contains("pd.Timedelta(minutes=1)"), "{python}");
+        assert_eq!(
+            code(Target::Excel).unwrap(),
+            "ROUND(((B2 - DATE(1970, 1, 1)) * 1440) - ((A2 - DATE(1970, 1, 1)) * 1440), 0)"
+        );
+        assert!(code(Target::Sql).is_none());
+        assert!(render(
+            &export(&l, std::slice::from_ref(&d), Target::Python),
+            Target::Python,
+            "t"
+        )
+        .contains("import pandas as pd"));
+        // Dates written day first could be read the other way round by pandas.
+        let l = crate::load_bytes("t.csv", b"start,end,days\n31/01/2024,02/02/2024,2\n28/02/2024,05/03/2024,6\n15/03/2024,16/03/2024,1\n", None).unwrap();
+        let d = derived_on(&l, "end - start");
+        assert!(export(&l, std::slice::from_ref(&d), Target::Python)[0]
+            .code
+            .is_none());
+        assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
+            .code
+            .is_some());
     }
 
     #[test]

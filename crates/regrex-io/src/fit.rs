@@ -46,9 +46,21 @@ pub fn fit_column(
     }
     // Categories are never inputs either: their codes are arbitrary.
     let mut input_cols: Vec<usize> = if inputs.is_empty() {
-        (0..table.columns.len())
+        let all: Vec<usize> = (0..table.columns.len())
             .filter(|&c| c != t && !table.is_category(c))
-            .collect()
+            .collect();
+        // A number read from inside a text column (`name#num` of `p17`) is
+        // most often a label's counter: leave it out unless named.
+        let own: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|&c| loaded.header_position(&table.names[c]).is_some())
+            .collect();
+        if own.is_empty() {
+            all
+        } else {
+            own
+        }
     } else {
         inputs
             .iter()
@@ -110,7 +122,11 @@ pub fn fit_column(
     config.stop = stop.clone();
     // On many rows, the search runs on a sample of them and what it finds
     // is scored on all (#465): a fit of 54,000 rows took minutes.
-    let found = search_on_sample(&x, &y, &config, FIT_SAMPLE_ROWS).map_err(|e| e.to_string())?;
+    let mut found =
+        search_on_sample(&x, &y, &config, FIT_SAMPLE_ROWS).map_err(|e| e.to_string())?;
+    for c in &mut found {
+        c.expr = regrex_core::simplify::merge_like_terms(&with_whole_reciprocals(&c.expr, &x, &y));
+    }
     if stop.is_stopped() && !allow_partial {
         // A cancelled search returns what it had found so far, which for a
         // fit would look like a finished answer. Say so instead.
@@ -121,4 +137,69 @@ pub fn fit_column(
         crate::report::FitReport::new(&table.names[t], &names, rows.len(), &found)
             .ranked_within_1pct(config.relative),
     )
+}
+
+/// `e` with each constant within 1e-4 of one over a whole number
+/// (`0.0166667`, one sixtieth) replaced by it, when that fits `y` as well:
+/// the report then writes `speed * time / 60`.
+fn with_whole_reciprocals(e: &regrex_core::Expr, x: &[Vec<f64>], y: &[f64]) -> regrex_core::Expr {
+    use regrex_core::Expr;
+    fn constants(e: &Expr, out: &mut Vec<f64>) {
+        match e {
+            Expr::Const(c) => out.push(*c),
+            Expr::Unary(_, a) => constants(a, out),
+            Expr::Binary(_, a, b) => {
+                constants(a, out);
+                constants(b, out);
+            }
+            _ => {}
+        }
+    }
+    fn replace(e: &Expr, from: f64, to: f64) -> Expr {
+        match e {
+            Expr::Const(c) if *c == from => Expr::Const(to),
+            Expr::Unary(op, a) => Expr::unary(*op, replace(a, from, to)),
+            Expr::Binary(op, a, b) => Expr::binary(*op, replace(a, from, to), replace(b, from, to)),
+            _ => e.clone(),
+        }
+    }
+    let sse = |e: &Expr| {
+        e.eval(x, &[], y.len())
+            .iter()
+            .zip(y)
+            .map(|(p, t)| (p - t) * (p - t))
+            .sum::<f64>()
+    };
+    let mut values = Vec::new();
+    constants(e, &mut values);
+    let mut out = e.clone();
+    let mut error = sse(&out);
+    for c in values {
+        let r = (1.0 / c).round();
+        let reciprocal = 1.0 / r;
+        // `10003` fitted to a rounded column as `10000`: one or two
+        // significant digits, within 0.1%.
+        let mut round = [1, 2].into_iter().map(|digits| {
+            let scale = 10f64.powi(c.abs().log10().floor() as i32 + 1 - digits);
+            (c / scale).round() * scale
+        });
+        let exact = if c.abs() < 1.0 / 3.0 && r.abs() <= 1e5 && ((reciprocal - c) / c).abs() <= 1e-4
+        {
+            reciprocal
+        } else if let Some(v) = round.find(|v| *v != 0.0 && ((v - c) / c).abs() <= 1e-3) {
+            v
+        } else {
+            continue;
+        };
+        if exact == c || !c.is_finite() || c == 0.0 {
+            continue;
+        }
+        let candidate = replace(&out, c, exact);
+        let new = sse(&candidate);
+        if new.is_finite() && new <= 1.2 * error + 1e-24 {
+            out = candidate;
+            error = new.max(error);
+        }
+    }
+    out
 }

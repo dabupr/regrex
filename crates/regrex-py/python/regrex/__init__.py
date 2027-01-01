@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict
 from . import _native
 
 __all__ = [
+    "fit",
     "search",
     "scan",
     "scan_file",
@@ -181,6 +182,9 @@ class ScanReport(_ScanReport, total=False):
     header_rows_left_out: int
     lines_below_data: int
     second_header_line: bool
+    ignored_columns: "list[str]"
+    sheet_read: str
+    sheet: str
     formulas_without_values: "list[SheetFormula]"
 
 
@@ -215,7 +219,52 @@ class Description(_Description, total=False):
     header_rows_left_out: int
     lines_below_data: int
     second_header_line: bool
+    ignored_columns: "list[str]"
+    sheet_read: str
+    sheet: str
     formulas_without_values: "list[SheetFormula]"
+
+
+def _table(data: Any) -> Any:
+    """``data`` as a table this module reads: a polars LazyFrame is
+    collected, and a Series (pandas or polars) becomes a one-column frame."""
+    kind = type(data).__name__
+    if kind == "LazyFrame" and hasattr(data, "collect"):
+        return data.collect()
+    if kind == "Series" and hasattr(data, "to_frame"):
+        data = data.to_frame()
+        kind = "DataFrame"
+    if kind == "DataFrame" and type(data).__module__.startswith("pandas"):
+        labels = list(data.columns)
+        names = _column_names(labels)
+        if names != labels:
+            data = data.copy(deep=False)
+            data.columns = names
+    return data
+
+
+def _column_names(labels: "list[Any]") -> "list[str]":
+    """Names for a pandas frame's column labels: a MultiIndex label joined
+    with spaces (``("sales", "q1")`` is ``sales q1``), a number as ``x0``
+    (as a NumPy array's columns), and a repeated name numbered
+    (``a``, ``a_2``), as in a file."""
+    def name(label: Any) -> str:
+        if isinstance(label, tuple):
+            parts = [str(p) for p in label if str(p) and not str(p).startswith("Unnamed:")]
+            return " ".join(parts)
+        if isinstance(label, (int, float)) and not isinstance(label, bool):
+            return f"x{label}"
+        return str(label)
+    out: "list[str]" = []
+    seen: "set[str]" = set()
+    for label in labels:
+        base = name(label)
+        new, k = base, 2
+        while new in seen:
+            new, k = f"{base}_{k}", k + 1
+        seen.add(new)
+        out.append(new)
+    return out
 
 
 def _float(value: Any) -> float:
@@ -502,6 +551,7 @@ def search(
     ``{"t": "s", "v": "m/s"}``) and ``target_unit`` to rule out formulas that
     mix incompatible units.
     """
+    inputs = _table(inputs)
     cols = _columns(inputs)
     y = [_float(v) for v in target]
     if any(math.isnan(v) for v in y):
@@ -574,6 +624,7 @@ def scan(
     column; several times slower). ``max_size`` (1 to 9) and
     ``max_formulas`` change it further.
     """
+    data = _table(data)
     options = dict(
         depth=depth,
         min_match=min_match,
@@ -748,6 +799,42 @@ def fit_file(
     return json.loads(out)
 
 
+def fit(
+    data: Any,
+    target: str,
+    *,
+    inputs: Optional[Sequence[str]] = None,
+    ignore: Sequence[str] = (),
+    max_size: int = 7,
+    results: int = 10,
+    time_limit: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Candidate formulas for the column ``target`` of ``data``, from the
+    other columns (or ``inputs``), simplest to most accurate: what
+    :func:`fit_file` does for a file, for a DataFrame (pandas or polars), a
+    mapping of column name to values or a list of records.
+
+    Columns are read as by :func:`scan` (text numbers, units in headers,
+    dates). Returns ``target``, ``inputs``, ``rows``, ``ranked_by`` and
+    ``candidates``, each with ``formula``, ``complexity``, ``mse``, ``r2``,
+    ``max_abs_error``, ``exact``, ``within_1pct`` and ``known``. For bare
+    arrays of inputs and a target, see :func:`search`.
+    """
+    data = _table(data)
+    header, rows = _all_text(data)
+    out = _native.fit_rows_json(
+        header,
+        rows,
+        target,
+        list(inputs or ()),
+        list(ignore),
+        max_size,
+        results,
+        time_limit,
+    )
+    return json.loads(out)
+
+
 def check_report(
     path: str,
     report: Any,
@@ -832,7 +919,16 @@ def fill(
     """Like :func:`fill_file`, for a DataFrame, a mapping of column name to
     values or a list of records: the same ``columns``, ``changes`` and
     repaired ``header`` and ``rows`` (as text, written the way each column
-    writes its values). Nothing is changed in ``data``."""
+    writes its values), and ``data``: a repaired copy of ``data`` of the
+    same kind (a pandas or polars DataFrame, a mapping or a list of
+    records), with numbers where the column holds numbers. Nothing is
+    changed in ``data`` itself.
+
+    >>> out = regrex.fill(df)          # doctest: +SKIP
+    >>> repaired = out["data"]         # doctest: +SKIP
+    """
+    original = data
+    data = _table(data)
     text = None
     if isinstance(report, (str, os.PathLike)):
         with open(_path(report), encoding="utf-8") as f:
@@ -840,7 +936,79 @@ def fill(
     elif report is not None:
         text = json.dumps(report)
     header, rows = _all_text(data)
-    return json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
+    result = json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
+    repaired = _repaired(original, data, result)
+    if repaired is not None:
+        result["data"] = repaired
+    return result
+
+
+def _cell(text: str, like: Any) -> Any:
+    """A filled cell's text as a value like ``like``, another value of its
+    column: a number for a column of numbers, else the text."""
+    if isinstance(like, bool) or not isinstance(like, (int, float)) and not (
+        hasattr(like, "dtype") and getattr(like.dtype, "kind", "") in "iuf"
+    ):
+        return text
+    try:
+        value = float(text)
+    except ValueError:
+        return text
+    if isinstance(like, int) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _repaired(original: Any, data: Any, result: Dict[str, Any]) -> Any:
+    """A copy of ``original`` with the cells ``result`` changed, or ``None``
+    for a kind of table it cannot copy."""
+    changes = result.get("changes", [])
+    header = result.get("header", [])
+    if len(changes) < result.get("changes_total", 0):
+        return None
+    kind = type(data).__name__
+    module = type(data).__module__
+    if kind == "DataFrame" and module.startswith("pandas"):
+        out = original.to_frame() if type(original).__name__ == "Series" else original
+        out = out.copy()
+        for c in changes:
+            j = header.index(c["column"])
+            column = out.iloc[:, j]
+            like = next((v for v in column if v == v and v is not None), None)
+            value = _cell(c["after"], like) if like is not None else c["after"]
+            if column.dtype.kind in "iu" and isinstance(value, float):
+                out[out.columns[j]] = column.astype(float)
+            elif column.dtype.kind in "iuf" and isinstance(value, str):
+                out[out.columns[j]] = column.astype(object)
+            out.iloc[c["row"] - 1, j] = value
+        return out
+    if kind == "DataFrame" and module.startswith("polars"):
+        columns = {name: data[name].to_list() for name in data.columns}
+        for c in changes:
+            name = data.columns[header.index(c["column"])]
+            values = columns[name]
+            like = next((v for v in values if v is not None and v == v), None)
+            values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
+        return type(data)(columns, schema=data.schema, strict=False)
+    if isinstance(original, Mapping):
+        out = {k: list(v) for k, v in original.items()}
+        keys = list(out)
+        for c in changes:
+            values = out[keys[header.index(c["column"])]]
+            like = next((v for v in values if v is not None and v == v), None)
+            values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
+        return out
+    if isinstance(original, list) and all(isinstance(r, Mapping) for r in original):
+        out = [dict(r) for r in original]
+        for c in changes:
+            row = out[c["row"] - 1]
+            like = next(
+                (r.get(c["column"]) for r in original if r.get(c["column"]) is not None),
+                None,
+            )
+            row[c["column"]] = _cell(c["after"], like) if like is not None else c["after"]
+        return out
+    return None
 
 
 def describe_file(
@@ -868,6 +1036,7 @@ def describe(data: Any) -> Description:
     to values or a list of records: every column with its role, values and
     range, the layout of the table and the relations between text columns,
     without searching for formulas."""
+    data = _table(data)
     header, rows = _all_text(data)
     return json.loads(_native.describe_rows_json(header, rows, "<data>"))
 
@@ -937,6 +1106,7 @@ def check(
     ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
     diagnosis of each in ``exceptions``.
     """
+    data = _table(data)
     if formula is None:
         column, sep, formula = column.partition("=")
         if not sep:
@@ -975,16 +1145,28 @@ def fit_shape(
     constants. The fit is robust: rows that break the formula do not pull
     the constants away.
     """
+    data = _table(data)
     return check(data, column, shape, decimals=decimals, tolerance=tolerance)
 
 
 def evaluate(data: Any, formula: str) -> "list[float]":
     """The values of ``formula`` (as written by :func:`search` or a scan,
     such as ``"0.5 * m * v^2"``) on every row of ``data``, with NaN where it
-    is not defined."""
+    is not defined. ``evaluate(formula, data)`` works too."""
+    if isinstance(data, str) and not isinstance(formula, str):
+        data, formula = formula, data
+    if not isinstance(formula, str):
+        raise TypeError(f"formula must be text such as \"a * b\", not {type(formula).__name__}")
+    data = _table(data)
     cols = _columns(data)
     names = list(cols)
-    return _native.evaluate(names, [cols[n] for n in names], formula)
+    try:
+        return _native.evaluate(names, [cols[n] for n in names], formula)
+    except ValueError as e:
+        if "unknown variable" not in str(e):
+            raise
+        shown = ", ".join(names[:20]) + (", ..." if len(names) > 20 else "")
+        raise ValueError(f"{e}; the columns are {shown}") from None
 
 
 def library(domain: Optional[str] = None) -> "list[LibraryFormula]":
@@ -992,6 +1174,89 @@ def library(domain: Optional[str] = None) -> "list[LibraryFormula]":
     (such as ``"finance"`` or ``"mechanics"``): the ones ``scan(...,
     library_only=True)`` tries."""
     return json.loads(_native.library_json(domain))
+
+
+def _not_fitted() -> type:
+    """scikit-learn's NotFittedError when it is installed, else a
+    ValueError and AttributeError of the same name."""
+    try:
+        from sklearn.exceptions import NotFittedError
+
+        return NotFittedError
+    except ImportError:
+        return _NotFittedError
+
+
+class _NotFittedError(ValueError, AttributeError):
+    pass
+
+
+def _sparse(X: Any) -> bool:
+    return type(X).__module__.startswith("scipy.sparse") or (
+        hasattr(X, "toarray") and hasattr(X, "nnz")
+    )
+
+
+def _array_2d(X: Any) -> Any:
+    """``X``, an array or a list of rows, as a 2-D array of floats, refused
+    as scikit-learn refuses it: sparse, complex, 1-D, no columns, or with
+    NaN or infinity."""
+    if _sparse(X):
+        raise TypeError("sparse input is not supported: pass a dense array (X.toarray())")
+    try:
+        import numpy as np
+    except ImportError:
+        return X
+    arr = np.asarray(X)
+    if np.iscomplexobj(arr):
+        raise ValueError("Complex data not supported")
+    if arr.ndim == 1:
+        raise ValueError(
+            "Expected 2D array, got 1D array instead. Reshape your data with "
+            "X.reshape(-1, 1) if it has one column, or X.reshape(1, -1) if it is one row."
+        )
+    if arr.ndim != 2:
+        raise ValueError(f"Expected 2D array, got {arr.ndim}D array instead")
+    if arr.shape[1] == 0:
+        raise ValueError(
+            f"0 feature(s) (shape={arr.shape}) while a minimum of 1 is required."
+        )
+    if arr.shape[0] == 0:
+        raise ValueError(
+            f"0 sample(s) (shape={arr.shape}) while a minimum of 1 is required."
+        )
+    try:
+        arr = arr.astype(float)
+    except TypeError as e:
+        raise TypeError(f"X must hold numbers: {e}") from None
+    except ValueError as e:
+        raise ValueError(f"X must hold numbers: {e}") from None
+    if not np.isfinite(arr).all():
+        raise ValueError("Input X contains NaN or infinity.")
+    return arr
+
+
+def _target_1d(y: Any) -> "list[float]":
+    """``y`` as a list of numbers: a column vector ``(n, 1)`` is flattened,
+    as scikit-learn does."""
+    if y is None:
+        raise ValueError("Regressor requires y to be passed, but the target y is None")
+    try:
+        import numpy as np
+    except ImportError:
+        return _values(y)
+    arr = np.asarray(y) if not isinstance(y, (list, tuple)) or y and isinstance(y[0], (list, tuple)) else None
+    if arr is not None and arr.ndim == 1:
+        y = arr
+    if arr is not None and arr.ndim == 2 and arr.shape[1] == 1:
+        warnings.warn(
+            "A column-vector y was passed when a 1d array was expected.",
+            stacklevel=3,
+        )
+        y = arr.ravel()
+    elif arr is not None and arr.ndim == 2:
+        raise ValueError(f"y should be a 1d array, got an array of shape {arr.shape} instead.")
+    return _values(y)
 
 
 class Regressor:
@@ -1053,8 +1318,13 @@ class Regressor:
 
     @staticmethod
     def _frame(X: Any) -> "dict[str, list[float]]":
+        # A scipy dok matrix is a dict: sparse input is told first.
+        if _sparse(X):
+            raise TypeError("sparse input is not supported: pass a dense array (X.toarray())")
         if isinstance(X, Mapping) or hasattr(X, "columns"):
-            return _columns(X)
+            # Number labels (a frame made from an array) are x0, x1...
+            return _columns(_table(X))
+        X = _array_2d(X)
         rows = X.tolist() if hasattr(X, "tolist") else [list(r) for r in X]
         if rows and not isinstance(rows[0], (list, tuple)):
             rows = [[v] for v in rows]
@@ -1063,9 +1333,10 @@ class Regressor:
 
     def fit(self, X: Any, y: Sequence[float]) -> "Regressor":
         cols = self._frame(X)
+        y = _target_1d(y)
         candidates = search(
             cols,
-            _values(y),
+            y,
             max_size=self.max_size,
             max_params=self.max_params,
             max_results=self.max_results,
@@ -1080,9 +1351,25 @@ class Regressor:
 
     def predict(self, X: Any) -> "list[float]":
         if not hasattr(self, "formula_"):
-            raise ValueError("call fit before predict")
+            raise _not_fitted()("this Regressor is not fitted yet: call fit before predict")
         cols = self._frame(X)
+        named = isinstance(X, Mapping) or hasattr(X, "columns")
+        # A bare array has its columns in the order of fit, as scikit-learn
+        # reads it, even when fit was given names.
+        if not named and len(cols) == self.n_features_in_:
+            cols = dict(zip(self.feature_names_in_, cols.values()))
         missing = [n for n in self.feature_names_in_ if n not in cols]
+        if not named and len(cols) != self.n_features_in_:
+            raise ValueError(
+                f"X has {len(cols)} features, but Regressor is expecting "
+                f"{self.n_features_in_} features as input: the formula was fitted on "
+                f"{self.n_features_in_}: {', '.join(self.feature_names_in_)}"
+            )
+        if missing and not named:
+            raise ValueError(
+                f"X has {len(cols)} columns, but the formula was fitted on "
+                f"{self.n_features_in_}: {', '.join(self.feature_names_in_)}"
+            )
         if missing:
             raise ValueError(f"missing columns: {', '.join(missing)}")
         values = evaluate({n: cols[n] for n in self.feature_names_in_}, self.formula_)

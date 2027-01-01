@@ -337,10 +337,27 @@ function renderData() {
   ui.fileName.textContent = name;
   const texts = info.skipped.length + info.categories.length;
   const text = texts ? `, ${texts} text` : "";
-  const above = info.lines_above_header;
-  const title = above
-    ? `. ${above} ${above === 1 ? "line" : "lines"} above the header ${above === 1 ? "was" : "were"} left out (a title or a note)`
-    : "";
+  const many = (n: number, what: string) => `${n} ${n === 1 ? what : `${what}s`}`;
+  const was = (n: number) => (n === 1 ? "was" : "were");
+  // What Regrex left out or joined to read the table, so no one wonders where a row went.
+  const notes = [
+    info.lines_above_header
+      ? `${many(info.lines_above_header, "line")} above the header ${was(info.lines_above_header)} left out (a title or a note)`
+      : "",
+    info.second_header_line ? "the header takes two lines, joined in the column names" : "",
+    info.total_row_left_out ? "the last row, a total of the rows above, was left out" : "",
+    info.header_rows_left_out
+      ? `${many(info.header_rows_left_out, "row")} repeating the header ${was(info.header_rows_left_out)} left out`
+      : "",
+    info.lines_below_data ? `${many(info.lines_below_data, "note")} below the data ${was(info.lines_below_data)} left out` : "",
+  ].filter(Boolean);
+  const unsaved = info.formulas_without_values;
+  if (unsaved.length)
+    notes.push(
+      `${unsaved.map((f) => (f.formula.startsWith("=") ? `${f.column} (${f.formula})` : `${f.column} = ${f.formula}`)).join(", ")}: ${unsaved.length === 1 ? "a formula" : "formulas"} ` +
+        "with no saved values, so Regrex cannot read them; open and save the file in Excel or LibreOffice first",
+    );
+  const title = notes.map((n) => `. ${n[0].toUpperCase()}${n.slice(1)}`).join("");
   // A number read out of a text column is not one more column of the file.
   const numeric = info.columns.filter((c) => !HIDDEN.test(c.name)).length;
   ui.fileSummary.textContent =
@@ -1642,7 +1659,17 @@ function derivedCard(d: Derived): HTMLElement {
   if (d.known) card.append(knownNode(d.known));
   if (d.when)
     card.append(
-      el("p", { class: "note when" }, "That is ", el("span", { class: "formula-inline" }, ...painted(d.when.formula)), " when ", columnName(d.when.column), " = 1, and 0 otherwise."),
+      el(
+        "p",
+        { class: "note when" },
+        "That is ",
+        el("span", { class: "formula-inline" }, ...painted(d.when.formula)),
+        " when ",
+        columnName(d.when.column),
+        " = 1, and ",
+        ...(d.when.otherwise ? [el("span", { class: "formula-inline" }, ...painted(d.when.otherwise))] : ["0"]),
+        " otherwise.",
+      ),
     );
   if (d.equivalent?.length) {
     const n = d.equivalent.length;

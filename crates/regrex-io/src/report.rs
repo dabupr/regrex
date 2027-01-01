@@ -48,6 +48,18 @@ pub struct ScanReport {
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`, `ignore`); absent when
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_columns: Vec<String>,
+    /// The sheet read in place of the first one, which has fewer than two
+    /// numeric columns;
+    /// absent when the first sheet, or the one asked for, was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_read: Option<String>,
+    /// The sheet or table read, when the file has two or more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -851,13 +863,61 @@ pub struct WhenJson {
     pub column: String,
     /// The formula on the rows where it is 1.
     pub formula: String,
+    /// The formula on the rows where it is 0, when it is not 0 (`price`
+    /// for `final = price * (1 - 0.1 * member)`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub otherwise: Option<String>,
 }
 
 impl WhenJson {
     /// `-124 when brake_on = 1, else 0`.
     pub fn text(&self) -> String {
-        format!("{} when {} = 1, else 0", self.formula, self.column)
+        let otherwise = self.otherwise.as_deref().unwrap_or("0");
+        format!(
+            "{} when {} = 1, else {otherwise}",
+            self.formula, self.column
+        )
     }
+}
+
+/// `e` with column `var` set to `value`, its constant parts worked out and
+/// `x * 1`, `x + 0` and the like taken away.
+fn with_value(e: &Expr, var: usize, value: f64) -> Expr {
+    fn fold(e: &Expr, var: usize, value: f64) -> Expr {
+        match e {
+            Expr::Var(c) if *c == var => Expr::Const(value),
+            Expr::Var(_) | Expr::Const(_) | Expr::Param(_) => e.clone(),
+            Expr::Unary(op, a) => match fold(a, var, value) {
+                Expr::Const(c) => Expr::Const(op.apply(c)),
+                a => Expr::unary(*op, a),
+            },
+            Expr::Binary(op, a, b) => {
+                let (a, b) = (fold(a, var, value), fold(b, var, value));
+                match (op, &a, &b) {
+                    (_, Expr::Const(x), Expr::Const(y)) => Expr::Const(op.apply(*x, *y)),
+                    (BinaryOp::Mul, Expr::Const(z), _) | (BinaryOp::Mul, _, Expr::Const(z))
+                        if *z == 0.0 =>
+                    {
+                        Expr::Const(0.0)
+                    }
+                    (BinaryOp::Mul, Expr::Const(one), x) | (BinaryOp::Mul, x, Expr::Const(one))
+                        if *one == 1.0 =>
+                    {
+                        x.clone()
+                    }
+                    (BinaryOp::Add, Expr::Const(z), x)
+                    | (BinaryOp::Add | BinaryOp::Sub, x, Expr::Const(z))
+                        if *z == 0.0 =>
+                    {
+                        x.clone()
+                    }
+                    (BinaryOp::Div, x, Expr::Const(one)) if *one == 1.0 => x.clone(),
+                    _ => Expr::binary(*op, a, b),
+                }
+            }
+        }
+    }
+    regrex_core::simplify::merge_like_terms(&fold(e, var, value))
 }
 
 /// [`DerivedJson::when`] of `d`: its formula is a column holding only 0
@@ -885,11 +945,35 @@ fn when_flag(table: &Table, d: &DerivedColumn) -> Option<WhenJson> {
         .copied()
         .filter(|&c| is_flag(c))
         .find_map(|flag| {
-            let rest = factor_out(&d.formula, flag)?;
+            let Some(rest) = factor_out(&d.formula, flag) else {
+                // Else the formula for each value of the flag, when both
+                // read simpler: `final = -0.1 * price * (member - 10)` is
+                // `0.9 * price` when member = 1, else `price`.
+                // From the formula as written, whose constants are rounded
+                // the way a person reads them (`0.1`, not `0.099997`).
+                let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+                let written = regrex_core::parse::parse_expr(&d.formula_text, &names)
+                    .unwrap_or_else(|_| d.formula.clone());
+                let (one, zero) = (
+                    with_value(&written, flag, 1.0),
+                    with_value(&written, flag, 0.0),
+                );
+                let size = d.formula.complexity();
+                return (one.complexity() < size
+                    && zero.complexity() < size
+                    && one.has_vars()
+                    && one.to_string() != zero.to_string())
+                .then(|| WhenJson {
+                    column: table.names[flag].clone(),
+                    formula: one.display_with(&table.names).to_string(),
+                    otherwise: Some(zero.display_with(&table.names).to_string()),
+                });
+            };
             // `flag` alone is a copy, not a condition.
             (!rest.vars().contains(&flag) && !matches!(rest, Expr::Const(1.0))).then(|| WhenJson {
                 column: table.names[flag].clone(),
                 formula: rest.display_with(&table.names).to_string(),
+                otherwise: None,
             })
         })
 }
@@ -936,6 +1020,23 @@ pub struct EquivalentJson {
     pub formula: String,
 }
 
+/// `value` rounded to the decimals column `c` is written with, when they
+/// are known: what the file would hold if the formula were followed.
+fn as_written(table: &Table, c: usize, value: f64) -> f64 {
+    match table.decimals.get(c).copied().flatten() {
+        Some(d) if d <= 12 && value.is_finite() => {
+            let scale = 10f64.powi(d as i32);
+            let rounded = (value * scale).round() / scale;
+            if rounded.is_finite() {
+                rounded
+            } else {
+                value
+            }
+        }
+        _ => value,
+    }
+}
+
 /// The formulas of `derived` to list, each with the other forms of its
 /// relation (see [`regrex_core::same_relations`]), by index in `derived`.
 pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<EquivalentJson>)> {
@@ -943,14 +1044,46 @@ pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<Eq
     (0..derived.len())
         .filter(|&i| same[i].is_none())
         .map(|i| {
-            let forms = (0..derived.len())
+            let mut forms: Vec<EquivalentJson> = (0..derived.len())
                 .filter(|&j| same[j] == Some(i))
                 .map(|j| EquivalentJson {
                     column: table.names[derived[j].target].clone(),
                     formula: derived[j].formula_text.clone(),
                 })
                 .collect();
+            forms.extend(solved_forms(table, derived, i));
             (i, forms)
+        })
+        .collect()
+}
+
+/// Formula `i` solved for each of its inputs that has empty cells and no
+/// formula of its own (`Total = (1 - Descuento) * Unidades * Precio` next
+/// to `Descuento = 1 - Total / (Unidades * Precio)`): the form
+/// `regrex fill` fills that column with.
+fn solved_forms(table: &Table, derived: &[DerivedColumn], i: usize) -> Vec<EquivalentJson> {
+    let d = &derived[i];
+    // A truncated or stepped result is not undone by solving the formula.
+    if d.regime.is_some() || d.steps || d.other.is_some() || d.copy || d.rounding.is_some() {
+        return Vec::new();
+    }
+    d.inputs
+        .iter()
+        .filter(|&&var| {
+            var != d.target
+                && !derived.iter().any(|o| o.target == var)
+                && table.columns[var].iter().any(|v| !v.is_finite())
+        })
+        .filter_map(|&var| {
+            let solved = regrex_core::simplify::solve_for(
+                &d.formula,
+                var,
+                regrex_core::Expr::Var(d.target),
+            )?;
+            Some(EquivalentJson {
+                column: table.names[var].clone(),
+                formula: solved.display_with(&table.names).to_string(),
+            })
         })
         .collect()
 }
@@ -1032,7 +1165,8 @@ pub struct ExceptionJson {
     pub row: usize,
     /// The value in the file.
     pub actual: f64,
-    /// The value the formula gives.
+    /// The value the formula gives, rounded to the decimals the column is
+    /// written with when they are known.
     pub expected: f64,
     /// The most likely mistake that gives the value in the file, if a simple
     /// one does.
@@ -1262,7 +1396,12 @@ impl DerivedJson {
                 ExceptionJson {
                     row: r + 1,
                     actual: table.columns[d.target][r],
-                    expected: d.formula.eval_row(&row, &[]),
+                    // An approximate formula misses by less than its
+                    // error: it keeps every digit.
+                    expected: match d.within {
+                        Some(_) => d.formula.eval_row(&row, &[]),
+                        None => as_written(table, d.target, d.formula.eval_row(&row, &[])),
+                    },
                     diagnosis,
                 }
             })
@@ -1547,6 +1686,9 @@ impl ScanReport {
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
             second_header_line: loaded.second_header_line,
+            ignored_columns: loaded.ignored.clone(),
+            sheet_read: loaded.sheet_read.clone(),
+            sheet: loaded.sheet.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             category_columns: loaded.categories.clone(),
@@ -1705,9 +1847,10 @@ impl ScanReport {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "{}: {} rows, {} numeric columns",
+            "{}: {} {}, {} numeric columns",
             self.file,
             self.rows,
+            if self.rows == 1 { "row" } else { "rows" },
             self.columns.len() - self.category_columns.len()
         );
         if !self.category_columns.is_empty() {
@@ -1729,6 +1872,15 @@ impl ScanReport {
                 s,
                 "Last row left out: a summary of the rows above (totals or averages)"
             );
+        }
+        if let (Some(read), Some(first)) = (&self.sheet_read, self.sheets.first()) {
+            let _ = writeln!(
+                s,
+                "Read the sheet {read}: {first} has fewer than two numeric columns."
+            );
+        }
+        if !self.ignored_columns.is_empty() {
+            let _ = writeln!(s, "Ignored: {}", self.ignored_columns.join(", "));
         }
         if self.second_header_line {
             let _ = writeln!(s, "Header on two lines: the names join them");
@@ -1757,7 +1909,22 @@ impl ScanReport {
             }
         }
         if !self.sheets.is_empty() {
-            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
+            let sheets: Vec<String> = self
+                .sheets
+                .iter()
+                .map(|n| {
+                    if self.sheet.as_ref() == Some(n) {
+                        format!("{n} (read)")
+                    } else {
+                        n.clone()
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                s,
+                "Sheets: {}. Pick another with --sheet.",
+                sheets.join(", ")
+            );
         }
         // Columns of formulas with no values are told about above.
         let skipped: Vec<&str> = self
@@ -1810,7 +1977,13 @@ impl ScanReport {
             let _ = writeln!(s, "Read as numbers: {}", list.join(", "));
         }
         let _ = writeln!(s);
-        if self.derived.is_empty() {
+        if self.derived.is_empty() && self.rows < 4 {
+            let _ = writeln!(
+                s,
+                "No derived columns found: a formula needs at least 4 rows to be told from chance."
+            );
+            return s;
+        } else if self.derived.is_empty() {
             let _ = writeln!(s, "No derived columns found.");
             s += &self.text_relations_text();
             s += &self.rules_text();

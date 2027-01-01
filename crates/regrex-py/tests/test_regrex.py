@@ -122,6 +122,24 @@ def test_fill_a_dataframe_like_its_file():
         regrex.fill_file("no-such-file.csv")
 
 
+def test_fill_gives_back_a_repaired_copy_of_the_data():
+    pd = pytest.importorskip("pandas")
+    path = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
+    frame = pd.read_csv(path)
+    out = regrex.fill(frame)
+    repaired = out["data"]
+    assert isinstance(repaired, pd.DataFrame)
+    assert frame.isna().sum().sum() > repaired.isna().sum().sum()
+    for c in out["changes"]:
+        assert repaired[c["column"]].iloc[c["row"] - 1] == pytest.approx(float(c["after"]))
+    assert repaired.dtypes.to_dict() == frame.dtypes.to_dict()
+    records = frame.to_dict("records")
+    fixed = regrex.fill(records)["data"]
+    c = out["changes"][0]
+    assert fixed[c["row"] - 1][c["column"]] == pytest.approx(float(c["after"]))
+    assert math.isnan(records[c["row"] - 1][c["column"]]), "the data itself is left as it is"
+
+
 def test_errors_are_value_errors():
     with pytest.raises(ValueError, match="unknown unit"):
         regrex.search({"x": [1.0, 2.0]}, [1.0, 2.0], units={"x": "parsecs"}, target_unit="m")
@@ -591,3 +609,88 @@ def test_date_columns_are_checked_as_scan_reads_them():
     by_column = {r["column"]: r["min"] for d in ranges for r in d["checked_range"]}
     assert by_column["start"] == regrex._values(df.start)[0]
     assert by_column["t"] == regrex._values(df.t)[0]
+
+
+def test_fit_a_data_frame():
+    rows = [{"w": w, "h": 1.5 + i / 50} for i, w in enumerate([1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 3)]
+    for r in rows:
+        r["bmi"] = r["w"] * 10 / r["h"] ** 2
+    out = regrex.fit(rows, "bmi")
+    assert out["target"] == "bmi"
+    assert any(c["formula"] == "10 * w / h^2" and c["exact"] for c in out["candidates"])
+    assert regrex.fit(rows, "bmi", inputs=["w"])["inputs"] == ["w"]
+    with pytest.raises(ValueError, match="did you mean"):
+        regrex.fit(rows, "bmii")
+
+
+def test_polars_lazy_frames_and_series():
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame({"qty": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] * 3,
+                       "price": [float(i % 7 + 1) * 1.5 for i in range(30)]})
+    df = df.with_columns((pl.col("qty") * pl.col("price")).alias("total"))
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert [d["formula"] for d in regrex.scan(df.lazy())["derived"]] == ["qty * price"]
+        assert regrex.check(df.lazy(), "total", "qty * price")["matched_rows"] == 30
+    assert regrex.describe(df["qty"])["rows"] == 30
+
+
+def test_regressor_predicts_a_bare_array_by_position():
+    X = {"m": [1.0 + i / 4 for i in range(40)], "v": [5.0 - i / 13 for i in range(40)]}
+    y = [0.5 * m * v * v for m, v in zip(X["m"], X["v"])]
+    r = regrex.Regressor().fit(X, y)
+    rows = [[X["m"][i], X["v"][i]] for i in range(3)]
+    assert list(r.predict(rows)) == pytest.approx(y[:3])
+    with pytest.raises(ValueError, match="fitted on 2: m, v"):
+        r.predict([[1.0], [2.0]])
+
+
+def test_pandas_column_labels_become_names():
+    pd = pytest.importorskip("pandas")
+    rows = [[i, (i * 7) % 11 + 1] for i in range(1, 31)]
+    df = pd.DataFrame([[a, b, a * b] for a, b in rows], columns=pd.MultiIndex.from_tuples(
+        [("in", "qty"), ("in", "price"), ("out", "total")]))
+    assert [d["column"] for d in regrex.scan(df)["derived"]] == ["out total"]
+    df = pd.DataFrame([[a, b, a * b] for a, b in rows])
+    assert [(d["column"], d["formula"]) for d in regrex.scan(df)["derived"]] == [("x2", "x0 * x1")]
+    df = pd.DataFrame([[a, b, a * b] for a, b in rows], columns=["a", "a", "b"])
+    assert [(d["column"], d["formula"]) for d in regrex.scan(df)["derived"]] == [("b", "a * a_2")]
+
+
+def test_evaluate_takes_the_formula_first_too():
+    data = {"a": [1.0, 2.0], "b": [3.0, 4.0]}
+    assert regrex.evaluate(data, "a * b") == regrex.evaluate("a * b", data) == [3.0, 8.0]
+    with pytest.raises(TypeError, match="formula must be text"):
+        regrex.evaluate(data, 3)
+    with pytest.raises(ValueError, match="the columns are a, b"):
+        regrex.evaluate(data, "a * c")
+
+
+def test_regressor_refuses_input_as_scikit_learn_does():
+    np = pytest.importorskip("numpy")
+    X = np.column_stack([np.arange(1.0, 21.0), np.arange(2.0, 22.0)])
+    y = X[:, 0] * X[:, 1]
+    with pytest.raises(ValueError, match="not fitted"):
+        regrex.Regressor().predict(X)
+    with pytest.raises(ValueError, match="Reshape your data"):
+        regrex.Regressor().fit(X[:, 0], y)
+    bad = X.copy()
+    bad[3, 1] = np.nan
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        regrex.Regressor().fit(bad, y)
+    with pytest.raises(ValueError, match="requires y"):
+        regrex.Regressor().fit(X, None)
+    model = regrex.Regressor(max_size=3).fit(X, y.reshape(-1, 1))
+    with pytest.raises(ValueError, match="expecting 2 features"):
+        model.predict(X[:, :1].reshape(-1, 1))
+
+
+def test_regressor_reads_a_frame_of_number_labels_as_x0_x1():
+    pd = pytest.importorskip("pandas")
+    np = pytest.importorskip("numpy")
+    X = np.column_stack([np.arange(1.0, 31.0), (np.arange(30) % 7) + 1.0])
+    y = 3 * X[:, 1]
+    frame = regrex.Regressor(max_size=3).fit(pd.DataFrame(X), y)
+    array = regrex.Regressor(max_size=3).fit(X, y)
+    assert frame.formula_ == array.formula_ == "3 * x1"
