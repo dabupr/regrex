@@ -55,3 +55,19 @@ test("long column names wrap on a phone, in every panel opened", async ({ page }
   );
   expect(wider).toEqual([]);
 });
+
+test("keyboard focus is clearly shown on the drop zone and on the dependency graph", async ({ page }) => {
+  await page.goto("./");
+  await page.locator("#drop").focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#drop")).toHaveCSS("outline-style", "solid");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  const node = page.locator(".chart.graph .node.derived").first();
+  await expect(node).toBeVisible({ timeout: 45_000 });
+  await node.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(node.locator("rect")).toHaveCSS("stroke-width", "3.5px");
+});
