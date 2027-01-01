@@ -4114,43 +4114,52 @@ fn compounding(
                     } else {
                         Expr::binary(BinaryOp::Div, Expr::Var(r), Expr::Const(k))
                     };
-                    let forms = [
-                        Expr::binary(
-                            BinaryOp::Pow,
-                            Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
-                            Expr::Var(n),
-                        ),
-                        Expr::unary(
-                            UnaryOp::Exp,
-                            Expr::binary(BinaryOp::Mul, rate.clone(), Expr::Var(n)),
-                        ),
-                        // The payment of a loan over `n` periods (an
-                        // annuity): `r / (1 - (1 + r)^(-n))`.
-                        Expr::binary(
-                            BinaryOp::Div,
-                            rate.clone(),
+                    // A rate per year paid monthly runs over a count of
+                    // months, or of years paid twelve times (#584).
+                    let months = [
+                        Some(Expr::Var(n)),
+                        (k == 12.0 || k == 1200.0)
+                            .then(|| Expr::binary(BinaryOp::Mul, Expr::Const(12.0), Expr::Var(n))),
+                    ];
+                    for periods in months.into_iter().flatten() {
+                        let forms = [
                             Expr::binary(
-                                BinaryOp::Sub,
-                                Expr::Const(1.0),
+                                BinaryOp::Pow,
+                                Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
+                                periods.clone(),
+                            ),
+                            Expr::unary(
+                                UnaryOp::Exp,
+                                Expr::binary(BinaryOp::Mul, rate.clone(), periods.clone()),
+                            ),
+                            // The payment of a loan over `n` periods (an
+                            // annuity): `r / (1 - (1 + r)^(-n))`.
+                            Expr::binary(
+                                BinaryOp::Div,
+                                rate.clone(),
                                 Expr::binary(
-                                    BinaryOp::Pow,
-                                    Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
-                                    Expr::unary(UnaryOp::Neg, Expr::Var(n)),
+                                    BinaryOp::Sub,
+                                    Expr::Const(1.0),
+                                    Expr::binary(
+                                        BinaryOp::Pow,
+                                        Expr::binary(BinaryOp::Add, Expr::Const(1.0), rate.clone()),
+                                        Expr::unary(UnaryOp::Neg, periods.clone()),
+                                    ),
                                 ),
                             ),
-                        ),
-                    ];
-                    for growth in forms {
-                        let e = Expr::binary(BinaryOp::Mul, Expr::Var(x), growth);
-                        // Most shapes fail on the first few rows already.
-                        if matching_rows(&e, table, &sample, y, &tolerance).len() * 4
-                            < sample.len() * 3
-                        {
-                            continue;
-                        }
-                        let m = matching_rows(&e, table, rows, y, &tolerance);
-                        if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
-                            best = Some((e, m));
+                        ];
+                        for growth in forms {
+                            let e = Expr::binary(BinaryOp::Mul, Expr::Var(x), growth);
+                            // Most shapes fail on the first few rows already.
+                            if matching_rows(&e, table, &sample, y, &tolerance).len() * 4
+                                < sample.len() * 3
+                            {
+                                continue;
+                            }
+                            let m = matching_rows(&e, table, rows, y, &tolerance);
+                            if best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len()) {
+                                best = Some((e, m));
+                            }
                         }
                     }
                 }
@@ -8405,6 +8414,41 @@ mod tests {
             "principal * rate_pct / 1200 / (1 - (1 + rate_pct / 1200)^(-months))"
         );
         assert_eq!(d.matched, 60);
+    }
+
+    #[test]
+    fn a_loan_payment_over_years_paid_monthly_is_found() {
+        // payment = P * r / 12 / (1 - (1 + r / 12)^(-12 * years)) (#584).
+        let mut seed = 5u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..50 {
+            let p = 2500.0 * (2 + next(119)) as f64;
+            let rate = [0.03, 0.035, 0.04, 0.045, 0.05, 0.06][next(6) as usize];
+            let years = [5.0, 10.0, 15.0, 20.0, 30.0][next(5) as usize];
+            let i: f64 = rate / 12.0;
+            let pay = (p * i / (1.0 - (1.0 + i).powf(-12.0 * years)) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([p, rate, years, pay]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["principal", "annual_rate", "years", "monthly_payment"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(3), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 3).expect("payment");
+        assert!(d.formula_text.contains("12 * years"), "{}", d.formula_text);
+        assert_eq!(d.matched, 50);
     }
 
     #[test]

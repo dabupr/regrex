@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A loan's payment over a number of years paid monthly is found: `monthly_payment = principal * annual_rate / 12 / (1 - (1 + annual_rate / 12)^(-(12 * years)))` ([#584](https://github.com/dabupr/regrex/issues/584)).
+
 - The interest of a loan is found as a share of the balance the month before, `Interest = 0.05 / 12 * previous Balance`, instead of a fitted curve of the balance and the month; a formula with fitted constants also gives way to a link to the rows before that holds as often, such as `Balance = previous Balance - Principal` ([#567](https://github.com/dabupr/regrex/issues/567)).
 
 - A running balance is linked to the row before even where the chain breaks: on a bank statement, `opening = previous closing` is reported with the rows where the opening is not the previous closing as exceptions, instead of only restating `closing = opening + deposits - withdrawals` ([#562](https://github.com/dabupr/regrex/issues/562)).
