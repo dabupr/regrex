@@ -527,6 +527,7 @@ pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColu
         }
     }
     drop_rounded_restatements(table, &mut found);
+    drop_read_back_from_shares(table, &mut found);
     break_cycles(table, config, &copies, &profile, &mut found, &|t, skip| {
         explain_column_in(table, t, config, skip, &profile)
     });
@@ -802,6 +803,7 @@ pub fn scan_detailed(
         }
     }
     drop_rounded_restatements(table, &mut out.derived);
+    drop_read_back_from_shares(table, &mut out.derived);
     break_cycles(
         table,
         config,
@@ -813,6 +815,30 @@ pub fn scan_detailed(
     solve_for_the_result(table, config, &profile, &mut out.derived);
     drop_restated_near_misses(&out.derived, &mut out.near_misses);
     out
+}
+
+/// Leaves out a formula for a column read back from its share of the
+/// total (`sales = 11473 * sin(0.01 * share)` or `sales = 99 * share` for
+/// `share = 100 * sales / total of sales`, #592): the share is the
+/// computed one.
+fn drop_read_back_from_shares(table: &Table, found: &mut Vec<DerivedColumn>) {
+    let shares: Vec<(usize, usize)> = found
+        .iter()
+        .filter(|e| {
+            e.steps
+                && e.inputs.len() == 1
+                && e.formula_text
+                    .ends_with(&format!("/ total of {}", table.names[e.inputs[0]]))
+        })
+        .map(|e| (e.target, e.inputs[0]))
+        .collect();
+    found.retain(|d| {
+        d.steps
+            || d.copy
+            || !shares
+                .iter()
+                .any(|&(share, of)| of == d.target && d.inputs.contains(&share))
+    });
 }
 
 /// Leaves out a near miss over exactly the columns of a formula found
@@ -2497,6 +2523,16 @@ fn carried_over_instead(
     skip: &[bool],
     found: Option<DerivedColumn>,
 ) -> Option<DerivedColumn> {
+    // A share of a column's total (#592), over a formula with fitted
+    // constants or none.
+    let fitted = found
+        .as_ref()
+        .is_none_or(|d| !d.steps && !d.copy && crate::confidence::fitted_constants(&d.formula) > 0);
+    if fitted {
+        if let Some(s) = crate::steps::share_of_total(table, target) {
+            return Some(s);
+        }
+    }
     let d = found?;
     // The order of the rows (a month 1 to 60) matched by a curve of
     // fitted constants only within its ±0.5 is a coincidence of a
@@ -7231,6 +7267,31 @@ mod tests {
         assert_eq!(text(4).as_deref(), Some("previous Balance - Principal"));
         // Nor is the month a curve of the interest within its ±0.5.
         assert_eq!(text(0), None);
+    }
+
+    #[test]
+    fn a_share_of_the_column_total_is_found_and_not_read_back() {
+        // Share % = 100 * Sales / total of Sales, to 2 decimals (#592).
+        let sales: Vec<f64> = (0..20u32)
+            .map(|i| f64::from(150 + (i * 397 + 61) % 750))
+            .collect();
+        let total: f64 = sales.iter().sum();
+        let share: Vec<f64> = sales
+            .iter()
+            .map(|s| (10000.0 * s / total).round() / 100.0)
+            .collect();
+        let table = Table {
+            names: ["Sales", "Share %"].map(String::from).to_vec(),
+            columns: vec![sales, share],
+            decimals: vec![Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<(usize, &str)> = found
+            .iter()
+            .map(|d| (d.target, d.formula_text.as_str()))
+            .collect();
+        assert_eq!(texts, vec![(1, "100 * Sales / total of Sales")]);
     }
 
     #[test]

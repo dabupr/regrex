@@ -357,6 +357,54 @@ pub(crate) fn share_of_previous(
     best
 }
 
+/// `target` is a column's share of its own total, as a fraction or in
+/// percent: `share = 100 * sales / total of sales` (#592), within the
+/// rounding of `target`. Only for a column with no missing or negative
+/// values, so that its total is that of the rows shown.
+pub(crate) fn share_of_total(table: &Table, target: usize) -> Option<DerivedColumn> {
+    let decimals = table.decimals.get(target).copied().flatten()?;
+    let tolerance = 0.5 * 10f64.powi(-(decimals as i32)) * (1.0 + 1e-6);
+    let t = &table.columns[target];
+    let n = t.len();
+    if n < MIN_STRETCH || t.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    (0..table.columns.len())
+        .filter(|&c| c != target && !table.is_category(c) && !table.is_timestamp(c))
+        .find_map(|c| {
+            let x = &table.columns[c];
+            if x.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return None;
+            }
+            let total: f64 = x.iter().sum();
+            if total <= 0.0 {
+                return None;
+            }
+            [100.0, 1.0].into_iter().find_map(|k| {
+                let (mut rows, mut failed) = (Vec::new(), Vec::new());
+                for r in 0..n {
+                    if (t[r] - k * x[r] / total).abs() <= tolerance {
+                        rows.push(r);
+                    } else {
+                        failed.push(r);
+                    }
+                }
+                // Most rows must carry some share, or a tiny column of
+                // zeros after rounding would match anything.
+                let shown = (0..n).filter(|&r| t[r].abs() > tolerance).count();
+                (failed.is_empty() && shown * 2 > n).then(|| {
+                    let name = &table.names[c];
+                    let text = if k == 100.0 {
+                        format!("100 * {name} / total of {name}")
+                    } else {
+                        format!("{name} / total of {name}")
+                    };
+                    derived(target, text, vec![c], rows, failed)
+                })
+            })
+        })
+}
+
 /// The number with the fewest significant digits in `[lo, hi]`.
 fn simplest_within(lo: f64, hi: f64) -> Option<f64> {
     let mid = 0.5 * (lo + hi);
