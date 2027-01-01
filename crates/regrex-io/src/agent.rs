@@ -282,6 +282,8 @@ impl AgentReport {
     ) -> Self {
         let table = &loaded.table;
         let config = ScanConfig::default();
+        // Each relation shown for the column it computes (#456).
+        let derived = &regrex_core::solved_for_their_columns(table, derived, &config);
         let copies = find_copies(table, &config);
         let requested = |name: &str| columns.is_empty() || columns.iter().any(|c| c == name);
         let out_columns = agent_columns(loaded, &copies, columns);

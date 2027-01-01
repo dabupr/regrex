@@ -1336,6 +1336,9 @@ impl ScanReport {
     ) -> Self {
         let names = &loaded.table.names;
         let table = &loaded.table;
+        // Each relation shown for the column it computes (#456).
+        let derived =
+            &regrex_core::solved_for_their_columns(table, derived, &ScanConfig::default());
         // The parts of the report don't depend on each other: on 2 million
         // rows each takes a second or more, so they're made side by side.
         // The profile is made once for the structure, the placeholders and
