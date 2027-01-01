@@ -1705,6 +1705,19 @@ fn max_of_formulas(
         }
     }
     let (both, m) = best?;
+    // `max(a - b, b - a)` is `abs(a - b)`.
+    let n = table.n_rows();
+    let (f, g) = (
+        found.formula.eval(&table.columns, &[], n),
+        other.eval(&table.columns, &[], n),
+    );
+    let opposite = rows
+        .iter()
+        .all(|&r| !f[r].is_finite() || (f[r] + g[r]).abs() <= 1e-9 * f[r].abs().max(1.0));
+    let both = match &both {
+        Expr::Binary(BinaryOp::Max, a, _) if opposite => Expr::unary(UnaryOp::Abs, (**a).clone()),
+        _ => both,
+    };
     (m.len() > found.matched).then(|| derived(table, target, both, rows, &m))
 }
 
