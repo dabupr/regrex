@@ -85,7 +85,8 @@ pub(crate) fn explain_by_steps_in(
             .then(|| running_total(table, target, &copies, &steps, config))
             .flatten()
     };
-    distance(table, target, &candidates, &steps, config)
+    previous_of(table, target, &candidates, &steps, config)
+        .or_else(|| distance(table, target, &candidates, &steps, config))
         .or_else(|| running_total(table, target, &candidates, &steps, config))
         .or_else(with_copies)
         .or_else(|| running_total_per_label(table, target, &candidates, order, profile, config))
@@ -218,6 +219,74 @@ fn sample_steps(
         }
     }
     Some((n, ok))
+}
+
+/// `target` as the previous row's value of one of `inputs`, the columns
+/// of the formula found for it, when that holds on every step (#545):
+/// `start_balance = end_balance + principal` restates the formula of
+/// `end_balance`; the balance carried over from the month before is what
+/// sets it.
+pub(crate) fn carried_over(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    profile: &Profile,
+    inputs: &[usize],
+    identity: bool,
+) -> Option<DerivedColumn> {
+    let order = Order::new(table, profile)?;
+    if target == order.column || inputs.contains(&order.column) {
+        return None;
+    }
+    let steps = steps(table, &order);
+    // Over a formula that only restates an identity of the row
+    // (`opening = closing + withdrawals - deposits`), the link to the row
+    // before is what tells where the chain breaks (#562): it may have
+    // exceptions. Over any other formula, it must hold on every step.
+    let strict = ScanConfig {
+        min_match: if identity { config.min_match } else { 1.0 },
+        ..config.clone()
+    };
+    let candidates: Vec<usize> = inputs
+        .iter()
+        .copied()
+        .filter(|&c| c != target && !table.is_category(c))
+        .collect();
+    previous_of(table, target, &candidates, &steps, &strict)
+        .filter(|d| identity || d.exceptions.is_empty())
+}
+
+/// `target` is another column's value on the previous row (#545): a
+/// balance carried over, `start_balance = previous end_balance`. The
+/// other column must differ from `target` on the same row, or it is a copy.
+fn previous_of(
+    table: &Table,
+    target: usize,
+    candidates: &[usize],
+    steps: &[(usize, usize)],
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+    candidates.iter().find_map(|&c| {
+        let x = &table.columns[c];
+        let (rows, failed) = count_steps(table, &[target, c], steps, config.min_match, |a, b| {
+            same(t[b], x[a])
+        })?;
+        // A column equal to `target` on its own row would follow its own
+        // previous value only for a constant.
+        let own = steps.iter().filter(|&&(_, b)| same(t[b], x[b])).count();
+        if own * 2 > steps.len() {
+            return None;
+        }
+        Some(derived(
+            target,
+            format!("previous {}", table.names[c]),
+            vec![c],
+            rows,
+            failed,
+        ))
+    })
 }
 
 /// Each step of `target` is the distance between consecutive points of
