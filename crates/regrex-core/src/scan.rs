@@ -6111,7 +6111,7 @@ mod tests {
             Box::new(Expr::Var(0)),
             Box::new(Expr::Var(1)),
         );
-        assert!((input_rounding(&sum, &table) - 0.1).abs() < 1e-12);
+        assert!((input_rounding(&sum, &table).0 - 0.1).abs() < 1e-12);
     }
 
     #[test]
