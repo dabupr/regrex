@@ -406,6 +406,8 @@ struct Stamp {
 
 /// How a column of dates is read.
 pub(crate) const DATES_NOTE: &str = "dates as days since 1970-01-01";
+/// How a column of times (or durations) without dates is read.
+pub(crate) const TIMES_NOTE: &str = "times as minutes";
 /// How a column of dates with times is read.
 pub(crate) const DATE_TIMES_NOTE: &str = "dates and times as minutes since 1970-01-01";
 
@@ -448,7 +450,7 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
         (values, DATES_NOTE)
     } else if with_date == 0 {
         let values = stamps.iter().map(|s| s.and_then(|s| s.minutes)).collect();
-        (values, "times as minutes")
+        (values, TIMES_NOTE)
     } else {
         let values = stamps
             .iter()
