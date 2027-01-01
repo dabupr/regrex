@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP `check_units` takes a formula with its column (`v = d / t`), the unit given for `v` being the one expected; and a confidence reason says `holds on 99.9% of 5000 rows`, not `100%`, when some rows break.
 - Numbers written with an exponent lose their padding zeros (`2.61e-5`, not `2.61000e-5`), and a scan cut by `--time-limit` says how to search the columns it left.
 - GeoJSON: `.geojson` files are read, a row per feature with its properties as columns and `longitude` and `latitude` for points ([#474](https://github.com/dabupr/regrex/issues/474)).
 - A header cell with a line break (`"unit⏎price"`, as spreadsheets wrap a name) stays one cell instead of being taken for a title line, and the column is named `unit price`; exports still use the file's own name ([#472](https://github.com/dabupr/regrex/issues/472)).

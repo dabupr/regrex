@@ -1115,8 +1115,20 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
     let units = unit_map(args)?;
     let names: Vec<&str> = units.iter().map(|(n, _)| n.as_str()).collect();
     let dims: Vec<Dim> = units.iter().map(|(_, d)| *d).collect();
-    let formula = parse_expr(&string(args, "formula")?, &names).map_err(|e| e.to_string())?;
+    // `v = d / t`: the right side is the formula, and the unit given for
+    // `v` is the one expected, unless `expected` says otherwise.
+    let text = string(args, "formula")?;
+    let (left, right) = regrex_io::own_formula::split_target(&text);
+    let formula = parse_expr(right, &names).map_err(|e| e.to_string())?;
     let dimension = dimension_of(&formula, &dims);
+    let expected_by_name = left.and_then(|l| {
+        units
+            .iter()
+            .find(|(n, _)| n == l)
+            .and_then(|(n, _)| args["units"].get(n))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
     let mut result = match dimension {
         Dimension::Known(d) => json!({ "consistent": true, "dimension": d.to_string() }),
         Dimension::Any => json!({ "consistent": true, "dimension": null }),
@@ -1126,7 +1138,7 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
             "message": "the formula adds or compares quantities with different units",
         }),
     };
-    if let Some(expected) = optional_string(args, "expected")? {
+    if let Some(expected) = optional_string(args, "expected")?.or(expected_by_name) {
         let want = parse_unit(&expected).map_err(|e| e.to_string())?.dim;
         let matches = match dimension {
             Dimension::Known(d) => d == want,
@@ -1561,6 +1573,12 @@ mod tests {
             json!({ "formula": "m + v", "units": { "m": "kg", "v": "m/s" } }),
         );
         assert_eq!(r["structuredContent"]["consistent"], false);
+        // With its column, whose unit is the one expected.
+        let r = call(
+            "check_units",
+            json!({ "formula": "E = m * v", "units": { "m": "kg", "v": "m/s", "E": "J" } }),
+        );
+        assert_eq!(r["structuredContent"]["matches_expected"], false, "{r}");
     }
 
     #[test]
