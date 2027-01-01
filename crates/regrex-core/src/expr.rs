@@ -87,6 +87,11 @@ pub enum BinaryOp {
     /// Remainder, `a mod b`: `a - b * floor(a / b)`, which has the sign of
     /// `b`. Only searched for columns of whole numbers.
     Mod,
+    /// The larger of the two, `max(a, b)`. Not searched; tried on pairs
+    /// of columns by the scan (#440).
+    Max,
+    /// The smaller of the two, `min(a, b)`.
+    Min,
 }
 
 impl BinaryOp {
@@ -115,6 +120,8 @@ impl BinaryOp {
             BinaryOp::Pow => a.powf(b),
             BinaryOp::IntDiv => (a / b).floor(),
             BinaryOp::Mod => a - b * (a / b).floor(),
+            BinaryOp::Max => a.max(b),
+            BinaryOp::Min => a.min(b),
         }
     }
 
@@ -128,12 +135,17 @@ impl BinaryOp {
             BinaryOp::Pow => "^",
             BinaryOp::IntDiv => "div",
             BinaryOp::Mod => "mod",
+            BinaryOp::Max => "max",
+            BinaryOp::Min => "min",
         }
     }
 
     /// Whether `a op b == b op a`.
     pub fn is_commutative(self) -> bool {
-        matches!(self, BinaryOp::Add | BinaryOp::Mul)
+        matches!(
+            self,
+            BinaryOp::Add | BinaryOp::Mul | BinaryOp::Max | BinaryOp::Min
+        )
     }
 
     fn precedence(self) -> u8 {
@@ -141,6 +153,8 @@ impl BinaryOp {
             BinaryOp::Add | BinaryOp::Sub => 1,
             BinaryOp::Mul | BinaryOp::Div | BinaryOp::IntDiv | BinaryOp::Mod => 2,
             BinaryOp::Pow => 3,
+            // Written as a call: never needs parentheses around it.
+            BinaryOp::Max | BinaryOp::Min => 5,
         }
     }
 }
@@ -202,7 +216,12 @@ impl Expr {
             Expr::Binary(op, a, b) => {
                 let w = match op {
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => 1,
-                    BinaryOp::Div | BinaryOp::Pow | BinaryOp::IntDiv | BinaryOp::Mod => 2,
+                    BinaryOp::Div
+                    | BinaryOp::Pow
+                    | BinaryOp::IntDiv
+                    | BinaryOp::Mod
+                    | BinaryOp::Max
+                    | BinaryOp::Min => 2,
                 };
                 w + a.complexity() + b.complexity()
             }
@@ -422,12 +441,20 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: Option<&[String]>) ->
             write!(f, " - ")?;
             write_operand(f, &na, names, 2)
         }
+        Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), a, b) => {
+            write!(f, "{}(", op.symbol())?;
+            write_expr(f, a, names)?;
+            write!(f, ", ")?;
+            write_expr(f, b, names)?;
+            write!(f, ")")
+        }
         Expr::Binary(op, a, b) => {
             let p = op.precedence();
             let (left_min, right_min) = match op {
                 BinaryOp::Add | BinaryOp::Mul => (p, p),
                 BinaryOp::Sub | BinaryOp::Div | BinaryOp::IntDiv | BinaryOp::Mod => (p, p + 1),
                 BinaryOp::Pow => (p + 1, p),
+                BinaryOp::Max | BinaryOp::Min => unreachable!("written as a call"),
             };
             // `*` next to `div` or `mod` reads ambiguously: `2 * (x mod 10)`
             // and `(2 * x) div 3` keep their parentheses.

@@ -164,7 +164,7 @@ fn tokenize(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
             continue;
         }
         let token = match c {
-            '+' | '-' | '*' | '/' | '^' | '%' => Token::Op(c),
+            '+' | '-' | '*' | '/' | '^' | '%' | ',' => Token::Op(c),
             '·' | '×' => Token::Op('*'),
             '−' => Token::Op('-'),
             '(' => Token::Open,
@@ -299,6 +299,24 @@ impl Parser<'_> {
                         "sin" => UnaryOp::Sin,
                         "cos" => UnaryOp::Cos,
                         "abs" => UnaryOp::Abs,
+                        "max" | "min" => {
+                            self.pos += 1;
+                            let a = self.expr()?;
+                            if self.eat_op(&[',']).is_none() {
+                                return Err(ParseError {
+                                    message: format!("{name} takes two values: {name}(a, b)"),
+                                    position: at,
+                                });
+                            }
+                            let b = self.expr()?;
+                            self.close(at)?;
+                            let op = if name == "max" {
+                                BinaryOp::Max
+                            } else {
+                                BinaryOp::Min
+                            };
+                            return Ok(Expr::binary(op, a, b));
+                        }
                         "floor" => {
                             self.pos += 1;
                             let arg = self.expr()?;
@@ -378,6 +396,17 @@ mod tests {
 
     fn parse(text: &str) -> Expr {
         parse_expr(text, &["m", "v", "t", "e_k"]).unwrap()
+    }
+
+    #[test]
+    fn max_and_min_take_two_values() {
+        let e = parse_expr("max(a, b + 1) - min(a, 3)", &["a", "b"]).unwrap();
+        assert_eq!(
+            e.display_with(&["a".into(), "b".into()]).to_string(),
+            "max(a, b + 1) - min(a, 3)"
+        );
+        assert_eq!(e.eval_row(&[2.0, 5.0], &[]), 4.0);
+        assert!(parse_expr("max(a)", &["a"]).is_err());
     }
 
     #[test]

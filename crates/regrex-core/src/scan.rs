@@ -1327,6 +1327,47 @@ fn explain_column_inner(
             }
         }
     }
+    // The larger or smaller of two columns, or a column held to a cap
+    // (`winning = max(bid_a, bid_b)`, `paid = min(claim, 500)`). Tried even
+    // after a match: `winning = bid_a + bid_b - losing` holds as well.
+    if !stopped() {
+        if let Some((pick, pick_rows)) =
+            larger_or_smaller(table, &candidates_cols, target, &rows, config)
+        {
+            let simpler =
+                pick_rows.len() >= matched.len() && pick.complexity() < formula.complexity();
+            // With a cap, the rows at the cap match whatever the column: the
+            // chance test looks at the others.
+            let (checked, held) = match &pick {
+                Expr::Binary(op, a, b)
+                    if matches!((&**a, &**b), (Expr::Var(_), Expr::Const(_))) =>
+                {
+                    let (Expr::Var(c), Expr::Const(cap)) = (&**a, &**b) else {
+                        unreachable!("checked")
+                    };
+                    let x = &table.columns[*c];
+                    let tolerance = row_tolerance(table, target, config);
+                    let off: Vec<usize> = rows
+                        .iter()
+                        .copied()
+                        .filter(|&r| (op.apply(x[r], *cap) - cap).abs() > tolerance(r))
+                        .collect();
+                    let held = pick_rows
+                        .iter()
+                        .filter(|r| off.binary_search(r).is_ok())
+                        .count();
+                    (off, held)
+                }
+                _ => (rows.clone(), pick_rows.len()),
+            };
+            if (simpler || more(pick_rows.len(), &pick, matched.len(), &formula))
+                && !matches_by_chance(table, target, config, &pick, &checked, held)
+            {
+                formula = pick;
+                matched = pick_rows;
+            }
+        }
+    }
     // Compounding over a number of periods held in a column (`principal *
     // (1 + rate_pct / 100)^years`).
     if short(matched.len()) && !stopped() {
@@ -2931,6 +2972,73 @@ fn distinct_values_in(y: &[f64], rows: &[usize], limit: usize) -> usize {
 /// absolute value to be worth trying: otherwise `abs(a - b)` is `a - b` or
 /// `b - a`, which the enumeration already tries.
 const ABS_SIDE_SHARE: f64 = 0.05;
+
+/// `max(a, b)` or `min(a, b)` of two columns, or of a column and a cap
+/// the target holds on many rows (#440). The target must take each side on
+/// a fair share of the rows, or it is just a copy.
+fn larger_or_smaller(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let side = (ABS_SIDE_SHARE * rows.len() as f64).ceil() as usize;
+    let near = |r: usize, v: f64| (y[r] - v).abs() <= tolerance(r).max(1e-9 * v.abs());
+    let sides = |a: &dyn Fn(usize) -> f64, b: &dyn Fn(usize) -> f64| {
+        // Rows where the two differ and the target is one of them.
+        let (mut on_a, mut on_b) = (0, 0);
+        for &r in rows {
+            let (va, vb) = (a(r), b(r));
+            if (va - vb).abs() <= tolerance(r) {
+                continue;
+            }
+            if near(r, va) {
+                on_a += 1;
+            } else if near(r, vb) {
+                on_b += 1;
+            }
+        }
+        on_a >= side && on_b >= side
+    };
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    let mut consider = |e: Expr| {
+        let m = matching_rows(&e, table, rows, y, &tolerance);
+        if m.len() as f64 >= config.min_match * rows.len() as f64
+            && best.as_ref().is_none_or(|(_, bm)| m.len() > bm.len())
+        {
+            best = Some((e, m));
+        }
+    };
+    for (i, &a) in cols.iter().enumerate() {
+        let xa = &table.columns[a];
+        for &b in &cols[i + 1..] {
+            let xb = &table.columns[b];
+            if !sides(&|r| xa[r], &|r| xb[r]) {
+                continue;
+            }
+            for op in [BinaryOp::Max, BinaryOp::Min] {
+                consider(Expr::binary(op, Expr::Var(a), Expr::Var(b)));
+            }
+        }
+        // A cap: the target's largest (for min) or smallest (for max) value.
+        let (lo, hi) = rows
+            .iter()
+            .map(|&r| y[r])
+            .filter(|v| v.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        for (op, cap) in [(BinaryOp::Min, hi), (BinaryOp::Max, lo)] {
+            if cap.is_finite() && sides(&|r| xa[r], &|_| cap) {
+                consider(Expr::binary(op, Expr::Var(a), Expr::Const(cap)));
+            }
+        }
+    }
+    best
+}
 
 /// Compounding: `x * (1 + r / k)^n` (interest, growth over periods) or
 /// `x * exp(r / k * n)`, for an amount `x`, a rate `r` in units (`k` = 1)
@@ -5496,6 +5604,48 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn the_larger_of_two_columns_and_a_cap_are_found() {
+        // winning = max(bid_a, bid_b), losing = min(bid_a, bid_b), paid =
+        // min(claim, 500) (#440).
+        let mut seed = 5u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 6];
+        for _ in 0..60 {
+            let (a, b, c) = (1.0 + next(500), 1.0 + next(500), 50.0 + next(1450));
+            for (col, v) in columns
+                .iter_mut()
+                .zip([a, b, a.max(b), a.min(b), c, c.min(500.0)])
+            {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["bid_a", "bid_b", "winning", "losing", "claim", "paid"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0); 6],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(text(2), "max(bid_a, bid_b)");
+        assert_eq!(text(3), "min(bid_a, bid_b)");
+        assert_eq!(text(5), "min(claim, 500)");
     }
 
     #[test]

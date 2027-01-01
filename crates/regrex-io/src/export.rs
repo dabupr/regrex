@@ -384,6 +384,18 @@ impl Writer<'_> {
                     }
                     (BinaryOp::Mod, Target::Python) => (format!("np.mod({}, {})", a.0, b.0), Atom),
                     (BinaryOp::Mod, Target::Excel) => (format!("MOD({}, {})", a.0, b.0), Atom),
+                    (BinaryOp::Max, Target::Sql | Target::Excel) => {
+                        (format!("MAX({}, {})", a.0, b.0), Atom)
+                    }
+                    (BinaryOp::Min, Target::Sql | Target::Excel) => {
+                        (format!("MIN({}, {})", a.0, b.0), Atom)
+                    }
+                    (BinaryOp::Max, Target::Python) => {
+                        (format!("np.maximum({}, {})", a.0, b.0), Atom)
+                    }
+                    (BinaryOp::Min, Target::Python) => {
+                        (format!("np.minimum({}, {})", a.0, b.0), Atom)
+                    }
                     (op, _) => return Err(format!("it uses {op:?}, which cannot be exported yet")),
                 }
             }
