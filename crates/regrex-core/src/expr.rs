@@ -384,6 +384,11 @@ struct Ctx<'a> {
 fn negated_leading(e: &Expr) -> Option<Expr> {
     match e {
         Expr::Const(c) if *c < 0.0 => Some(Expr::Const(-c)),
+        Expr::Unary(UnaryOp::Neg, a) => Some((**a).clone()),
+        // `1 + -1 * x` as `1 - x`, not `1 - 1 * x`.
+        Expr::Binary(BinaryOp::Mul, a, b) if matches!(**a, Expr::Const(c) if c == -1.0) => {
+            Some((**b).clone())
+        }
         Expr::Binary(op @ (BinaryOp::Mul | BinaryOp::Div), a, b) => {
             negated_leading(a).map(|na| Expr::binary(*op, na, (**b).clone()))
         }

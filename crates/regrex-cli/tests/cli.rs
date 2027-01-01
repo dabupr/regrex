@@ -960,6 +960,50 @@ fn fill_repairs_missing_cells_and_flags_wrong_ones() {
 }
 
 #[test]
+fn fill_solves_a_formula_for_an_input_with_empty_cells() {
+    // The scan gives `discount = 1 - total / (units * price)`; the empty
+    // totals are filled by solving it for `total`.
+    let dir = std::env::temp_dir().join("regrex-fill-solve");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sales.csv");
+    let mut text = String::from("units,price,discount,total\n");
+    let mut expected = Vec::new();
+    for i in 0..40u32 {
+        let units = 1 + (i * 7) % 19;
+        let price = 5.0 + f64::from((i * 37) % 97) * 0.55;
+        let discount = [0.0, 0.05, 0.1][(i % 3) as usize];
+        let total = (f64::from(units) * price * (1.0 - discount) * 100.0).round() / 100.0;
+        if i % 9 == 4 {
+            text.push_str(&format!("{units},{price:.2},{discount},\n"));
+            expected.push(format!("{total:.2}"));
+        } else {
+            text.push_str(&format!("{units},{price:.2},{discount},{total:.2}\n"));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap(), "--flag"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("total = (1 - discount) * units * price: 4 filled"),
+        "{stderr}"
+    );
+    let rows: Vec<Vec<&str>> = stdout.lines().map(|l| l.split(',').collect()).collect();
+    let flag = rows[0].iter().position(|h| *h == "total_regrex").unwrap();
+    let filled: Vec<f64> = rows[1..]
+        .iter()
+        .filter(|r| r[flag] == "filled")
+        .map(|r| r[3].parse().unwrap())
+        .collect();
+    assert_eq!(filled.len(), expected.len());
+    // A total at half a cent may round either way and still give the
+    // discount back.
+    for (got, want) in filled.iter().zip(&expected) {
+        let want: f64 = want.parse().unwrap();
+        assert!((got - want).abs() < 0.011, "{got} vs {want}");
+    }
+}
+
+#[test]
 fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
     // `net (EUR)` is the column `net`; `?` and `NA` stand for missing cells.
     let path = std::env::temp_dir().join(format!("regrex-units-fill-{}.csv", std::process::id()));

@@ -107,4 +107,4 @@ repaired.csv: 60 rows, formulas of invoices-report.json
   holds           total = net + vat   100% of rows (was 98%)
 ```
 
-Without `--report`, `regrex fill` scans the file first. Only formulas at least `likely` change cells (`--min-confidence sure` for the surest only), and formulas that link a row to the previous one or whose constants change from run to run are left as they are, with the reason.
+Without `--report`, `regrex fill` scans the file first. Only formulas at least `likely` change cells (`--min-confidence sure` for the surest only), and formulas that link a row to the previous one or whose constants change from run to run are left as they are, with the reason. A column with empty cells that no formula gives, but that a formula reads, is filled by solving that formula for it: with `discount = 1 - total / (units * price)`, an empty total becomes `(1 - discount) * units * price`, kept only where it gives the discount back and, when the discount is rounded, where no other total would.

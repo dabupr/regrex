@@ -187,7 +187,11 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
             // `-60 * distance / (departure - arrival)` as `60 * distance /
             // (arrival - departure)`: the same value, with no minus sign.
             let flip = negative % 2 == 1 && difference.is_some();
-            if constants < 2 && !flip {
+            // `1 * total / units` as `total / units`.
+            let one = factors
+                .iter()
+                .any(|(_, f)| matches!(f, Expr::Const(c) if c.abs() == 1.0));
+            if constants < 2 && !flip && !one {
                 return rebuild_children(e);
             }
             if let (true, Some(i)) = (flip, difference) {
@@ -226,12 +230,114 @@ pub fn merge_like_terms(e: &Expr) -> Expr {
             for f in over {
                 out = Expr::binary(BinaryOp::Mul, out, f);
             }
-            for f in under {
-                out = Expr::binary(BinaryOp::Div, out, f);
+            // One division by the product of the divisors, as written.
+            let mut under = under.into_iter();
+            if let Some(first) = under.next() {
+                let divisor = under.fold(first, |acc, f| Expr::binary(BinaryOp::Mul, acc, f));
+                out = Expr::binary(BinaryOp::Div, out, divisor);
             }
             out
         }
         _ => rebuild_children(e),
+    }
+}
+
+/// `formula` solved for column `var`: with `value` standing for what the
+/// formula gives, the expression of `var` in `value` and the other columns
+/// (`total = qty * price` solved for `price` is `total / qty`). `None` when
+/// `var` appears other than once, or under an operation that can't be
+/// undone (a square, an absolute value, a rounding).
+///
+/// ```
+/// use regrex_core::simplify::solve_for;
+/// use regrex_core::{BinaryOp, Expr, UnaryOp};
+///
+/// // discount = 1 - total / (qty * price), solved for total (column 0).
+/// let total = Expr::Var(0);
+/// let sale = Expr::binary(BinaryOp::Mul, Expr::Var(1), Expr::Var(2));
+/// let discount = Expr::binary(
+///     BinaryOp::Sub,
+///     Expr::Const(1.0),
+///     Expr::binary(BinaryOp::Div, total, sale),
+/// );
+/// let solved = solve_for(&discount, 0, Expr::Var(3)).unwrap();
+/// let row = [0.0, 4.0, 2.5, 0.1]; // qty 4, price 2.5, discount 10%
+/// assert!((solved.eval_row(&row, &[]) - 9.0).abs() < 1e-12);
+/// ```
+pub fn solve_for(formula: &Expr, var: usize, value: Expr) -> Option<Expr> {
+    fn count(e: &Expr, var: usize) -> usize {
+        match e {
+            Expr::Var(i) => usize::from(*i == var),
+            Expr::Const(_) | Expr::Param(_) => 0,
+            Expr::Unary(_, a) => count(a, var),
+            Expr::Binary(_, a, b) => count(a, var) + count(b, var),
+        }
+    }
+    // `-(a - b)` as `b - a`.
+    fn neg(value: Expr) -> Expr {
+        match value {
+            Expr::Binary(BinaryOp::Sub, a, b) => Expr::Binary(BinaryOp::Sub, b, a),
+            Expr::Unary(UnaryOp::Neg, a) => *a,
+            // `-((a - b) * c)` as `(b - a) * c`.
+            Expr::Binary(op @ (BinaryOp::Mul | BinaryOp::Div), a, b)
+                if matches!(
+                    *a,
+                    Expr::Binary(BinaryOp::Sub, _, _)
+                        | Expr::Binary(BinaryOp::Mul | BinaryOp::Div, _, _)
+                ) =>
+            {
+                Expr::Binary(op, Box::new(neg(*a)), b)
+            }
+            v => Expr::unary(UnaryOp::Neg, v),
+        }
+    }
+    if count(formula, var) != 1 {
+        return None;
+    }
+    let mut e = formula;
+    let mut value = value;
+    loop {
+        match e {
+            Expr::Var(_) => return Some(merge_like_terms(&value)),
+            Expr::Const(_) | Expr::Param(_) => return None,
+            Expr::Unary(op, a) => {
+                value = match op {
+                    UnaryOp::Neg => neg(value),
+                    UnaryOp::Sqrt => Expr::unary(UnaryOp::Square, value),
+                    UnaryOp::Exp => Expr::unary(UnaryOp::Log, value),
+                    UnaryOp::Log => Expr::unary(UnaryOp::Exp, value),
+                    _ => return None,
+                };
+                e = a;
+            }
+            Expr::Binary(op, a, b) => {
+                let left = count(a, var) == 1;
+                let (inner, other) = if left { (a, b) } else { (b, a) };
+                let other = (**other).clone();
+                value = match (op, left) {
+                    (BinaryOp::Add, _) => Expr::binary(BinaryOp::Sub, value, other),
+                    (BinaryOp::Mul, _) if matches!(other, Expr::Const(c) if c == -1.0) => {
+                        neg(value)
+                    }
+                    (BinaryOp::Mul, _) => Expr::binary(BinaryOp::Div, value, other),
+                    (BinaryOp::Sub, true) => Expr::binary(BinaryOp::Add, value, other),
+                    (BinaryOp::Sub, false) => Expr::binary(BinaryOp::Sub, other, value),
+                    (BinaryOp::Div, true) => Expr::binary(BinaryOp::Mul, value, other),
+                    (BinaryOp::Div, false) => Expr::binary(BinaryOp::Div, other, value),
+                    // x^k with k a number, not even (x^2 = 9 leaves the
+                    // sign of x open): x = value^(1/k).
+                    (BinaryOp::Pow, true) if matches!(other, Expr::Const(k) if k != 0.0 && k % 2.0 != 0.0) => {
+                        Expr::binary(
+                            BinaryOp::Pow,
+                            value,
+                            Expr::binary(BinaryOp::Div, Expr::Const(1.0), other),
+                        )
+                    }
+                    _ => return None,
+                };
+                e = inner;
+            }
+        }
     }
 }
 
@@ -476,6 +582,9 @@ mod tests {
         assert_eq!(show("3 * x / 2"), "1.5 * x");
         assert_eq!(show("2 * x / 2 / dn"), "x / dn");
         assert_eq!(show("0.5 * x / dn"), "0.5 * x / dn");
+        assert_eq!(show("1 - 1 * x / (dn * mavg)"), "1 - x / (dn * mavg)");
+        assert_eq!(show("1 / dn"), "1 / dn");
+        assert_eq!(show("-1 * x / (dn * mavg) + 1"), "1 - x / (dn * mavg)");
         assert_eq!(show("-60 * dn / (x - mavg)"), "60 * dn / (mavg - x)");
         assert_eq!(show("-0.1 * x * (mavg - 10)"), "0.1 * x * (10 - mavg)");
         assert_eq!(show("-2 * x"), "-2 * x");

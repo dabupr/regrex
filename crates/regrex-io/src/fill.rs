@@ -13,7 +13,7 @@ use crate::Loaded;
 use regrex_core::confidence::{assess, Confidence};
 use regrex_core::rounding::Rule;
 use regrex_core::scan::Condition;
-use regrex_core::{DerivedColumn, Table};
+use regrex_core::{DerivedColumn, Expr, Table};
 use serde::Serialize;
 
 /// What `fill` may do.
@@ -188,6 +188,7 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
         let position = loaded.header_position(name);
         let mut flags = vec![String::new(); rows.len()];
         if let (None, Some(position)) = (&skip, position) {
+            let style = Style::of(loaded, position);
             for r in 0..table.n_rows().min(rows.len()) {
                 let stored = table.columns[d.target][r];
                 let breaks = breaks_at(table, d, r);
@@ -202,7 +203,7 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
                     .get(position)
                     .is_none_or(|c| crate::cells::is_missing(c));
                 if empty && !stored.is_finite() {
-                    set(&mut rows[r], position, text(table, d, value));
+                    set(&mut rows[r], position, style.write(text(table, d, value)));
                     report.filled += 1;
                     flags[r] = "filled".into();
                 } else if breaks {
@@ -214,7 +215,7 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
                         report.ambiguous += 1;
                         flags[r] = "breaks".into();
                     } else if options.overwrite && culprit[r] == Some(i) {
-                        set(&mut rows[r], position, text(table, d, value));
+                        set(&mut rows[r], position, style.write(text(table, d, value)));
                         report.replaced += 1;
                         flags[r] = "replaced".into();
                     } else {
@@ -233,6 +234,121 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
         }
         report.skipped = skip;
         columns.push(report);
+    }
+    // An input with empty cells that no formula gives is filled by solving
+    // a formula for it (`discount = 1 - total / (qty * price)` fills
+    // `total`), where the value found gives the formula's column back.
+    let targets: Vec<usize> = derived.iter().map(|d| d.target).collect();
+    let mut solved_columns: Vec<usize> = Vec::new();
+    for (d, report) in derived.iter().zip(columns.clone()) {
+        if report.skipped.is_some() || d.regime.is_some() || d.steps || d.other.is_some() {
+            continue;
+        }
+        for &var in &d.inputs {
+            if targets.contains(&var) || solved_columns.contains(&var) || var == d.target {
+                continue;
+            }
+            let (Some(position), Some(decimals)) = (
+                loaded.header_position(&table.names[var]),
+                table.decimals[var],
+            ) else {
+                continue;
+            };
+            // Not a column of dates or times, whose cells are no numbers.
+            if loaded
+                .converted
+                .iter()
+                .any(|(c, how)| *c == table.names[var] && !how.starts_with("numbers in "))
+            {
+                continue;
+            }
+            let style = Style::of(loaded, position);
+            let Some(solved) =
+                regrex_core::simplify::solve_for(&d.formula, var, Expr::Var(d.target))
+            else {
+                continue;
+            };
+            // Whether the formula's column holds its values far closer than
+            // its decimals round them (`0.05` for a discount of exactly 5%).
+            let exact = d.rounding.is_none()
+                && table.decimals[d.target].is_some_and(|k| {
+                    let half = 0.5 / 10f64.powi(k as i32);
+                    let mut checked = 0;
+                    let worst = (0..table.n_rows())
+                        .filter(|r| d.exceptions.binary_search(r).is_err())
+                        .filter_map(|r| {
+                            let row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
+                            let e = (d.formula.eval_row(&row, &[]) - row[d.target]).abs();
+                            e.is_finite().then_some(e)
+                        })
+                        .inspect(|_| checked += 1)
+                        .fold(0.0, f64::max);
+                    checked >= 4 && worst < 0.1 * half
+                });
+            let mut filled = 0;
+            let mut flags = vec![String::new(); rows.len()];
+            for r in 0..table.n_rows().min(rows.len()) {
+                let empty = rows[r]
+                    .get(position)
+                    .is_none_or(|c| crate::cells::is_missing(c));
+                if !empty || table.columns[var][r].is_finite() {
+                    if table.columns[var][r].is_finite() {
+                        flags[r] = "ok".into();
+                    }
+                    continue;
+                }
+                let mut row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
+                let v = solved.eval_row(&row, &[]);
+                if !v.is_finite() {
+                    continue;
+                }
+                let scale = 10f64.powi(decimals as i32);
+                // As in the scan, a value a hair below a half counts as it.
+                let v = ((v * scale * 1e6).round() / 1e6).round() / scale;
+                let stored = table.columns[d.target][r];
+                let mut gives_back = |x: f64| {
+                    row[var] = x;
+                    let back = d.formula.eval_row(&row, &[]);
+                    back.is_finite() && round(table, d, back) == stored
+                };
+                // The value must give the formula's column back, and be
+                // the only one that does unless that column holds the
+                // formula's values unrounded: a rounded or truncated result
+                // leaves several.
+                let step = 1.0 / scale;
+                if !gives_back(v) || !exact && (gives_back(v - step) || gives_back(v + step)) {
+                    continue;
+                }
+                set(
+                    &mut rows[r],
+                    position,
+                    style.write(format!("{v:.*}", decimals as usize)),
+                );
+                filled += 1;
+                flags[r] = "filled".into();
+            }
+            if filled == 0 {
+                continue;
+            }
+            solved_columns.push(var);
+            let names: Vec<String> = table.names.clone();
+            columns.push(FillColumn {
+                column: table.names[var].clone(),
+                formula: solved.display_with(&names).to_string(),
+                filled,
+                breaks: 0,
+                breaks_rows: Vec::new(),
+                replaced: 0,
+                ambiguous: 0,
+                skipped: None,
+            });
+            if options.flag {
+                header.push(format!("{}_regrex", table.names[var]));
+                for (row, flag) in rows.iter_mut().zip(flags) {
+                    row.push(flag);
+                }
+            }
+        }
     }
     Filled {
         header,
@@ -348,6 +464,109 @@ fn text(table: &Table, d: &DerivedColumn, v: f64) -> String {
     match decimals {
         Some(k) => format!("{v:.*}", k as usize),
         None => regrex_core::expr::format_number(v),
+    }
+}
+
+/// How a column writes its numbers, seen in its cells: a currency or a
+/// unit around them (`12,50 €`), a percent sign, a decimal comma and
+/// thousands separators. A filled cell is written the same way.
+#[derive(Debug, Default)]
+struct Style {
+    prefix: String,
+    suffix: String,
+    percent: bool,
+    comma: bool,
+    thousands: bool,
+}
+
+impl Style {
+    fn of(loaded: &Loaded, position: usize) -> Style {
+        let cells: Vec<&str> = (0..loaded.rows.len())
+            .map(|r| loaded.rows.cell(r, position).trim())
+            .filter(|c| !crate::cells::is_missing(c))
+            .collect();
+        let Some(first) = cells.first() else {
+            return Style::default();
+        };
+        let number = |c: char| c.is_ascii_digit();
+        let (Some(start), Some(end)) = (first.find(number), first.rfind(number)) else {
+            return Style::default();
+        };
+        let mut prefix = first[..start].to_string();
+        if prefix.ends_with(['-', '+', '−']) {
+            prefix.pop();
+        }
+        let suffix = first[end + 1..].to_string();
+        let percent = suffix.trim() == "%";
+        let comma = loaded
+            .rows
+            .iter()
+            .any(|r| r.iter().any(crate::clearly_decimal_comma));
+        let group = if comma { '.' } else { ',' };
+        let thousands = cells.iter().any(|c| {
+            let digits: String = c
+                .chars()
+                .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',')
+                .collect();
+            digits.contains(group)
+                && digits
+                    .split(group)
+                    .skip(1)
+                    .all(|p| p.chars().take_while(char::is_ascii_digit).count() == 3)
+        });
+        Style {
+            prefix,
+            suffix,
+            percent,
+            comma,
+            thousands,
+        }
+    }
+
+    /// `number`, a plain number as Rust writes it, written this way.
+    fn write(&self, number: String) -> String {
+        let mut number = number;
+        if self.percent {
+            if let Ok(v) = number.parse::<f64>() {
+                let decimals = number
+                    .split('.')
+                    .nth(1)
+                    .map_or(0, str::len)
+                    .saturating_sub(2);
+                number = format!("{:.*}", decimals, v * 100.0);
+            }
+        }
+        if self.prefix.is_empty() && self.suffix.is_empty() && !self.comma && !self.thousands {
+            return number;
+        }
+        let (sign, rest) = match number.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", number.as_str()),
+        };
+        let (whole, fraction) = match rest.split_once('.') {
+            Some((w, f)) => (w, Some(f)),
+            None => (rest, None),
+        };
+        let mut whole = whole.to_string();
+        if self.thousands && !whole.contains('e') {
+            let group = if self.comma { '.' } else { ',' };
+            let digits: Vec<char> = whole.chars().collect();
+            whole = String::new();
+            for (i, ch) in digits.iter().enumerate() {
+                if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                    whole.push(group);
+                }
+                whole.push(*ch);
+            }
+        }
+        let point = if self.comma { ',' } else { '.' };
+        let mut out = format!("{sign}{}{whole}", self.prefix);
+        if let Some(f) = fraction {
+            out.push(point);
+            out.push_str(f);
+        }
+        out.push_str(&self.suffix);
+        out
     }
 }
 
@@ -472,5 +691,31 @@ impl Filled {
             value["not_written"] = serde_json::json!(self.not_written);
         }
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(file: &str) -> Style {
+        let loaded = crate::load_bytes("t.csv", file.as_bytes(), None).unwrap();
+        Style::of(&loaded, 1)
+    }
+
+    #[test]
+    fn a_filled_cell_is_written_like_the_others_of_its_column() {
+        let s = style("a;b\n1;11.039,41\n2;\n3;9.753,24\n4;0,50\n");
+        assert_eq!(s.write("6475.15".into()), "6.475,15");
+        assert_eq!(s.write("-12.5".into()), "-12,5");
+        let s = style("a,b\n1,21%\n2,\n3,10%\n4,4%\n");
+        assert_eq!(s.write("0.21".into()), "21%");
+        assert_eq!(s.write("0.125".into()), "12.5%");
+        let s = style("a,b\n1,12.50 €\n2,\n3,3.10 €\n4,1.00 €\n");
+        assert_eq!(s.write("7.25".into()), "7.25 €");
+        let s = style("a,b\n1,\"$1,200.00\"\n2,\n3,$3.10\n4,$15.00\n");
+        assert_eq!(s.write("2500.5".into()), "$2,500.5");
+        let s = style("a,b\n1,1.5\n2,\n3,2\n4,7\n");
+        assert_eq!(s.write("1234.5".into()), "1234.5");
     }
 }
