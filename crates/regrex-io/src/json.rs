@@ -293,6 +293,19 @@ mod tests {
     }
 
     #[test]
+    fn the_shapes_pandas_writes() {
+        let split =
+            r#"{"columns": ["net", "vat"], "index": [0, 1], "data": [[10, 2.1], [20, 4.2]]}"#;
+        let (header, data) = rows(split);
+        assert_eq!(header, ["net", "vat"]);
+        assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
+        let (header, data) =
+            rows(r#"{"0": {"net": 10, "vat": 2.1}, "1": {"net": 20, "vat": 4.2}}"#);
+        assert_eq!(header, ["net", "vat"]);
+        assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
+    }
+
+    #[test]
     fn helpful_errors() {
         assert!(parse("42").unwrap_err().0.contains("expected an array"));
         assert!(parse("[1, {").unwrap_err().0.contains("invalid JSON"));

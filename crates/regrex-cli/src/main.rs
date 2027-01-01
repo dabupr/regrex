@@ -224,7 +224,28 @@ fn main() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    match run(Cli::parse()) {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            // `regrex scan *.csv`: one file at a time, said plainly.
+            if e.kind() == clap::error::ErrorKind::UnknownArgument {
+                if let Some(extra) = e.get(clap::error::ContextKind::InvalidArg) {
+                    let extra = extra.to_string();
+                    if !extra.starts_with('-') && std::path::Path::new(&extra).exists() {
+                        let command = std::env::args().nth(1).unwrap_or_else(|| "scan".into());
+                        eprintln!(
+                            "error: regrex reads one file at a time, and {extra} is a second one. \
+                             Run it once per file (for f in *.csv; do regrex {command} \"$f\"; done), \
+                             or match the rows of two files with --with {extra}"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            e.exit()
+        }
+    };
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");

@@ -25,6 +25,7 @@ pub mod agent;
 mod cells;
 #[cfg(any(feature = "parquet", feature = "arrow"))]
 mod columnar;
+mod dates;
 mod hidden;
 pub mod join;
 pub mod library_search;
@@ -79,6 +80,31 @@ pub struct Loaded {
     /// Lines above the header of a CSV file that were left out: a title,
     /// a date, a blank line (see [`header_line`]).
     pub lines_above_header: usize,
+    /// Whether the last row was left out because it holds the totals of
+    /// the rows above (see [`without_total_row`]).
+    pub total_row_left_out: bool,
+    /// Rows that repeat the header, as files joined one after the other
+    /// have, left out.
+    pub header_rows_left_out: usize,
+    /// Notes below the data (`Source: ...`, `* provisional`) that were
+    /// left out (see [`notes_below`]).
+    pub lines_below_data: usize,
+    /// Where a sheet's cells start, counted from 0: `(1, 1)` when the first
+    /// cell with a value is B2, `(0, 0)` for other files. The header is
+    /// `lines_above_header` rows below it.
+    pub sheet_origin: (usize, usize),
+    /// The position in the file of each column of `header`, when empty
+    /// columns of the file were left out; empty when none was.
+    pub file_columns: Vec<usize>,
+    /// Whether the header takes two lines, the first naming groups of
+    /// columns (`Sales,,Costs,`) and the second the columns (`Q1,Q2,Q1,Q2`),
+    /// joined in the names (`Sales Q1`).
+    pub second_header_line: bool,
+    /// Columns of a workbook that hold formulas but no saved values, as a
+    /// file written by a script is: `(column, formula)`, the formula in
+    /// column names when it only uses cells of its own row (`Quantitat *
+    /// Preu` for `=C4*D4`), else as written (`=SUM(C4:C28)`).
+    pub formulas_without_values: Vec<(String, String)>,
 }
 
 /// The sheets of `loaded` for a report: all of them when there are two or
@@ -153,10 +179,10 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         (bytes, name)
     };
-    let ((header, rows, sheets), above) = parse_bytes(name, &bytes, sheet)?;
+    let ((header, rows, sheets), shape) = parse_bytes(name, &bytes, sheet)?;
     // The file is read: only its cells are kept from here on.
     drop(bytes);
-    finish(header, rows, sheets, above)
+    finish(header, rows, sheets, shape)
 }
 
 /// A file name for data read from standard input, which has none: JSON
@@ -178,7 +204,7 @@ pub fn load_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> Result<Loaded, 
         header,
         rows.into_iter().collect::<TextRows>(),
         Vec::new(),
-        0,
+        Shape::default(),
     )
 }
 
@@ -255,8 +281,8 @@ impl Columnar {
 /// spreadsheets and JSON. The first row of CSV and spreadsheets must hold
 /// the column names. For a SQLite database, `sheet` names the table.
 pub fn load_bytes(file_name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Loaded, LoadError> {
-    let ((header, rows, sheets), above) = parse_bytes(file_name, bytes, sheet)?;
-    finish(header, rows, sheets, above)
+    let ((header, rows, sheets), shape) = parse_bytes(file_name, bytes, sheet)?;
+    finish(header, rows, sheets, shape)
 }
 
 /// The header and rows of a file, as text, and its sheets.
@@ -264,7 +290,7 @@ fn parse_bytes(
     file_name: &str,
     bytes: &[u8],
     sheet: Option<&str>,
-) -> Result<(Parsed, usize), LoadError> {
+) -> Result<(Parsed, Shape), LoadError> {
     // A gzipped file (`data.csv.gz`) is read as the file inside.
     if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut inside = Vec::new();
@@ -274,7 +300,7 @@ fn parse_bytes(
         return parse_bytes(name, &inside, sheet);
     }
     Ok(if let Some(format) = Columnar::of(file_name, bytes) {
-        (format.read(bytes, sheet)?, 0)
+        (format.read(bytes, sheet)?, Shape::default())
     } else if is_spreadsheet(file_name) || looks_like_workbook(bytes) {
         read_spreadsheet(bytes, sheet).map_err(|e| {
             if bytes.starts_with(b"PK") && !is_spreadsheet(file_name) {
@@ -287,13 +313,17 @@ fn parse_bytes(
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let (header, rows) = json::parse(text)?;
-        ((header, rows.into(), Vec::new()), 0)
+        ((header, rows.into(), Vec::new()), Shape::default())
     } else {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let above = header_line(text);
         let (header, rows) = parse_csv(text)?;
-        ((header, rows, Vec::new()), above)
+        let shape = Shape {
+            above,
+            ..Shape::default()
+        };
+        ((header, rows, Vec::new()), shape)
     })
 }
 
@@ -332,17 +362,30 @@ fn windows_1252(b: u8) -> char {
     }
 }
 
+/// What a file holds besides its header and rows.
+#[derive(Debug, Default)]
+struct Shape {
+    /// Lines (or sheet rows) above the header that were left out.
+    above: usize,
+    /// The formulas of a sheet's columns that have no saved values.
+    formulas: Vec<(String, String)>,
+    /// Where a sheet's cells start (row, column), from 0.
+    origin: (usize, usize),
+}
+
 fn finish(
     header: Vec<String>,
     rows: TextRows,
     sheets: Vec<String>,
-    lines_above_header: usize,
+    shape: Shape,
 ) -> Result<Loaded, LoadError> {
     if header.is_empty() {
         return Err(err("the file is empty"));
     }
     Ok(Loaded {
-        lines_above_header,
+        lines_above_header: shape.above,
+        formulas_without_values: shape.formulas,
+        sheet_origin: shape.origin,
         ..build_table(header, rows, sheets)
     })
 }
@@ -370,16 +413,21 @@ pub fn header_line(text: &str) -> usize {
             .and_then(Result::ok)
             .map_or(0, |r| r.len())
     };
+    // Comment lines, as scientific and log files start with: `# units: m, s`.
+    let comment = |line: &str| line.trim_start().starts_with('#');
     for (i, line) in lines.iter().enumerate().take(LOOK) {
+        if comment(line) {
+            continue;
+        }
         let d = delimiter_of(line);
         let n = fields(line, d);
         if n < 2 {
             continue;
         }
-        // Only lines of one cell (a title, a date) or blank ones are left
-        // out: a line of several cells is the header, even when the rows
-        // below have one more (a trailing separator).
-        if lines[..i].iter().any(|l| fields(l, d) > 1) {
+        // Only lines of one cell (a title, a date), comments or blank ones
+        // are left out: a line of several cells is the header, even when
+        // the rows below have one more (a trailing separator).
+        if lines[..i].iter().any(|l| !comment(l) && fields(l, d) > 1) {
             return 0;
         }
         let next: Vec<usize> = lines[i + 1..]
@@ -389,6 +437,19 @@ pub fn header_line(text: &str) -> usize {
             .map(|l| fields(l, d))
             .collect();
         if !next.is_empty() && next.iter().all(|&m| m == n) {
+            // The last comment is the header when it names as many columns
+            // and this line is data: `#d,t,v` above `3,1.5,2`.
+            let above = lines[..i].iter().rposition(|l| !l.trim().is_empty());
+            if let Some(a) = above.filter(|&a| comment(lines[a])) {
+                let names = lines[a].trim_start().trim_start_matches('#');
+                let has_number = |l: &str| {
+                    l.split(d as char)
+                        .any(|c| parse_number_with(c, false).is_some())
+                };
+                if fields(names, d) == n && has_number(line) && !has_number(names) {
+                    return a;
+                }
+            }
             return i;
         }
     }
@@ -426,12 +487,19 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
         .flexible(true)
         .trim(csv::Trim::All)
         .from_reader(text.as_bytes());
-    let header: Vec<String> = reader
+    let mut header: Vec<String> = reader
         .headers()
         .map_err(|e| err(format!("invalid CSV header: {e}")))?
         .iter()
         .map(str::to_string)
         .collect();
+    // A header written as a comment: `#d,t,v`, `#CHROM`.
+    if let Some(first) = header.first_mut() {
+        let bare = first.trim_start_matches('#').trim();
+        if first.starts_with('#') && !bare.is_empty() && skip > 0 {
+            *first = bare.to_string();
+        }
+    }
     // Room for every row at once: the cells hold at most the file's bytes,
     // and most rows have as many cells as the header.
     let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
@@ -452,7 +520,7 @@ type Parsed = (Vec<String>, TextRows, Vec<String>);
 
 /// The sheet's header, rows and sheet names, and the rows above its header
 /// that were left out (a title, a date, blank rows: see [`sheet_header_row`]).
-fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize), LoadError> {
+fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, Shape), LoadError> {
     let mut workbook: Sheets<_> = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| {
             err(format!(
@@ -479,7 +547,116 @@ fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize)
     let above = sheet_header_row(&first);
     let mut rows = first.into_iter().skip(above).chain(rows);
     let header = rows.next().ok_or_else(|| err("the sheet is empty"))?;
-    Ok(((header, rows.collect::<TextRows>(), sheets), above))
+    let rows = rows.collect::<TextRows>();
+    // Columns with no value, whose formulas tell what they would hold.
+    let empty: Vec<usize> = (0..header.len())
+        .filter(|&c| !header[c].trim().is_empty())
+        .filter(|&c| {
+            !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r.get(c).is_none_or(|v| v.trim().is_empty()))
+        })
+        .collect();
+    let mut formulas = Vec::new();
+    let start = range.start().filter(|_| !empty.is_empty());
+    let sheet_formulas = start.and_then(|_| workbook.worksheet_formula(&name).ok());
+    if let (Some((top, left)), Some(cells)) = (start, sheet_formulas) {
+        // The sheet row of the first row of data, counted from 0.
+        let row = top + above as u32 + 1;
+        for c in empty {
+            let at = (row, left + c as u32);
+            if let Some(f) = cells.get_value(at).filter(|f| !f.is_empty()) {
+                let text =
+                    same_row_formula(f, row + 1, left, &header).unwrap_or_else(|| format!("={f}"));
+                formulas.push((header[c].trim().to_string(), text));
+            }
+        }
+    }
+    let origin = range
+        .start()
+        .map_or((0, 0), |(top, left)| (top as usize, left as usize));
+    let shape = Shape {
+        above,
+        formulas,
+        origin,
+    };
+    Ok(((header, rows, sheets), shape))
+}
+
+/// A sheet formula in column names, when every cell it names is in its own
+/// row (`C4*D4*(1-E4)` on row 4 is `Quantitat * Preu * (1 - E)`, as the
+/// header names them). `None` when it names a cell of another row or sheet,
+/// a range, or a column with no name.
+fn same_row_formula(formula: &str, row: u32, left: u32, header: &[String]) -> Option<String> {
+    if formula.contains([':', '!', '"']) {
+        return None;
+    }
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let after_name = i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        if (c.is_ascii_uppercase() || c == '$') && !after_name {
+            // A reference: `$`, letters, `$`, digits.
+            let mut j = i + usize::from(c == '$');
+            let letters_from = j;
+            while j < chars.len() && chars[j].is_ascii_uppercase() {
+                j += 1;
+            }
+            let letters: String = chars[letters_from..j].iter().collect();
+            j += usize::from(j < chars.len() && chars[j] == '$');
+            let digits_from = j;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let is_ref = !letters.is_empty()
+                && letters.len() <= 3
+                && j > digits_from
+                && !(j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '('));
+            if is_ref {
+                let at_row: u32 = chars[digits_from..j]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .ok()?;
+                if at_row != row {
+                    return None;
+                }
+                let col = letters
+                    .chars()
+                    .fold(0u32, |n, l| n * 26 + (l as u32 - 'A' as u32 + 1))
+                    - 1;
+                let name = header.get(col.checked_sub(left)? as usize)?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                out.push_str(name);
+                i = j;
+                continue;
+            }
+            // A function name such as `ROUND`.
+            out.extend(&chars[i..j.max(i + 1)]);
+            i = j.max(i + 1);
+            continue;
+        }
+        if "+-*/^".contains(c) {
+            out.push_str(&format!(" {c} "));
+        } else if c != ' ' {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+        i += 1;
+    }
+    Some(
+        out.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace("( ", "(")
+            .replace(" )", ")"),
+    )
 }
 
 /// How many of the first rows of a sheet the header is looked for in.
@@ -753,6 +930,71 @@ fn push_hidden(
 
 /// Keeps columns where most non-empty cells are numbers, or can be read as
 /// numbers (see [`cells`]).
+/// The header and rows of a table whose header takes two lines, as reports
+/// group their columns: `region,Sales,,Costs,` above `,Q1,Q2,Q1,Q2` gives
+/// `region`, `Sales Q1`, `Sales Q2`, `Costs Q1`, `Costs Q2`, and the rows
+/// below. `None` when the first row is data.
+///
+/// The first row is a second header line when it has no number, names at
+/// least two columns, and the columns it names hold numbers below it. A
+/// group name stands for the empty cells after it.
+fn with_second_header_line(header: &[String], rows: &TextRows) -> Option<(Vec<String>, TextRows)> {
+    if rows.len() < 3 || header.len() < 2 {
+        return None;
+    }
+    let first = rows.row(0);
+    let cell = |c: usize| first.get(c).unwrap_or("").trim();
+    let named: Vec<usize> = (0..header.len()).filter(|&c| !cell(c).is_empty()).collect();
+    let is_number =
+        |s: &str| parse_number_with(s, false).is_some() || parse_number_with(s, true).is_some();
+    // Years are labels there too: `Sales` over `2024,2025`.
+    let is_year =
+        |s: &str| s.len() == 4 && s.parse::<u32>().is_ok_and(|y| (1800..=2200).contains(&y));
+    if named.len() < 2
+        || named
+            .iter()
+            .any(|&c| is_number(cell(c)) && !is_year(cell(c)))
+    {
+        return None;
+    }
+    // The header must leave some of these columns unnamed or name a group
+    // over several of them, else the first row is just a row of text.
+    if !named.iter().any(|&c| header[c].trim().is_empty()) {
+        return None;
+    }
+    let below = (1..rows.len()).take(20);
+    let numbers_below = named.iter().all(|&c| {
+        let cells: Vec<&str> = below
+            .clone()
+            .map(|r| rows.row(r).get(c).unwrap_or("").trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        !cells.is_empty() && 2 * cells.iter().filter(|s| is_number(s)).count() > cells.len()
+    });
+    if !numbers_below {
+        return None;
+    }
+    let mut group = String::new();
+    let names = (0..header.len())
+        .map(|c| {
+            let top = header[c].trim();
+            if !top.is_empty() {
+                group = top.to_string();
+            }
+            match cell(c) {
+                "" => top.to_string(),
+                name if group.is_empty() => name.to_string(),
+                name => format!("{group} {name}"),
+            }
+        })
+        .collect();
+    let mut kept = TextRows::new();
+    for r in 1..rows.len() {
+        kept.push(rows.row(r).iter());
+    }
+    Some((names, kept))
+}
+
 /// Header names that tell the columns apart: an empty one is `column3`
 /// (counted from 1), and a repeated one gets `_2`, `_3`: two columns
 /// called `price` would make `total = price * price` out of a price and a
@@ -783,14 +1025,58 @@ fn unique_header(header: Vec<String>) -> Vec<String> {
 }
 
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
+    let (header, rows, second_header_line) = match with_second_header_line(&header, &rows) {
+        Some((header, rows)) => (header, rows, true),
+        None => (header, rows, false),
+    };
     let header = unique_header(header);
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
     let mut converted = Vec::new();
-    let (header, rows) = without_blank_columns(header, rows);
+    let (header, rows, file_columns) = without_blank_columns(header, rows);
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
+    let lines_below_data = notes_below(&rows, header.len());
+    let rows = if lines_below_data == 0 {
+        rows
+    } else {
+        let mut kept = TextRows::new();
+        let blank = |r: &text_rows::Row<'_>| r.iter().all(|c| c.trim().is_empty());
+        let mut end = rows.len();
+        while end > 0 && (blank(&rows.row(end - 1)) || is_note(&rows.row(end - 1))) {
+            end -= 1;
+        }
+        for r in 0..end {
+            kept.push(rows.row(r).iter());
+        }
+        kept
+    };
+    // Files joined one after another repeat their header.
+    let same_as_header = |r: &text_rows::Row<'_>| {
+        header.len() >= 2
+            && r.len() == header.len()
+            && r.iter().zip(&header).all(|(c, h)| c.trim() == h.trim())
+    };
+    // Only a few: a file whose rows all look like its first line has
+    // rows of data, not headers.
+    let header_rows_left_out = match rows.iter().filter(|r| same_as_header(r)).count() {
+        n if 2 * n < rows.len() => n,
+        _ => 0,
+    };
+    let rows = if header_rows_left_out == 0 {
+        rows
+    } else {
+        let mut kept = TextRows::new();
+        for r in rows.iter().filter(|r| !same_as_header(r)) {
+            kept.push(r.iter());
+        }
+        kept
+    };
+    let (rows, total_row_left_out) = match without_total_row(&rows, comma_decimal) {
+        Some(rows) => (rows, true),
+        None => (rows, false),
+    };
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let mut non_empty = 0;
@@ -861,12 +1147,166 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         sheets,
         converted,
         lines_above_header: 0,
+        total_row_left_out,
+        header_rows_left_out,
+        lines_below_data,
+        sheet_origin: (0, 0),
+        file_columns,
+        second_header_line,
+        formulas_without_values: Vec::new(),
     }
+}
+
+/// Whether a row is a note, as reports put below their data: a single cell
+/// of words (`Source: National Statistics Office`, `* 2014 provisional`).
+fn is_note(row: &text_rows::Row<'_>) -> bool {
+    let first = row.get(0).unwrap_or("").trim();
+    row.iter().skip(1).all(|c| c.trim().is_empty())
+        && first.contains(char::is_whitespace)
+        && parse_number_with(first, false).is_none()
+}
+
+/// How many notes end a table of `width` columns: the rows at its end, past
+/// blank ones, that are a single cell of words while the table has two
+/// columns or more. They are left out, as title lines above the header are.
+pub fn notes_below(rows: &TextRows, width: usize) -> usize {
+    if width < 2 {
+        return 0;
+    }
+    let blank = |r: &text_rows::Row<'_>| r.iter().all(|c| c.trim().is_empty());
+    let mut notes = 0;
+    for r in (0..rows.len()).rev() {
+        let row = rows.row(r);
+        if is_note(&row) {
+            notes += 1;
+        } else if !blank(&row) {
+            break;
+        }
+    }
+    // Some data must be left, and a note is no value its column has above
+    // (a last row `New York` with its other cells empty is a row).
+    let data = rows.len() - notes;
+    let first_cells: std::collections::HashSet<&str> = (0..data)
+        .map(|r| rows.row(r).get(0).unwrap_or("").trim())
+        .collect();
+    let all_new =
+        (data..rows.len()).all(|r| !first_cells.contains(rows.row(r).get(0).unwrap_or("").trim()));
+    if notes >= rows.len() || !all_new {
+        return 0;
+    }
+    notes
+}
+
+/// `rows` without its last row when that row sums up the rows above, as a
+/// spreadsheet's `Total` or `Average` line does: it is not one more order,
+/// and it would break every formula and stretch every range.
+///
+/// The last row is a summary when, of the columns with numbers, at least
+/// two hold the sum of the column above it, or its average when the row
+/// says `Average` or is written with more decimals (one is enough when the
+/// row's first text cell says `Total`, `Sum` or `Average`), and fewer don't
+/// than do. A column of zeros proves nothing and doesn't count. `None`
+/// when it is an ordinary row.
+pub fn without_total_row(rows: &TextRows, comma_decimal: bool) -> Option<TextRows> {
+    // The last row with a cell, and the data above it without the blank
+    // rows a sheet often has before its total.
+    let blank = |r: usize| rows.row(r).iter().all(|c| c.trim().is_empty());
+    let total = (0..rows.len()).rev().find(|&r| !blank(r))?;
+    let data_end = (0..total).rev().find(|&r| !blank(r)).map_or(0, |r| r + 1);
+    if data_end < 3 {
+        return None;
+    }
+    let n = rows.len();
+    let last = rows.row(total);
+    let width = (0..n).map(|r| rows.row(r).len()).max().unwrap_or(0);
+    let number = |s: &str| {
+        if cells::is_missing(s) {
+            None
+        } else {
+            parse_number_with(s, comma_decimal)
+        }
+    };
+    let labelled = (0..width)
+        .filter_map(|c| last.get(c))
+        .find(|s| !s.trim().is_empty() && number(s).is_none())
+        .is_some_and(|label| {
+            let label = label.trim().to_lowercase();
+            [
+                "total",
+                "totals",
+                "average",
+                "mean",
+                "avg",
+                "mitjana",
+                "media",
+                "promedio",
+                "moyenne",
+                "grand total",
+                "sum",
+                "suma",
+                "totaal",
+                "gesamt",
+                "summe",
+            ]
+            .iter()
+            .any(|w| {
+                label == *w
+                    || label.starts_with(&format!("{w} "))
+                    || label.starts_with(&format!("{w}:"))
+            })
+        });
+    let (mut sums, mut breaks) = (0, 0);
+    for c in 0..width {
+        let Some((value, decimals)) = last.get(c).and_then(number) else {
+            continue;
+        };
+        let above: Vec<Option<(f64, u32)>> = (0..data_end)
+            .map(|r| rows.row(r).get(c).and_then(number))
+            .collect();
+        // A column of numbers: most cells above it are numbers.
+        let numbers = above.iter().flatten().count();
+        if 2 * numbers < data_end || numbers < 2 {
+            continue;
+        }
+        if above.iter().flatten().all(|&(v, _)| v == 0.0) {
+            continue;
+        }
+        let sum: f64 = above.iter().flatten().map(|&(v, _)| v).sum();
+        let mean = sum / numbers as f64;
+        let written = above.iter().flatten().map(|&(_, d)| d).max().unwrap_or(0);
+        let step = 0.5 * 10f64.powi(-(decimals.min(written) as i32));
+        // A total, or an average written to the row's decimals.
+        let mean_step = 0.5 * 10f64.powi(-(decimals as i32));
+        // An average only counts on a row that says so, or that is written
+        // with more decimals than the column: a row of whole numbers near
+        // the middle of their columns is no average.
+        let average = (labelled || decimals > written)
+            && (value - mean).abs() <= mean_step + 1e-9 * mean.abs();
+        if (value - sum).abs() <= step + 1e-9 * sum.abs() || average {
+            sums += 1;
+        } else {
+            breaks += 1;
+        }
+    }
+    let needed = if labelled { 1 } else { 2 };
+    if sums < needed || breaks >= sums {
+        return None;
+    }
+    let mut kept = TextRows::new();
+    for r in 0..data_end {
+        kept.push(rows.row(r).iter());
+    }
+    Some(kept)
 }
 
 /// `header` and `rows` without the columns that have no name and no
 /// value, such as the one a comma at the end of every line makes.
-fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, TextRows) {
+/// Also gives the position in the file of each column kept, when some are
+/// left out (empty otherwise).
+fn without_blank_columns(
+    header: Vec<String>,
+    rows: TextRows,
+) -> (Vec<String>, TextRows, Vec<usize>) {
     let blank = |c: usize| {
         let h = header[c].trim();
         (h.is_empty() || h == format!("column{}", c + 1))
@@ -876,13 +1316,17 @@ fn without_blank_columns(header: Vec<String>, rows: TextRows) -> (Vec<String>, T
     };
     let keep: Vec<usize> = (0..header.len()).filter(|&c| !blank(c)).collect();
     if keep.len() == header.len() || keep.is_empty() {
-        return (header, rows);
+        return (header, rows, Vec::new());
     }
     let mut kept = TextRows::new();
     for r in rows.iter() {
         kept.push(keep.iter().map(|&c| r.get(c).unwrap_or("")));
     }
-    (keep.iter().map(|&c| header[c].clone()).collect(), kept)
+    (
+        keep.iter().map(|&c| header[c].clone()).collect(),
+        kept,
+        keep,
+    )
 }
 
 #[cfg(test)]
@@ -987,6 +1431,50 @@ mod tests {
     }
 
     #[test]
+    fn formulas_with_no_saved_values_are_read_in_column_names() {
+        // Written by a script (openpyxl), which saves formulas but no values.
+        let loaded = load_bytes(
+            "sales.xlsx",
+            include_bytes!("../tests/data/formulas_no_values.xlsx"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(loaded.lines_above_header, 2);
+        let formulas: Vec<(&str, &str)> = loaded
+            .formulas_without_values
+            .iter()
+            .map(|(c, f)| (c.as_str(), f.as_str()))
+            .collect();
+        assert_eq!(
+            formulas,
+            [
+                ("net", "qty * price"),
+                ("vat", "ROUND(net * 0.21,2)"),
+                ("gross", "net + vat"),
+                ("total so far", "=SUM(E$4:E4)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sheet_formula_in_column_names() {
+        let header = ["qty", "price", "rate"].map(String::from);
+        assert_eq!(
+            same_row_formula("A7*B7*(1-$C7)", 7, 0, &header).as_deref(),
+            Some("qty * price * (1 - rate)")
+        );
+        // Another row, a column with no name, or a range: as written.
+        assert_eq!(same_row_formula("A7*B6", 7, 0, &header), None);
+        assert_eq!(same_row_formula("A7*D7", 7, 0, &header), None);
+        assert_eq!(same_row_formula("SUM(A1:A7)", 7, 0, &header), None);
+        // A sheet that starts in column B.
+        assert_eq!(
+            same_row_formula("B2+C2", 2, 1, &header).as_deref(),
+            Some("qty + price")
+        );
+    }
+
+    #[test]
     fn excel_dates_and_times_are_read_as_dates_and_times() {
         // Written by Excel as serial numbers: 45292 for 2024-01-01, 0.3333
         // for 08:00.
@@ -1047,6 +1535,113 @@ mod tests {
             assert_eq!(loaded.table.names, vec!["price", "qty", "total"], "{text}");
             assert_eq!(loaded.table.columns[0], vec![1.5, 2.25], "{text}");
         }
+    }
+
+    #[test]
+    fn a_header_on_two_lines_is_joined() {
+        let text = "region,Sales,,Costs,\n,Q1,Q2,Q1,Q2\nnorth,10,20,6,12\nsouth,30,40,18,24\neast,5,6,3,4\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(
+            loaded.header,
+            ["region", "Sales Q1", "Sales Q2", "Costs Q1", "Costs Q2"]
+        );
+        assert!(loaded.second_header_line);
+        assert_eq!(loaded.rows.len(), 3);
+        // Years label the columns as well.
+        let text =
+            "shop,Sales,,Costs,\n,2024,2025,2024,2025\na,10,20,6,12\nb,30,40,18,24\nc,5,6,3,4\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(
+            loaded.header[1..],
+            ["Sales 2024", "Sales 2025", "Costs 2024", "Costs 2025"]
+        );
+        // A first row of text in a table with text columns is a row.
+        let text = "name,city,age\nAnn,Paris,30\nBob,Rome,40\nCid,Oslo,50\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(!loaded.second_header_line);
+        assert_eq!(loaded.rows.len(), 3);
+    }
+
+    #[test]
+    fn notes_below_the_data_are_left_out() {
+        let text =
+            "year,pop\n2000,10\n2001,11\n2002,12\n\nSource: the office\n* 2002 provisional\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.lines_below_data, 2);
+        assert_eq!(loaded.table.columns[0], vec![2000.0, 2001.0, 2002.0]);
+        // A last row with one cell that the column already has is a row.
+        let text = "city,pop\nNew York,8\nLos Angeles,4\nNew York,\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.lines_below_data, 0);
+        assert_eq!(loaded.rows.len(), 3);
+    }
+
+    #[test]
+    fn rows_that_repeat_the_header_are_left_out() {
+        let text = "a,b\n1,2\n2,4\na,b\n3,6\n";
+        let loaded = load_bytes("joined.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header_rows_left_out, 1);
+        assert_eq!(loaded.table.columns[1], vec![2.0, 4.0, 6.0]);
+        // Every row like the first line: rows, not headers.
+        let text = "a,1\na,1\na,1\n";
+        let loaded = load_bytes("same.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header_rows_left_out, 0);
+        assert_eq!(loaded.rows.len(), 2);
+    }
+
+    #[test]
+    fn a_totals_row_at_the_bottom_is_left_out() {
+        let text = "Product,Price,Units,Revenue\nWidget,\"1,200.00\",3,\"3,600.00\"\n\
+                    Gadget,450.50,2,901.00\nDoohickey,99.99,10,999.90\nThing,12.00,7,84.00\n\
+                    Total,,22,\"5,584.90\"\n";
+        let loaded = load_bytes("sales.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+        assert_eq!(loaded.table.n_rows(), 4);
+        // An ordinary last row, and a last row that is a sum in one column
+        // only, are kept.
+        for text in [
+            "a,b,c\n1,2,3\n2,3,5\n3,4,7\n4,5,9\n",
+            "a,b,c\n1,2,3\n2,3,5\n3,4,7\n6,5,9\n",
+            "a,b,c\n0,2,3\n0,3,5\n0,4,7\n0,5,9\n",
+        ] {
+            let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+            assert!(!loaded.total_row_left_out, "{text}");
+            assert_eq!(loaded.table.n_rows(), 4, "{text}");
+        }
+        // A blank row before the total goes with it.
+        let text = "a,b,c\n1,2,x\n2,3,y\n3,4,z\n,,\n6,9,Total\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+        assert_eq!(loaded.table.n_rows(), 3);
+        // An average row, said so.
+        let text = "item,price,qty\na,2.5,1\nb,3.5,2\nc,1.25,6\nAverage,2.42,3\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+        // Whole numbers near the middle of their columns are a row.
+        let text = "a,b\n1,10\n5,30\n9,50\n5,30\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(!loaded.total_row_left_out);
+        // Labelled `Total`, one sum is enough.
+        let text = "item,qty,price\na,1,2.5\nb,2,3\nc,4,1\nTotal,7,\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert!(loaded.total_row_left_out);
+    }
+
+    #[test]
+    fn comment_lines_above_the_header_are_left_out() {
+        let text = "# Sensor log\n# units: m, s, m/s\nd,t\n3,1.5\n6,3\n";
+        let loaded = load_bytes("log.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["d", "t"]);
+        assert_eq!(loaded.lines_above_header, 2);
+        // A header written as the last comment.
+        let text = "##fileformat\n#CHROM\tPOS\n1\t100\n2\t300\n";
+        let loaded = load_bytes("v.tsv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["CHROM", "POS"]);
+        // A column named `#` is no comment.
+        let text = "#,name,won\n1,Ann,7\n2,Bob,5\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.header, ["#", "name", "won"]);
+        assert_eq!(loaded.rows.len(), 2);
     }
 
     #[test]
