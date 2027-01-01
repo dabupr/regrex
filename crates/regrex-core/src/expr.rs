@@ -477,6 +477,13 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write!(f, " - ")?;
             write_operand(f, &na, names, 2)
         }
+        // `1 / 60 * m` as `m / 60`, `1 / 3 * (a + b + c)` as `(a + b + c) / 3`
+        // (#495).
+        Expr::Binary(BinaryOp::Mul, k, x) if whole_divisor(k).is_some() => {
+            let d = whole_divisor(k).expect("checked");
+            write_operand(f, x, names, BinaryOp::Div.precedence())?;
+            write!(f, " / {d}")
+        }
         Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), a, b) => {
             write!(f, "{}(", op.symbol())?;
             write_expr(f, a, names)?;
@@ -515,6 +522,21 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write_operand(f, b, names, right_min)
         }
     }
+}
+
+/// Largest divisor [`whole_divisor`] writes.
+const MAX_WHOLE_DIVISOR: f64 = 3600.0;
+
+/// `d` when `e` is the constant `1 / d` for a whole `d` from 3, and
+/// `1 / d` has no short decimal (`0.5`, `0.25` and `0.125` stay).
+fn whole_divisor(e: &Expr) -> Option<i64> {
+    let Expr::Const(c) = e else { return None };
+    if *c <= 0.0 || constant_complexity(*c) < 3 {
+        return None;
+    }
+    let d = 1.0 / c;
+    let r = d.round();
+    ((3.0..=MAX_WHOLE_DIVISOR).contains(&r) && (d - r).abs() <= 1e-9 * r).then_some(r as i64)
 }
 
 /// Cost of writing down a number: 1 for numbers with at most two
@@ -597,6 +619,18 @@ mod tests {
 
     fn v(i: usize) -> Expr {
         Expr::Var(i)
+    }
+
+    #[test]
+    fn one_over_a_whole_number_is_written_as_a_division() {
+        let names = ["m".to_string(), "a".to_string(), "b".to_string()];
+        let e = |k: f64, x: Expr| Expr::binary(BinaryOp::Mul, Expr::Const(k), x);
+        let text = |x: Expr| x.display_with(&names).to_string();
+        assert_eq!(text(e(1.0 / 60.0, v(0))), "m / 60");
+        let sum = Expr::binary(BinaryOp::Add, v(1), v(2));
+        assert_eq!(text(e(1.0 / 3.0, sum)), "(a + b) / 3");
+        assert_eq!(text(e(0.5, v(0))), "0.5 * m");
+        assert_eq!(text(e(0.125, v(0))), "0.125 * m");
     }
 
     #[test]

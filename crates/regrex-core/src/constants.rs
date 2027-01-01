@@ -165,8 +165,18 @@ pub fn snap(
         if symbolic(c).is_some() || crate::expr::constant_complexity(c) < 3 {
             continue;
         }
-        let Some(k) = find(c, 1e-4) else { continue };
-        let exact = k.value.copysign(c);
+        // A known number, or one over a whole number (`1 / 60`, a minute
+        // in hours, #495).
+        let whole = (1.0 / c.abs()).round();
+        let exact = match find(c, 1e-4) {
+            Some(k) => k.value.copysign(c),
+            None if (3.0..=3600.0).contains(&whole)
+                && (1.0 / c.abs() - whole).abs() <= 1e-4 * whole =>
+            {
+                (1.0 / whole).copysign(c)
+            }
+            None => continue,
+        };
         let candidate = replace(&formula, c, exact);
         let ys = &table.columns[target];
         let still = crate::scan::matching_rows(&candidate, table, matched, ys, tolerance);
