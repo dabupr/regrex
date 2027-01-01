@@ -459,3 +459,9 @@ test("the file summary warns about rows with more cells than column names", asyn
   await open(page, "amounts.csv", `id,amount,qty\n${rows}\n`);
   await expect(page.locator("#file-summary")).toContainText("1 row has more cells than there are column names (row 5)");
 });
+
+test("rows with extra cells are listed as rows 2 and 5", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "extra.csv", "id,amount,qty\n1,3,2\n2,$1,234.50,3\n3,9,2\n4,12,2\n5,$2,000.00,1\n6,18,2\n7,21,2\n8,24,2\n");
+  await expect(page.locator("#file-summary")).toContainText("2 rows have more cells than there are column names (rows 2 and 5)");
+});

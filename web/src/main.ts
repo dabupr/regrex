@@ -352,7 +352,7 @@ function renderData() {
     info.lines_below_data ? `${many(info.lines_below_data, "note")} below the data ${was(info.lines_below_data)} left out` : "",
     info.rows_with_extra_cells.length
       ? `${many(info.rows_with_extra_cells.length, "row")} ${info.rows_with_extra_cells.length === 1 ? "has" : "have"} more cells than there are column names ` +
-        `(row ${info.rows_with_extra_cells.slice(0, 3).join(", ")}${info.rows_with_extra_cells.length > 3 ? "…" : ""}): ` +
+        `(${rowList(info.rows_with_extra_cells)}): ` +
         "a comma inside a value that is not in quotes moves the cells after it, so check those rows"
       : "",
   ].filter(Boolean);
@@ -2544,3 +2544,10 @@ if (linkedFile) void openUrl(linkedFile);
 
 // Without WebAssembly the engine cannot start: say so before a file is chosen.
 if (typeof WebAssembly === "undefined") showError(NO_WASM);
+
+/** `row 5`, `rows 2 and 5`, `rows 2, 5 and 9` or `rows 2, 5, 9…`. */
+function rowList(rows: number[]): string {
+  if (rows.length === 1) return `row ${rows[0]}`;
+  if (rows.length > 3) return `rows ${rows.slice(0, 3).join(", ")}…`;
+  return `rows ${rows.slice(0, -1).join(", ")} and ${rows[rows.length - 1]}`;
+}
