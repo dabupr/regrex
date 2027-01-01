@@ -43,7 +43,7 @@ Regimes: product, quantity, discount_pct.
   subtotal     = price * quantity             60/60 rows
                  known formula: Line total (price × quantity)
                  also: price = subtotal / quantity, quantity = subtotal / price
-  vat          = 0.21 * net                   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+  vat          = 0.21 * net                   59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.94 (used 0.1 instead of 0.21)
                  known formula: Tax amount with t = 0.21
   total        = net + vat                    59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
                  also: net = total - vat

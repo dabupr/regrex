@@ -32,7 +32,7 @@ Returned by `regrex scan --json`, `regrex.scan()`, `regrex.scan_file()` and the 
         {
           "row": 42,
           "actual": 29.97,
-          "expected": 62.937,
+          "expected": 62.94,
           "diagnosis": {
             "kind": "wrong_constant",
             "description": "used 0.1 instead of 0.21",

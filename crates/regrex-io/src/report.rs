@@ -876,6 +876,23 @@ pub struct EquivalentJson {
     pub formula: String,
 }
 
+/// `value` rounded to the decimals column `c` is written with, when they
+/// are known: what the file would hold if the formula were followed.
+fn as_written(table: &Table, c: usize, value: f64) -> f64 {
+    match table.decimals.get(c).copied().flatten() {
+        Some(d) if d <= 12 && value.is_finite() => {
+            let scale = 10f64.powi(d as i32);
+            let rounded = (value * scale).round() / scale;
+            if rounded.is_finite() {
+                rounded
+            } else {
+                value
+            }
+        }
+        _ => value,
+    }
+}
+
 /// The formulas of `derived` to list, each with the other forms of its
 /// relation (see [`regrex_core::same_relations`]), by index in `derived`.
 pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<EquivalentJson>)> {
@@ -972,7 +989,8 @@ pub struct ExceptionJson {
     pub row: usize,
     /// The value in the file.
     pub actual: f64,
-    /// The value the formula gives.
+    /// The value the formula gives, rounded to the decimals the column is
+    /// written with when they are known.
     pub expected: f64,
     /// The most likely mistake that gives the value in the file, if a simple
     /// one does.
@@ -1202,7 +1220,12 @@ impl DerivedJson {
                 ExceptionJson {
                     row: r + 1,
                     actual: table.columns[d.target][r],
-                    expected: d.formula.eval_row(&row, &[]),
+                    // An approximate formula misses by less than its
+                    // error: it keeps every digit.
+                    expected: match d.within {
+                        Some(_) => d.formula.eval_row(&row, &[]),
+                        None => as_written(table, d.target, d.formula.eval_row(&row, &[])),
+                    },
                     diagnosis,
                 }
             })

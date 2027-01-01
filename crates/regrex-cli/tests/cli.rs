@@ -110,7 +110,7 @@ fn scan_text_output_is_readable() {
     assert!(stdout.contains("vat = 0.21 * net"), "{stdout}");
     assert!(stdout.contains("59/60 rows"), "{stdout}");
     assert!(
-        stdout.contains("exception: row 42 is 29.97, formula gives 62.937"),
+        stdout.contains("exception: row 42 is 29.97, formula gives 62.94"),
         "{stdout}"
     );
 }

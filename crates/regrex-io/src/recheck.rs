@@ -414,7 +414,16 @@ impl RecheckReport {
             "{}: {} rows, formulas of {}\n",
             self.file, self.rows, self.report
         );
-        let percent = |r: Option<f64>| r.map_or("-".to_string(), |r| format!("{:.0}%", 100.0 * r));
+        // 4997 of 5000 rows is 99.9%, not 100%.
+        let percent = |r: Option<f64>| {
+            r.map_or("-".to_string(), |r| {
+                if r < 1.0 && (100.0 * r).round() >= 100.0 {
+                    format!("{:.1}%", (1000.0 * r).floor() / 10.0)
+                } else {
+                    format!("{:.0}%", 100.0 * r)
+                }
+            })
+        };
         for c in &self.checks {
             let _ = write!(s, "  {:<15} {} = {}", c.status, c.column, c.formula);
             match (&c.reason, c.match_ratio) {
