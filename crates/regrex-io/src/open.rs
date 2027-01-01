@@ -316,10 +316,12 @@ pub fn not_a_file(path: &Path) -> Option<String> {
     close.sort();
     Some(match close.first() {
         Some((_, other)) => {
-            let other = if dir == Path::new(".") {
-                other.clone()
-            } else {
-                dir.join(other).display().to_string()
+            // The folder as it was typed, with `/` or `\`: joined, Windows
+            // would write `tests/invoice.csv` as `tests\invoices.csv`.
+            let other = match text.strip_suffix(name.as_str()) {
+                Some(folder) => format!("{folder}{other}"),
+                None if dir == Path::new(".") => other.clone(),
+                None => dir.join(other).display().to_string(),
             };
             format!("no such file: {text}; did you mean {other}?")
         }
