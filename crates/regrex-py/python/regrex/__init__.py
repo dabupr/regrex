@@ -397,6 +397,16 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
     )
 
 
+def _names(names: Any) -> "list[str]":
+    """Column names given as a list, or as one name: ``ignore="id"`` is
+    ``["id"]``, not the letters ``i`` and ``d``."""
+    if names is None:
+        return []
+    if isinstance(names, str):
+        return [names]
+    return [str(n) for n in names]
+
+
 def _path(path: Any) -> str:
     """A path given as text or a ``Path``, with a leading ``~`` read as the
     home folder."""
@@ -521,7 +531,7 @@ def _options(
         "max_formulas": max_formulas,
         "max_inputs": max_inputs,
         "max_params": max_params,
-        "operators": None if operators is None else list(operators),
+        "operators": None if operators is None else _names(operators),
         "library_only": library_only,
         "domain": domain,
     }
@@ -651,6 +661,7 @@ def scan(
     ``max_formulas`` change it further.
     """
     data = _table(data)
+    ignore = _names(ignore)
     options = dict(
         depth=depth,
         min_match=min_match,
@@ -761,7 +772,7 @@ def scan_file(
     report = _native.scan_file_json(
         _path(path),
         sheet,
-        list(ignore),
+        _names(ignore),
         None if with_ is None else _path(with_),
         quick,
         sample,
@@ -814,9 +825,9 @@ def fit_file(
     out = _native.fit_file_json(
         _path(path),
         target,
-        list(inputs or ()),
+        _names(inputs),
         sheet,
-        list(ignore),
+        _names(ignore),
         None if with_ is None else _path(with_),
         max_size,
         results,
@@ -852,8 +863,8 @@ def fit(
         header,
         rows,
         target,
-        list(inputs or ()),
-        list(ignore),
+        _names(inputs),
+        _names(ignore),
         max_size,
         results,
         time_limit,
@@ -930,7 +941,7 @@ def fill_file(
     elif report is not None:
         text = json.dumps(report)
     out = _native.fill_file_json(
-        _path(path), text, sheet, list(ignore), overwrite, min_confidence
+        _path(path), text, sheet, _names(ignore), overwrite, min_confidence
     )
     return json.loads(out)
 

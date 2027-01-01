@@ -425,6 +425,20 @@ def test_arrow_tables_and_duckdb_relations():
     assert regrex.scan(rel)["derived"][0]["formula"] == "qty * price"
 
 
+def test_one_name_as_text_is_one_name():
+    # ignore="half" ignored the letters h, a, l, f (#523).
+    data = {
+        "qty": [1, 2, 3, 4, 5, 6, 7],
+        "price": [2, 4, 6, 1, 3, 5, 7],
+        "total": [2, 8, 18, 4, 15, 30, 49],
+        "half": [1, 2, 3, 4, 5, 6, 7.0],
+    }
+    report = regrex.scan(data, ignore="half")
+    assert [d["column"] for d in report["derived"]] == ["total"]
+    assert regrex.fit(data, "total", inputs="qty")["inputs"] == ["qty"]
+    assert regrex.fit(data, "total", ignore="half")["inputs"] == ["qty", "price"]
+
+
 def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
     gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
     report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])
