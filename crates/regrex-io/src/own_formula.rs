@@ -135,7 +135,12 @@ pub fn parse_own_formula(
         )
     })?;
 
-    let variables: Vec<&str> = names.iter().map(String::as_str).collect();
+    // Names with brackets or dots (`qty (pcs)`, `stats.b`) read as one,
+    // as the results write them.
+    let names_as_text: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (formula, holders) = crate::shown::with_placeholders(formula, &names_as_text);
+    let formula = formula.as_str();
+    let variables: Vec<&str> = holders.iter().map(String::as_str).collect();
     let (_, first) = parse_template(formula, &variables).map_err(|e| e.to_string())?;
     // Names written in another case than their column: parsed as extra
     // variables, then mapped to the column.
@@ -347,6 +352,23 @@ mod tests {
         assert_eq!(own.constants, ["totalbill"]);
         assert_eq!(own.warnings.len(), 1);
         assert!(own.warnings[0].contains("did you mean total_bill?"));
+    }
+
+    #[test]
+    fn names_with_brackets_and_dots_are_read_as_written() {
+        let names: Vec<String> = ["unit price", "qty (pcs)", "stats.b", "line total"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let own = parse_own_formula(
+            &names,
+            None,
+            "line total = unit price * qty (pcs) + stats.b",
+        )
+        .unwrap();
+        assert_eq!(own.target, 3);
+        assert!(own.constants.is_empty(), "{:?}", own.constants);
+        assert_eq!(own.shape.vars(), [0, 1, 2]);
     }
 
     #[test]
