@@ -198,8 +198,29 @@ fn solved_for(formula: &Expr, target: usize, c: usize) -> Option<Expr> {
 }
 
 /// Words of column names that say the column is a result.
-const RESULT_WORDS: [&str; 10] = [
-    "target", "y", "total", "subtotal", "sum", "result", "output", "amount", "outcome", "label",
+const RESULT_WORDS: [&str; 20] = [
+    "target",
+    "y",
+    "total",
+    "subtotal",
+    "sum",
+    "result",
+    "output",
+    "amount",
+    "outcome",
+    "label",
+    // Words of a computed measure (#564): `ratio = m5 / m6`, not
+    // `m5 = m6 * ratio`.
+    "ratio",
+    "share",
+    "average",
+    "avg",
+    "mean",
+    "difference",
+    "diff",
+    "change",
+    "growth",
+    "margin",
 ];
 
 fn named_like_a_result(name: &str) -> bool {
@@ -219,6 +240,12 @@ fn better(table: &Table, a: &DerivedColumn, b: &DerivedColumn) -> bool {
     (a.complexity, std::cmp::Reverse(a.target)) < (b.complexity, std::cmp::Reverse(b.target))
 }
 
+/// How many nodes longer a solved form may be than a fit it is far closer
+/// than.
+const LONGER_SOLVED: usize = 4;
+/// How much closer than the fit, in median error.
+const CLOSER_SOLVED: f64 = 10.0;
+
 /// The text of `form`, another form of the relation `shown` states, as
 /// `shown` solved for its column when that holds on as many rows and is no
 /// longer: `tip_pct = 100 * tip / bill` for `tip = 0.01 * bill * tip_pct`,
@@ -231,11 +258,20 @@ pub fn solved_form_text(
 ) -> Option<String> {
     let t = form.target;
     let solved = crate::solve::solve_for(&shown.formula, shown.target, t)?;
-    if solved.complexity() > form.complexity.max(form.formula.complexity()) {
-        return None;
-    }
     let y = &table.columns[t];
     let rows: Vec<usize> = (0..table.n_rows()).filter(|&r| y[r].is_finite()).collect();
+    // A longer solved form still wins over a fit that only stays within
+    // the rounding of a whole-number column (`Qty = 1.04 * (Discount +
+    // Total / Unit price)` within ±0.5, #563) when it is far closer.
+    let allowed = form.complexity.max(form.formula.complexity());
+    if solved.complexity() > allowed {
+        let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y);
+        if solved.complexity() > allowed + LONGER_SOLVED
+            || CLOSER_SOLVED * error(&solved) >= error(&form.formula)
+        {
+            return None;
+        }
+    }
     let config = crate::scan::ScanConfig::default();
     let tolerance = crate::scan::row_tolerance(table, t, &config);
     let matched = crate::scan::matching_rows(&solved, table, &rows, y, &tolerance);
@@ -318,6 +354,15 @@ mod tests {
                 1.0 + 9.0 * ((state >> 11) as f64 / (1u64 << 53) as f64)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_ratio_is_shown_for_the_ratio() {
+        let n = 200;
+        let (a, b) = (noise(n, 5), noise(n, 6));
+        let ratio: Vec<f64> = (0..n).map(|i| a[i] / b[i]).collect();
+        let t = table(&["a", "b", "ratio"], vec![a, b, ratio]);
+        assert_eq!(shown(&t), ["ratio = a / b"]);
     }
 
     #[test]

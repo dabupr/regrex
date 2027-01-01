@@ -89,7 +89,7 @@ pub fn export_on(
     // A formula that is another one rearranged (`net = gross - vat` beside
     // `gross = net + vat`) is left out, as in the report: written into a
     // sheet, the two would make a circular reference.
-    let same = regrex_core::same_relations(table, derived);
+    let same = crate::report::shown_relations(table, derived);
     derived
         .iter()
         .zip(&same)
