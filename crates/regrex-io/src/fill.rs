@@ -480,14 +480,14 @@ fn unrounded(table: &Table, d: &DerivedColumn) -> bool {
     }
     let y = &table.columns[d.target];
     let mut compared = 0;
-    for r in 0..table.n_rows() {
-        let (Some(v), true) = (formula_value(table, d, r), y[r].is_finite()) else {
-            continue;
-        };
-        if d.exceptions.binary_search(&r).is_ok() {
+    for (r, &stored) in y.iter().enumerate() {
+        if !stored.is_finite() || d.exceptions.binary_search(&r).is_ok() {
             continue;
         }
-        if (v - y[r]).abs() > 1e-9 * y[r].abs().max(1.0) {
+        let Some(v) = formula_value(table, d, r) else {
+            continue;
+        };
+        if (v - stored).abs() > 1e-9 * stored.abs().max(1.0) {
             return false;
         }
         compared += 1;
