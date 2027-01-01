@@ -1550,8 +1550,19 @@ fn explain_column_inner(
     // An offset of half a unit is how the enumeration fits truncated or
     // rounded-up values: the same formula without it, with the rule, is
     // kept when it explains as many rows.
+    Some(with_rounding_rule(table, found, &rows))
+}
+
+/// `found` with the rule its values are written by, when one other than
+/// plain rounding (truncated, rounded up, in steps, within a margin)
+/// explains more of `rows`; only the rows that break it stay exceptions.
+pub(crate) fn with_rounding_rule(
+    table: &Table,
+    mut found: DerivedColumn,
+    rows: &[usize],
+) -> DerivedColumn {
     if let Some(plain) = crate::rounding::without_half_unit(table, &found) {
-        if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, &rows) {
+        if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, rows) {
             if rule_rows.len() >= found.matched {
                 found = DerivedColumn {
                     matched: 0,
@@ -1560,7 +1571,7 @@ fn explain_column_inner(
             }
         }
     }
-    if let Some((rule, rule_rows)) = crate::rounding::find(table, &found, &rows) {
+    if let Some((rule, rule_rows)) = crate::rounding::find(table, &found, rows) {
         if rule_rows.len() > found.matched {
             let set: std::collections::HashSet<usize> = rule_rows.iter().copied().collect();
             found.exceptions = rows.iter().copied().filter(|r| !set.contains(r)).collect();
@@ -1572,7 +1583,7 @@ fn explain_column_inner(
             found.rounding = Some(rule);
         }
     }
-    Some(found)
+    found
 }
 
 /// The main formula of a derived column.
