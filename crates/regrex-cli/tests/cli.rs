@@ -1764,6 +1764,14 @@ fn a_grade_sheet_gives_its_weighted_final_mark() {
         scan.contains("Final = 0.5 * Exam + 0.2 * Homework + 0.3 * Project   40/40 rows"),
         "{scan}"
     );
+    // The sheet of the issue, where the search alone finds nothing: the
+    // weights come from a fit on the three marks at once.
+    let (ok, scan, stderr) = regrex(&["scan", "tests/grades_566.csv"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("Final = 0.5 * Exam + 0.2 * Homework + 0.3 * Project   40/40 rows"),
+        "{scan}"
+    );
 }
 
 #[test]

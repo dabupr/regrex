@@ -4266,7 +4266,7 @@ fn sum_of_columns(
     for (&c, &w) in cols.iter().zip(&weights) {
         let r = w.round();
         if (w - r).abs() > 0.02 || r.abs() > 1.0 {
-            return None;
+            return short_weights(table, target, rows, config, &cols, &weights);
         }
         if r != 0.0 {
             terms.push((c, r));
@@ -4288,6 +4288,59 @@ fn sum_of_columns(
     let tolerance = row_tolerance(table, target, config);
     let m = matching_rows(&sum, table, rows, y, &tolerance);
     (!m.is_empty()).then_some((sum, m))
+}
+
+/// Most columns of a sum with short weights.
+const SHORT_WEIGHT_TERMS: usize = 6;
+
+/// The fitted `weights` of `cols` written with at most 2 significant
+/// digits, or 0, when each moves by less than 1 %: a weighted mark,
+/// `final = 0.5 * exam + 0.2 * homework + 0.3 * project`, given to one
+/// decimal (#566). The sum must then hold on enough rows.
+fn short_weights(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    cols: &[usize],
+    weights: &[f64],
+) -> Option<(Expr, Vec<usize>)> {
+    let scale = weights.iter().fold(0.0f64, |m, w| m.max(w.abs()));
+    let mut terms: Vec<(usize, f64)> = Vec::new();
+    for (&c, &w) in cols.iter().zip(weights) {
+        if w.abs() <= 0.005 * scale {
+            continue;
+        }
+        let short = (1..=2).find_map(|digits| {
+            let v: f64 = format!("{:.*e}", digits - 1, w).parse().ok()?;
+            ((v - w).abs() <= 0.01 * w.abs()).then_some(v)
+        })?;
+        terms.push((c, short));
+    }
+    // Only positive weights: a part solved from the mark and the other
+    // parts is that same relation turned around.
+    if terms.len() < 2
+        || terms.len() > SHORT_WEIGHT_TERMS
+        || terms.iter().all(|t| t.1 == 1.0)
+        || terms.iter().any(|t| t.1 < 0.0)
+    {
+        return None;
+    }
+    terms.sort_by_key(|t| t.0);
+    let term = |(c, w): (usize, f64)| {
+        if w == 1.0 {
+            Expr::Var(c)
+        } else {
+            Expr::binary(BinaryOp::Mul, Expr::Const(w), Expr::Var(c))
+        }
+    };
+    let sum = terms[1..].iter().fold(term(terms[0]), |acc, &t| {
+        Expr::binary(BinaryOp::Add, acc, term(t))
+    });
+    let sum = crate::solve::weighted_sum(&sum).unwrap_or(sum);
+    let y = &table.columns[target];
+    let m = matching_rows(&sum, table, rows, y, &row_tolerance(table, target, config));
+    ((m.len() as f64) >= config.min_match * rows.len() as f64).then_some((sum, m))
 }
 
 /// Rows beyond one per column that the fit of [`sum_of_columns`] needs;
