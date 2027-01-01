@@ -84,9 +84,15 @@ pub fn export_on(
         table,
         target,
     };
+    // A formula that is another one rearranged (`net = gross - vat` beside
+    // `gross = net + vat`) is left out, as in the report: written into a
+    // sheet, the two would make a circular reference.
+    let same = regrex_core::same_relations(table, derived);
     derived
         .iter()
-        .map(|d| {
+        .zip(&same)
+        .filter(|(_, same)| same.is_none())
+        .map(|(d, _)| {
             let column = table.names[d.target].clone();
             match w.derived(d) {
                 Ok((code, note)) => Exported {
