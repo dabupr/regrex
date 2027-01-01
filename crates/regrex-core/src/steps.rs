@@ -408,7 +408,7 @@ fn running_total(
             else {
                 continue;
             };
-            if !k.is_finite() || k == 0.0 || k.abs() == 1.0 {
+            if !k.is_finite() || k == 0.0 || (k.abs() - 1.0).abs() < 1e-6 {
                 continue;
             }
             let Some((rows, failed)) = running_total_of(
@@ -430,19 +430,30 @@ fn running_total(
     }
     // Two columns: what comes in and what goes out (`stock = previous stock
     // + received - shipped`).
-    if best.is_none() && candidates.len() <= MAX_PAIR_CANDIDATES {
+    // Also when one column holds only on the rows where the other is blank.
+    let few = |b: &Found| 2 * b.2.len() < steps.len();
+    if best.as_ref().is_none_or(few) && candidates.len() <= MAX_PAIR_CANDIDATES {
         for (i, &a) in candidates.iter().enumerate() {
             for &b in &candidates[i + 1..] {
                 let (xa, xb) = (&table.columns[a], &table.columns[b]);
+                // Debit and credit in two columns, each blank where the
+                // other has the amount (#473): a blank adds nothing.
+                let blank_is_zero = blank_for_zero(xa) && blank_for_zero(xb);
+                let (va, vb) = if blank_is_zero {
+                    (zero_for_blank(xa), zero_for_blank(xb))
+                } else {
+                    (xa.clone(), xb.clone())
+                };
+                let read: &[usize] = if blank_is_zero { &[] } else { &[a, b] };
                 let tol = rounding(table, a) + rounding(table, b);
                 let forms: [(String, &dyn Fn(usize) -> f64); 3] = [
-                    (format!("{} + {}", names[a], names[b]), &|r| xa[r] + xb[r]),
-                    (format!("{} - {}", names[a], names[b]), &|r| xa[r] - xb[r]),
-                    (format!("{} - {}", names[b], names[a]), &|r| xb[r] - xa[r]),
+                    (format!("{} + {}", names[a], names[b]), &|r| va[r] + vb[r]),
+                    (format!("{} - {}", names[a], names[b]), &|r| va[r] - vb[r]),
+                    (format!("{} - {}", names[b], names[a]), &|r| vb[r] - va[r]),
                 ];
                 for (text, value) in forms {
                     let Some((rows, failed)) =
-                        running_total_of(table, target, &[a, b], value, tol, steps, config)
+                        running_total_of(table, target, read, value, tol, steps, config)
                     else {
                         continue;
                     };
@@ -461,6 +472,21 @@ fn running_total(
         rows,
         failed,
     ))
+}
+
+/// A column whose blanks stand for zero: it has blanks, no zeros, and
+/// numbers on at least a few rows.
+fn blank_for_zero(x: &[f64]) -> bool {
+    let blanks = x.iter().filter(|v| v.is_nan()).count();
+    let numbers = x.iter().filter(|v| v.is_finite()).count();
+    blanks > 0 && numbers >= MIN_STRETCH && !x.contains(&0.0)
+}
+
+/// The column with its blanks read as zero.
+fn zero_for_blank(x: &[f64]) -> Vec<f64> {
+    x.iter()
+        .map(|&v| if v.is_nan() { 0.0 } else { v })
+        .collect()
 }
 
 /// Most candidate columns for which [`running_total`] tries pairs.
@@ -1485,6 +1511,31 @@ mod tests {
         );
         let d = explain(&t, "stock").expect("stock");
         assert_eq!(d.formula_text, "previous stock + received - shipped");
+    }
+
+    #[test]
+    fn a_balance_from_debit_and_credit_left_blank() {
+        // balance = previous balance + credit - debit, with the debit blank
+        // on a credit row and the credit blank on a debit row (#473).
+        let mut seed = 11u64;
+        let (mut day, mut debit, mut credit, mut balance) = (vec![], vec![], vec![], vec![]);
+        let mut b = 1000.0;
+        for i in 0..50 {
+            let amount = round(1.0 + lcg(&mut seed, 30000) / 100.0, 2);
+            let pay = lcg(&mut seed, 3) > 0.0;
+            b = round(b + if pay { -amount } else { amount }, 2);
+            day.push(i as f64);
+            debit.push(if pay { amount } else { f64::NAN });
+            credit.push(if pay { f64::NAN } else { amount });
+            balance.push(b);
+        }
+        let t = table(
+            &["day", "debit", "credit", "balance"],
+            vec![day, debit, credit, balance],
+            vec![Some(0), Some(2), Some(2), Some(2)],
+        );
+        let d = explain(&t, "balance").expect("balance");
+        assert_eq!(d.formula_text, "previous balance + credit - debit");
     }
 
     #[test]
