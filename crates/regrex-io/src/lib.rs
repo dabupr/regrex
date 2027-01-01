@@ -888,11 +888,20 @@ fn without_group_spaces(s: &str) -> Option<String> {
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
 pub(crate) fn clearly_decimal_comma(s: &str) -> bool {
-    let s = s.trim();
+    // The number before a unit or a currency: `121,1 g`, `0,419 g/cm³`.
+    let s = s
+        .trim()
+        .split(|c: char| c.is_alphabetic() || "€$£¥%°µ/".contains(c))
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['-', '+', '\u{2212}']);
     s.matches(',').count() == 1
         && !s.contains('.')
         && s.rsplit(',').next().is_some_and(|after| {
-            !after.is_empty() && after.len() != 3 && after.chars().all(|c| c.is_ascii_digit())
+            let digits = !after.is_empty() && after.chars().all(|c| c.is_ascii_digit());
+            // `0,419`: no thousands are written with a leading zero.
+            digits && (after.len() != 3 || s.starts_with("0,"))
         })
 }
 
@@ -1718,6 +1727,19 @@ mod tests {
         let s = regrex_core::units::parse_unit("s").unwrap();
         assert_eq!(loaded.table.units[0], Some(s));
         assert_eq!(loaded.header[0], "time (s)");
+    }
+
+    #[test]
+    fn a_decimal_comma_is_told_before_a_unit() {
+        assert!(clearly_decimal_comma("121,1 g"));
+        assert!(clearly_decimal_comma("0,419 g/cm³"));
+        assert!(clearly_decimal_comma("12,50 €"));
+        assert!(!clearly_decimal_comma("1,335 g/cm³"));
+        assert!(!clearly_decimal_comma("1,234"));
+        let text = "m;v;d\nM0;121,1 g;0,419 g/cm³\nM1;88,0 g;1,335 g/cm³\n";
+        let loaded = load_bytes("dens.csv", text.as_bytes(), None).unwrap();
+        let d = loaded.table.names.iter().position(|n| n == "d").unwrap();
+        assert_eq!(loaded.table.columns[d], vec![0.419, 1.335]);
     }
 
     #[test]
