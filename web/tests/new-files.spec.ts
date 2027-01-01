@@ -374,3 +374,17 @@ test("a column with its unit in the header is shown as a number to tick, not as 
   // Qty holds 1 to 9: few values, not a "code".
   await expect(page.locator("#preview thead th").filter({ hasText: "Qty" })).toContainText("number, few values");
 });
+
+test("See them goes to the suspicious rows and keeps the results", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await page.getByRole("link", { name: "See them" }).click();
+  await expect(page.locator("#results")).toBeVisible();
+  await expect(page.locator("#suspicious")).toBeInViewport();
+  await expect(page.locator("#suspicious")).toBeFocused();
+  // Back still leaves the file, in one step.
+  await page.goBack();
+  await expect(page.locator("#drop")).toBeVisible();
+});
