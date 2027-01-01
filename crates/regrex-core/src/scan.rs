@@ -1908,6 +1908,16 @@ pub(crate) fn with_rounding_rule(
     found
 }
 
+/// Whether `e` holds a number.
+fn has_constant(e: &Expr) -> bool {
+    match e {
+        Expr::Const(_) | Expr::Param(_) => true,
+        Expr::Unary(_, a) => has_constant(a),
+        Expr::Binary(_, a, b) => has_constant(a) || has_constant(b),
+        Expr::Var(_) => false,
+    }
+}
+
 /// `found`, or the value of one of its inputs on the previous row when
 /// that gives every step (`start_balance = previous end_balance`, #545).
 fn carried_over_instead(
@@ -1921,7 +1931,14 @@ fn carried_over_instead(
     if d.steps || d.copy || !d.exceptions.is_empty() {
         return Some(d);
     }
-    Some(crate::steps::carried_over(table, target, config, profile, &d.inputs).unwrap_or(d))
+    // A sum and difference of columns with no constant, as a balance is.
+    let identity = linear_coefficients(&d.formula)
+        .is_some_and(|c| c.len() >= 2 && c.iter().all(|&(_, w)| w.abs() == 1.0))
+        && !has_constant(&d.formula);
+    Some(
+        crate::steps::carried_over(table, target, config, profile, &d.inputs, identity)
+            .unwrap_or(d),
+    )
 }
 
 /// The columns that hold one value on every row, with it, when that value
@@ -5846,6 +5863,42 @@ mod tests {
             columns,
             ..Table::default()
         }
+    }
+
+    #[test]
+    fn a_break_in_a_chain_of_balances_is_an_exception_of_the_link_to_the_row_before() {
+        // A statement where row 15 opens 50 above the previous closing
+        // (#562): the row identity holds everywhere, the link once not.
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 5];
+        let mut balance = 1000.0;
+        for day in 0..40 {
+            if day == 15 {
+                balance += 50.0;
+            }
+            let deposits = [0.0, 250.0, 0.0, 1200.5][day % 4];
+            let withdrawals = f64::from((day * 37 % 29) as u32) * 7.31;
+            let closing = ((balance + deposits - withdrawals) * 100.0_f64).round() / 100.0;
+            for (c, v) in [day as f64 + 1.0, balance, deposits, withdrawals, closing]
+                .into_iter()
+                .enumerate()
+            {
+                cols[c].push(v);
+            }
+            balance = closing;
+        }
+        let table = Table {
+            names: ["day", "opening", "deposits", "withdrawals", "closing"]
+                .map(String::from)
+                .to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let opening = found.iter().find(|d| d.target == 1).expect("opening");
+        assert_eq!(opening.formula_text, "previous closing");
+        assert_eq!(opening.exceptions, vec![15]);
+        assert!(found.iter().any(|d| d.target == 4));
     }
 
     #[test]

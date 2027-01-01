@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A running balance is linked to the row before even where the chain breaks: on a bank statement, `opening = previous closing` is reported with the rows where the opening is not the previous closing as exceptions, instead of only restating `closing = opening + deposits - withdrawals` ([#562](https://github.com/dabupr/regrex/issues/562)).
+
 - A loan amortization table reads as one (#545): a constant in a formula that is the value of a column holding it on every row is written as that column (`interest = payment - principal`, not `438.71 - principal`), such a formula is no longer set aside as a copy, so `end_balance = start_balance - principal` is found, and a column that is another one's value on the previous row on every step is reported so (`start_balance = previous end_balance`) instead of as a restatement of that column's formula. Only for constants that are not whole numbers and have two or more significant digits ([#545](https://github.com/dabupr/regrex/issues/545)).
 
 - Seasons written as two years (`2010-11`, `2011-12`) stay text instead of being read as months, now that months without a day are dates ([#539](https://github.com/dabupr/regrex/issues/539)).

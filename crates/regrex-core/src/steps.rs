@@ -218,14 +218,19 @@ pub(crate) fn carried_over(
     config: &ScanConfig,
     profile: &Profile,
     inputs: &[usize],
+    identity: bool,
 ) -> Option<DerivedColumn> {
     let order = Order::new(table, profile)?;
     if target == order.column || inputs.contains(&order.column) {
         return None;
     }
     let steps = steps(table, &order);
+    // Over a formula that only restates an identity of the row
+    // (`opening = closing + withdrawals - deposits`), the link to the row
+    // before is what tells where the chain breaks (#562): it may have
+    // exceptions. Over any other formula, it must hold on every step.
     let strict = ScanConfig {
-        min_match: 1.0,
+        min_match: if identity { config.min_match } else { 1.0 },
         ..config.clone()
     };
     let candidates: Vec<usize> = inputs
@@ -233,7 +238,8 @@ pub(crate) fn carried_over(
         .copied()
         .filter(|&c| c != target && !table.is_category(c))
         .collect();
-    previous_of(table, target, &candidates, &steps, &strict).filter(|d| d.exceptions.is_empty())
+    previous_of(table, target, &candidates, &steps, &strict)
+        .filter(|d| identity || d.exceptions.is_empty())
 }
 
 /// `target` is another column's value on the previous row (#545): a
