@@ -18,6 +18,12 @@ struct Cli {
     command: Command,
 }
 
+/// One name of a comma-separated list, without the spaces around it:
+/// `--ignore "id, date"` is `id` and `date`.
+fn trimmed(name: &str) -> Result<String, String> {
+    Ok(name.trim().to_string())
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Find columns that are computed from other columns.
@@ -25,7 +31,7 @@ enum Command {
         #[command(flatten)]
         file: FileArgs,
         /// Only check these columns (comma separated).
-        #[arg(long, value_delimiter = ',')]
+        #[arg(long, value_delimiter = ',', value_parser = trimmed)]
         columns: Vec<String>,
         /// Report a column when its formula matches at least this fraction
         /// of rows (0 to 1).
@@ -103,7 +109,7 @@ enum Command {
         #[arg(long, short)]
         target: String,
         /// Columns to use as inputs (comma separated; default: all others).
-        #[arg(long, value_delimiter = ',')]
+        #[arg(long, value_delimiter = ',', value_parser = trimmed)]
         inputs: Vec<String>,
         /// Maximum formula size (1 to 9); larger finds more but is slower.
         #[arg(long, default_value_t = 7)]
@@ -209,7 +215,7 @@ struct FileArgs {
     #[arg(long, value_name = "FILE")]
     with: Option<PathBuf>,
     /// Columns to ignore (comma separated), for example IDs.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', value_parser = trimmed)]
     ignore: Vec<String>,
     /// Print JSON instead of a table.
     #[arg(long)]

@@ -79,6 +79,10 @@ pub struct Filled {
     pub not_written: Vec<String>,
     /// Whether the file writes decimals with a comma (`1,5`).
     pub decimal_comma: bool,
+    /// Rows (counted from 1) with more cells than the header has names,
+    /// left as they are: their cells are likely moved by a comma inside a
+    /// value that is not quoted.
+    pub rows_left_as_they_are: Vec<usize>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -128,6 +132,27 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
     let table = &loaded.table;
     let mut header = loaded.header.clone();
     let mut rows = loaded.rows.to_vecs();
+    // Every row as long as the header, so the flag columns line up: a
+    // short row gets empty cells, and a row with more cells than names
+    // (most often a comma inside a value that is not quoted, which moves
+    // the cells after it) keeps its extra cells aside, to write them back
+    // at its end, and is left as it is (#510).
+    let width = header.len();
+    let mut extras: Vec<Vec<String>> = Vec::with_capacity(rows.len());
+    for row in &mut rows {
+        let extra = if row.len() > width {
+            row.split_off(width)
+        } else {
+            Vec::new()
+        };
+        extras.push(if extra.iter().all(|c| c.trim().is_empty()) {
+            Vec::new()
+        } else {
+            extra
+        });
+        row.resize(width, String::new());
+    }
+    let shifted: Vec<bool> = extras.iter().map(|e| !e.is_empty()).collect();
     let skips: Vec<Option<String>> = derived
         .iter()
         .map(|d| skip_reason(loaded, d, options.min_confidence))
@@ -192,6 +217,9 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
         if let (None, Some(position)) = (&skip, position) {
             let style = Style::of(loaded, position);
             for r in 0..table.n_rows().min(rows.len()) {
+                if shifted[r] {
+                    continue;
+                }
                 let stored = table.columns[d.target][r];
                 let breaks = breaks_at(table, d, r);
                 let Some(value) = value(table, d, r) else {
@@ -290,6 +318,9 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
             let mut filled = 0;
             let mut flags = vec![String::new(); rows.len()];
             for r in 0..table.n_rows().min(rows.len()) {
+                if shifted[r] {
+                    continue;
+                }
                 let empty = rows[r]
                     .get(position)
                     .is_none_or(|c| crate::cells::is_missing(c));
@@ -352,10 +383,19 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
             }
         }
     }
+    for (row, extra) in rows.iter_mut().zip(extras) {
+        row.extend(extra);
+    }
     Filled {
         header,
         rows,
         columns,
+        rows_left_as_they_are: shifted
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| **s)
+            .map(|(r, _)| r + 1)
+            .collect(),
         not_written: not_written(loaded),
         decimal_comma: loaded
             .rows
@@ -482,7 +522,8 @@ struct Style {
     suffix: String,
     percent: bool,
     comma: bool,
-    thousands: bool,
+    /// The mark that groups the thousands, when the column writes one.
+    thousands: Option<char>,
 }
 
 impl Style {
@@ -508,17 +549,24 @@ impl Style {
             .rows
             .iter()
             .any(|r| r.iter().any(crate::clearly_decimal_comma));
-        let group = if comma { '.' } else { ',' };
-        let thousands = cells.iter().any(|c| {
-            let digits: String = c
-                .chars()
-                .filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',')
-                .collect();
-            digits.contains(group)
-                && digits
-                    .split(group)
-                    .skip(1)
-                    .all(|p| p.chars().take_while(char::is_ascii_digit).count() == 3)
+        // The mark between groups of three digits: `,` (1,234.50), `.`
+        // (1.234,50), a space (1 234,50) or an apostrophe (1'234.50).
+        let point = if comma { ',' } else { '.' };
+        let marks = [
+            ',', '.', ' ', '\u{a0}', '\u{202f}', '\u{2009}', '\'', '\u{2019}',
+        ];
+        let thousands = cells.iter().find_map(|c| {
+            let chars: Vec<char> = c.chars().collect();
+            chars.iter().enumerate().find_map(|(i, &m)| {
+                let grouped = marks.contains(&m)
+                    && m != point
+                    && i > 0
+                    && chars[i - 1].is_ascii_digit()
+                    && chars.len() >= i + 4
+                    && chars[i + 1..i + 4].iter().all(char::is_ascii_digit)
+                    && chars.get(i + 4).is_none_or(|n| !n.is_ascii_digit());
+                grouped.then_some(m)
+            })
         });
         Style {
             prefix,
@@ -542,7 +590,11 @@ impl Style {
                 number = format!("{:.*}", decimals, v * 100.0);
             }
         }
-        if self.prefix.is_empty() && self.suffix.is_empty() && !self.comma && !self.thousands {
+        if self.prefix.is_empty()
+            && self.suffix.is_empty()
+            && !self.comma
+            && self.thousands.is_none()
+        {
             return number;
         }
         let (sign, rest) = match number.strip_prefix('-') {
@@ -554,8 +606,7 @@ impl Style {
             None => (rest, None),
         };
         let mut whole = whole.to_string();
-        if self.thousands && !whole.contains('e') {
-            let group = if self.comma { '.' } else { ',' };
+        if let (Some(group), false) = (self.thousands, whole.contains('e')) {
             let digits: Vec<char> = whole.chars().collect();
             whole = String::new();
             for (i, ch) in digits.iter().enumerate() {
@@ -587,6 +638,8 @@ impl Filled {
     pub fn to_csv_with(&self, delimiter: u8) -> Result<String, String> {
         let mut w = csv::WriterBuilder::new()
             .delimiter(delimiter)
+            // A row with more cells than names is written as read.
+            .flexible(true)
             .from_writer(Vec::new());
         w.write_record(&self.header).map_err(|e| e.to_string())?;
         for row in &self.rows {
@@ -603,6 +656,17 @@ impl Filled {
             s.push_str(&format!(
                 "Not written, as they are no rows of the table: {}\n",
                 self.not_written.join(", ")
+            ));
+        }
+        if let Some(first) = self.rows_left_as_they_are.first() {
+            let n = self.rows_left_as_they_are.len();
+            let rows = if n == 1 {
+                format!("row {first}")
+            } else {
+                format!("{n} rows (row {first} first)")
+            };
+            s.push_str(&format!(
+                "Left as it is, with more cells than column names (a comma inside a value needs quotes): {rows}\n"
             ));
         }
         for c in &self.columns {
@@ -693,7 +757,8 @@ impl Filled {
     /// The JSON summary for programs and AI agents: `columns` (what was
     /// done to each derived column), `changes` (the first `max_changes`
     /// cells changed, see [`Filled::changes`]) and `changes_total`, and
-    /// `not_written` when lines of the file are no rows of the table.
+    /// `not_written` when lines of the file are no rows of the table, and
+    /// `rows_left_as_they_are` for rows with more cells than names.
     pub fn to_json_value(&self, loaded: &Loaded, max_changes: usize) -> serde_json::Value {
         let changes = self.changes(loaded);
         let mut value = serde_json::json!({
@@ -703,6 +768,9 @@ impl Filled {
         });
         if !self.not_written.is_empty() {
             value["not_written"] = serde_json::json!(self.not_written);
+        }
+        if !self.rows_left_as_they_are.is_empty() {
+            value["rows_left_as_they_are"] = serde_json::json!(self.rows_left_as_they_are);
         }
         value
     }
@@ -731,5 +799,10 @@ mod tests {
         assert_eq!(s.write("2500.5".into()), "$2,500.5");
         let s = style("a,b\n1,1.5\n2,\n3,2\n4,7\n");
         assert_eq!(s.write("1234.5".into()), "1234.5");
+        // Thousands grouped by a space or an apostrophe (#531).
+        let s = style("a;b\n1;9 636,44\n2;\n3;12,50\n4;1 000,00\n");
+        assert_eq!(s.write("6666.72".into()), "6 666,72");
+        let s = style("a,b\n1,9'636.44\n2,\n3,12.50\n");
+        assert_eq!(s.write("6666.72".into()), "6'666.72");
     }
 }

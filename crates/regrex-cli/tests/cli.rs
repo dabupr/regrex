@@ -139,7 +139,26 @@ fn helpful_errors() {
 
     let (ok, _, stderr) = regrex(&["scan", "tests/missing.csv"]);
     assert!(!ok);
-    assert!(stderr.contains("cannot read"), "{stderr}");
+    assert!(
+        stderr.contains("no such file: tests/missing.csv"),
+        "{stderr}"
+    );
+    // A near name, a folder and a web address each say what to do.
+    let (ok, _, stderr) = regrex(&["scan", "tests/invoice.csv"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("did you mean tests/invoices.csv?"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = regrex(&["scan", "tests"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("tests is a folder; files Regrex can read in it: "),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = regrex(&["scan", "https://example.com/data.csv"]);
+    assert!(!ok);
+    assert!(stderr.contains("is a web address"), "{stderr}");
 
     let header_only = std::env::temp_dir().join("regrex-header-only.csv");
     std::fs::write(&header_only, "price,quantity\n").unwrap();
@@ -1042,6 +1061,57 @@ fn fit_writes_round_constants_and_divisions() {
         "{stdout}"
     );
     assert!(stdout.contains("bmi from weight, height "), "{stdout}");
+}
+
+#[test]
+fn fill_leaves_a_row_with_extra_cells_as_it_is() {
+    // Row 3 has an unquoted thousands comma: its cells moved, so fill
+    // leaves it as read, and the flag column still lines up (#510).
+    let dir = std::env::temp_dir().join("regrex-fill-extra");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lines.csv");
+    let mut text = String::from("qty,price,total\n");
+    for i in 0..50u32 {
+        let (q, p) = (1 + (i * 7) % 30, 2 + (i * 13) % 40);
+        match i {
+            2 => text.push_str(&format!("{q},{p},1,{}\n", q * p)),
+            5 => text.push_str(&format!("{q},{p}\n")),
+            _ => text.push_str(&format!("{q},{p},{}\n", q * p)),
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap(), "--flag"]);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("more cells than column names"), "{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines[0].ends_with(",total_regrex"), "{stdout}");
+    assert_eq!(lines[3], "15,28,1,,,,420", "{stdout}");
+    assert_eq!(lines[6], "6,27,162,,,filled", "{stdout}");
+}
+
+#[test]
+fn names_after_a_comma_and_a_space_are_read() {
+    // `--ignore "invoice, vat"` kept vat (read as " vat") (#525).
+    let (ok, stdout, stderr) = regrex(&[
+        "scan",
+        "tests/invoices.csv",
+        "--ignore",
+        "invoice, vat",
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["ignored_columns"],
+        serde_json::json!(["invoice", "vat"])
+    );
+    assert!(
+        !report["columns"]
+            .as_array()
+            .unwrap()
+            .contains(&"vat".into()),
+        "{report}"
+    );
 }
 
 #[test]

@@ -89,6 +89,11 @@ pub struct Loaded {
     /// Notes below the data (`Source: ...`, `* provisional`) that were
     /// left out (see [`notes_below`]).
     pub lines_below_data: usize,
+    /// Rows, counted from 1 as in the reports, with more cells than the
+    /// header has names, the extra ones not empty: most often a comma
+    /// inside a value that is not quoted (`$8,169.69`), which moves the
+    /// cells after it. The extra cells are left out. At most 100.
+    pub rows_with_extra_cells: Vec<usize>,
     /// Where a sheet's cells start, counted from 0: `(1, 1)` when the first
     /// cell with a value is B2, `(0, 0)` for other files. The header is
     /// `lines_above_header` rows below it.
@@ -171,6 +176,17 @@ pub fn is_spreadsheet(file_name: &str) -> bool {
     matches!(ext.as_str(), "xlsx" | "xlsm" | "xls" | "xlsb" | "ods")
 }
 
+/// What the parts of `file` are called in messages: `("sheet", "Sheets")`
+/// for a workbook, `("table", "Tables")` for a database or a JSON file
+/// with several tables.
+pub fn part_words(file: &str) -> (&'static str, &'static str) {
+    if is_spreadsheet(file) {
+        ("sheet", "Sheets")
+    } else {
+        ("table", "Tables")
+    }
+}
+
 /// Loads a file from disk. The first row must hold the column names.
 pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, LoadError> {
     let (bytes, name) = if path == std::path::Path::new("-") {
@@ -181,8 +197,10 @@ pub fn load_path(path: &std::path::Path, sheet: Option<&str>) -> Result<Loaded, 
         let name = stdin_name(&bytes);
         (bytes, name)
     } else {
-        let bytes =
-            std::fs::read(path).map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
+        let bytes = std::fs::read(path).map_err(|e| {
+            err(crate::open::not_a_file(path)
+                .unwrap_or_else(|| format!("cannot read {}: {e}", path.display())))
+        })?;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         (bytes, name)
     };
@@ -888,10 +906,10 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     };
     // A minus sign before the currency sign: -$12.50.
     let (s, minus) = match s.strip_prefix('-') {
-        Some(rest) if rest.starts_with(|c: char| "€$£¥".contains(c)) => (rest, true),
+        Some(rest) if rest.starts_with(|c: char| cells::CURRENCIES.contains(c)) => (rest, true),
         _ => (s, false),
     };
-    let s = s.trim_matches(|c: char| "€$£¥ ".contains(c));
+    let s = s.trim_matches(|c: char| c == ' ' || cells::CURRENCIES.contains(c));
     // Some accounting exports write the minus after the amount: 123.45-.
     let (s, minus) = match s.strip_suffix('-') {
         Some(rest) if !minus && rest.starts_with(|c: char| c.is_ascii_digit()) => (rest, true),
@@ -974,8 +992,9 @@ fn plain_number(s: &str) -> Option<(f64, u32)> {
     value.is_finite().then_some((value, fraction.len() as u32))
 }
 
-/// Spaces that group the thousands of a number.
-const GROUP_SPACES: [char; 4] = [' ', '\u{a0}', '\u{202f}', '\u{2009}'];
+/// Spaces that group the thousands of a number, and the apostrophes that
+/// Swiss files write for them (`1'234.50`).
+const GROUP_SPACES: [char; 6] = [' ', '\u{a0}', '\u{202f}', '\u{2009}', '\'', '\u{2019}'];
 
 /// `1 234 567,5` without its spaces, when they group the digits by three
 /// before the decimal separator; `None` for other spaces (`12 34`).
@@ -1005,7 +1024,7 @@ pub(crate) fn clearly_decimal_comma(s: &str) -> bool {
     // The number before a unit or a currency: `121,1 g`, `0,419 g/cm³`.
     let s = s
         .trim()
-        .split(|c: char| c.is_alphabetic() || "€$£¥%°µ/".contains(c))
+        .split(|c: char| c.is_alphabetic() || "%°µ/".contains(c) || cells::CURRENCIES.contains(c))
         .next()
         .unwrap_or("")
         .trim()
@@ -1255,6 +1274,13 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         Some(rows) => (rows, true),
         None => (rows, false),
     };
+    let rows_with_extra_cells: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.iter().skip(header.len()).any(|c| !c.trim().is_empty()))
+        .map(|(i, _)| i + 1)
+        .take(100)
+        .collect();
     for (c, header_name) in header.iter().enumerate() {
         let cells: Vec<&str> = rows.iter().map(|r| r.get(c).unwrap_or("")).collect();
         let mut non_empty = 0;
@@ -1329,6 +1355,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         total_row_left_out,
         header_rows_left_out,
         lines_below_data,
+        rows_with_extra_cells,
         sheet_origin: (0, 0),
         file_columns,
         second_header_line,
@@ -1579,6 +1606,17 @@ mod tests {
             parse_number_with("12\u{202f}500", false),
             Some((12500.0, 0))
         );
+        // Swiss thousands (#531).
+        assert_eq!(parse_number_with("9'636.44", false), Some((9636.44, 2)));
+        assert_eq!(
+            parse_number_with("1\u{2019}234\u{2019}567", false),
+            Some((1234567.0, 0))
+        );
+        assert_eq!(parse_number_with("12'34", false), None);
+        assert_eq!(
+            parse_number_with("₹21,73,815.00", false),
+            Some((2173815.0, 2))
+        );
         assert_eq!(parse_number_with("1 234,500", false), Some((1234.5, 3)));
         assert_eq!(parse_number_with("12 34", false), None);
         assert_eq!(parse_number_with("123.45-", false), Some((-123.45, 2)));
@@ -1749,6 +1787,15 @@ mod tests {
         let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
         assert!(!loaded.second_header_line);
         assert_eq!(loaded.rows.len(), 3);
+    }
+
+    #[test]
+    fn rows_with_extra_cells_are_named() {
+        // An unquoted thousands comma moves the cells after it (#510); a
+        // trailing empty cell is no warning.
+        let text = "item,qty,total\ni1,2,$8.00\ni2,3,$8,169.69\ni3,4,$10.00,\n";
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.rows_with_extra_cells, vec![2]);
     }
 
     #[test]

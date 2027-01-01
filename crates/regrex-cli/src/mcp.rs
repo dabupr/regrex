@@ -166,7 +166,7 @@ impl Access {
             return Err(outside());
         }
         if resolved.is_dir() {
-            return Err(folder_listing(path, &resolved));
+            return Err(regrex_io::open::folder_listing(path, &resolved));
         }
         let size = std::fs::metadata(&resolved)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?
@@ -192,45 +192,6 @@ impl Access {
             .collect::<Vec<_>>()
             .join(", ")
     }
-}
-
-/// The error for a folder given as a file: the files in it that Regrex can
-/// read, so the caller can pick one.
-fn folder_listing(path: &Path, dir: &Path) -> String {
-    const READABLE: [&str; 18] = [
-        "csv", "tsv", "txt", "xlsx", "xlsm", "xls", "xlsb", "ods", "json", "ndjson", "jsonl",
-        "geojson", "parquet", "arrow", "feather", "sqlite", "sqlite3", "db",
-    ];
-    let mut files: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| {
-            name.rsplit_once('.')
-                .is_some_and(|(_, ext)| READABLE.contains(&ext.to_ascii_lowercase().as_str()))
-        })
-        .collect();
-    files.sort();
-    if files.is_empty() {
-        return format!(
-            "{} is a folder, with no file Regrex can read in it",
-            path.display()
-        );
-    }
-    let more = files.len().saturating_sub(30);
-    files.truncate(30);
-    let more = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
-    format!(
-        "{} is a folder; files Regrex can read in it: {}{more}",
-        path.display(),
-        files.join(", ")
-    )
 }
 
 /// Removes `.` and `..` from an absolute path without touching the disk.
@@ -669,7 +630,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({
-                    "report": { "type": "object", "description": "The saved report: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report": { "anyOf": [{ "type": "object" }, { "type": "string" }], "description": "The saved report: the JSON a scan_dataset call returned (format report or agent), or the path of a saved report." },
                     "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
                 })),
                 "required": ["path"],
@@ -686,7 +647,7 @@ fn tools() -> Value {
                     "path": file["path"].clone(),
                     "sheet": file["sheet"].clone(),
                     "ignore": file["ignore"].clone(),
-                    "report": { "type": "object", "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent)." },
+                    "report": { "anyOf": [{ "type": "object" }, { "type": "string" }], "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent), or the path of a saved report." },
                     "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
                     "overwrite": { "type": "boolean", "description": "Also replace the cells that break a formula, when the row tells which cell is wrong (default false: they are only listed)." },
                     "min_confidence": { "type": "string", "enum": ["sure", "likely", "doubtful"], "description": "The least confidence a formula needs to change cells (default likely)." },
@@ -974,38 +935,23 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             Ok(value)
         }
         "check_report" => {
-            let report_path = optional_string(args, "report_path")?;
-            if let Some(report) = args.get("report") {
-                if !report.is_object() && !report.is_null() {
-                    return Err(
-                        "\"report\" must be an object: the JSON a scan_dataset call returned"
-                            .to_string()
-                            .into(),
-                    );
-                }
-            }
+            let (report_value, report_path) = report_args(args)?;
             let (path, opened) = load(args, access)?;
-            let report = match (args.get("report"), report_path.as_deref()) {
-                (Some(report), _) if report.is_object() => {
-                    regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
-                }
-                (Some(report), _) if !report.is_null() => {
-                    return Err(
-                        "\"report\" must be an object: the JSON a scan_dataset call returned"
+            let report =
+                match (&report_value, report_path.as_deref()) {
+                    (Some(report), _) => {
+                        regrex_io::recheck::recheck(&path, &opened.loaded, report, "report")?
+                    }
+                    (_, Some(saved)) => {
+                        let saved = access.check(Path::new(saved))?;
+                        crate::check_report(&path, &opened.loaded, &saved)?
+                    }
+                    _ => return Err(
+                        "give the saved report as report (the JSON, or its path) or report_path"
                             .to_string()
                             .into(),
-                    )
-                }
-                (_, Some(saved)) => {
-                    let saved = access.check(Path::new(saved))?;
-                    crate::check_report(&path, &opened.loaded, &saved)?
-                }
-                _ => {
-                    return Err("give the saved report as report (an object) or report_path"
-                        .to_string()
-                        .into())
-                }
-            };
+                    ),
+                };
             to_value(&report)
         }
         "fill_table" => {
@@ -1015,15 +961,8 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 Some(level) => crate::parse_confidence(&level)?,
             };
             let max_changes = size(args, "max_changes", 500, 1_000_000)?;
-            let report_path = optional_string(args, "report_path")?;
-            let report = args.get("report").filter(|r| !r.is_null());
-            if report.is_some_and(|r| !r.is_object()) {
-                return Err(
-                    "\"report\" must be an object: the JSON a scan_dataset call returned"
-                        .to_string()
-                        .into(),
-                );
-            }
+            let (report_value, report_path) = report_args(args)?;
+            let report = report_value.as_ref();
             if args.get("with").is_some_and(|w| !w.is_null()) {
                 return Err("fill works on one file: with is not supported"
                     .to_string()
@@ -1062,6 +1001,42 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
         "check_units" => check_units(args),
         _ => Err(ToolError::Unknown),
     }
+}
+
+/// The saved report of `check_report` and `fill_table`: `report` as an
+/// object, or as text holding the JSON or the path of a saved report (what
+/// `regrex check --report` takes), and `report_path`.
+fn report_args(args: &Value) -> Result<(Option<Value>, Option<String>), ToolError> {
+    let mut report_path = optional_string(args, "report_path")?;
+    let report = match args.get("report") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(v) if v.is_object() => Some(v),
+            _ if report_path.is_none() => {
+                report_path = Some(text.clone());
+                None
+            }
+            _ => return Err(both_reports()),
+        },
+        Some(v) if v.is_object() => Some(v.clone()),
+        Some(_) => {
+            return Err(
+                "\"report\" must be an object (the JSON a scan_dataset call returned) or the path of a saved report"
+                    .to_string()
+                    .into(),
+            )
+        }
+    };
+    if report.is_some() && report_path.is_some() {
+        return Err(both_reports());
+    }
+    Ok((report, report_path))
+}
+
+fn both_reports() -> ToolError {
+    "give the saved report once: as report or as report_path"
+        .to_string()
+        .into()
 }
 
 fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
@@ -1104,7 +1079,8 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
     // cancelled fit_values kept the single worker busy and every call
     // queued behind it waited for a result nobody wanted any more.
     config.stop = call.stop.clone();
-    let found = search(&columns, &target, &config).map_err(|e| e.to_string())?;
+    let mut found = search(&columns, &target, &config).map_err(|e| e.to_string())?;
+    regrex_io::fit::tidy_candidates(&mut found, &columns, &target);
     if call.stop.is_stopped() {
         return Err("cancelled".to_string().into());
     }
@@ -1158,7 +1134,21 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
         }
         if let (true, Some(f)) = (matches, scale) {
             let ratio = f / want;
-            if (ratio - 1.0).abs() > 1e-9 {
+            // `speed * time / 60` with speed in km/h and time in min: the
+            // 1/60 is the conversion the units need, so the result is in km.
+            let converts = constant_factor(&formula)
+                .is_some_and(|k| (ratio - 1.0).abs() > 1e-9 && (k / ratio - 1.0).abs() < 1e-6);
+            if converts {
+                let k = constant_factor(&formula).expect("checked");
+                let written = if k.abs() < 1.0 {
+                    format!("/ {}", regrex_core::expr::format_number(1.0 / k))
+                } else {
+                    format!("* {}", regrex_core::expr::format_number(k))
+                };
+                result["message"] = json!(format!(
+                    "the dimension is right, and the formula's constant ({written}) is the conversion these units need: its result is in {expected}"
+                ));
+            } else if (ratio - 1.0).abs() > 1e-9 {
                 // 60 km/h for 30 min: v * t = 1800, and 1800 * (1/60) = 30 km.
                 let (r, inverse) = (
                     regrex_core::expr::format_number(ratio),
@@ -1366,6 +1356,26 @@ fn unit_texts(args: &Value) -> Result<Vec<(String, String)>, ToolError> {
 /// unit (`v * t` with km/h and min: 1000 / 60 m), or `None` when it cannot
 /// be told (a fitted constant) or the formula adds terms whose units
 /// differ by a factor (`km + m`).
+/// The number a formula that only multiplies, divides and raises to
+/// powers multiplies its columns by: `1/60` for `speed * time / 60`.
+/// `None` for a sum or a function.
+fn constant_factor(e: &Expr) -> Option<f64> {
+    match e {
+        Expr::Var(_) => Some(1.0),
+        Expr::Const(c) => Some(*c),
+        Expr::Unary(UnaryOp::Neg, a) => constant_factor(a).map(|k| -k),
+        Expr::Unary(UnaryOp::Square, a) => constant_factor(a).map(|k| k * k),
+        Expr::Binary(BinaryOp::Mul, a, b) => Some(constant_factor(a)? * constant_factor(b)?),
+        Expr::Binary(BinaryOp::Div, a, b) => Some(constant_factor(a)? / constant_factor(b)?),
+        Expr::Binary(BinaryOp::Pow, a, b) => match **b {
+            Expr::Const(p) => Some(constant_factor(a)?.powf(p)),
+            _ => None,
+        },
+        _ => None,
+    }
+    .filter(|k| k.is_finite() && *k != 0.0)
+}
+
 fn scale_of(e: &Expr, factors: &[f64]) -> Option<f64> {
     match e {
         Expr::Var(i) => factors.get(*i).copied(),
@@ -1505,6 +1515,24 @@ mod tests {
             r["structuredContent"]["candidates"][0]["formula"],
             "4.905 * t^2"
         );
+    }
+
+    #[test]
+    fn fit_values_writes_round_constants() {
+        // bmi rounded to 0.1 fits 10001 * w / h^2; written as 10000 (#509).
+        let r = call(
+            "fit_values",
+            json!({
+                "inputs": {
+                    "w": [50, 60, 70, 80, 90, 55, 65],
+                    "h": [160, 170, 175, 180, 190, 150, 200],
+                },
+                "target": [19.5, 20.8, 22.9, 24.7, 24.9, 24.4, 16.3],
+            }),
+        );
+        let best = &r["structuredContent"]["candidates"][0];
+        assert_eq!(best["formula"], "10000 * w / h^2");
+        assert!(best["max_abs_error"].as_f64().unwrap() <= 0.0500001);
     }
 
     #[test]
@@ -1653,7 +1681,50 @@ mod tests {
         assert_eq!(r["structuredContent"]["checks"][0]["status"], "holds");
         let r = call("check_report", json!({ "path": old.to_str().unwrap() }));
         assert_eq!(r["isError"], true);
+        // The report as text: its JSON, or the path of a saved one.
+        let file = dir.join("report.json");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        for report in [saved.to_string(), file.to_str().unwrap().to_string()] {
+            let r = call(
+                "check_report",
+                json!({ "path": new.to_str().unwrap(), "report": report }),
+            );
+            assert_eq!(
+                r["structuredContent"]["checks"][0]["status"], "worse",
+                "{r}"
+            );
+            let r = call(
+                "fill_table",
+                json!({ "path": old.to_str().unwrap(), "report": report }),
+            );
+            assert_eq!(r["structuredContent"]["changes_total"], 0, "{r}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn check_units_sees_the_constant_that_converts() {
+        // `speed * time / 60` as regrex finds it for km/h and min (#530).
+        let r = call(
+            "check_units",
+            json!({ "formula": "distance = speed * time / 60", "units": { "speed": "km/h", "time": "min", "distance": "km" } }),
+        );
+        let out = &r["structuredContent"];
+        assert_eq!(out["matches_expected"], true, "{out}");
+        assert!(out.get("scale").is_none(), "{out}");
+        assert!(
+            out["message"]
+                .as_str()
+                .unwrap()
+                .contains("(/ 60) is the conversion"),
+            "{out}"
+        );
+        // Without it, the result is in sixtieths of a km.
+        let r = call(
+            "check_units",
+            json!({ "formula": "distance = speed * time", "units": { "speed": "km/h", "time": "min", "distance": "km" } }),
+        );
+        assert!(r["structuredContent"]["scale"].as_f64().unwrap() < 0.02);
     }
 
     #[test]

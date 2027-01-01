@@ -427,9 +427,9 @@ fn one_over_whole(e: &Expr) -> Option<f64> {
         .then(|| r.round())
 }
 
-/// For a product whose first factor is `1 / n` (see [`one_over_whole`]),
+/// For a product whose first factor is `1 / n` (see `one_over_whole`),
 /// `n` and the product of the other factors.
-fn leading_one_over_whole(e: &Expr) -> Option<(f64, Expr)> {
+pub fn leading_one_over_whole(e: &Expr) -> Option<(f64, Expr)> {
     let Expr::Binary(BinaryOp::Mul, a, b) = e else {
         return None;
     };

@@ -57,6 +57,11 @@ pub struct AgentReport {
     /// when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub lines_below_data: usize,
+    /// Rows (counted from 1) with more cells than the header has names,
+    /// most often a comma inside a value that is not quoted; the extra
+    /// cells are left out. Absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows_with_extra_cells: Vec<usize>,
     /// Whether the header takes two lines, joined in the column names
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -383,6 +388,7 @@ impl AgentReport {
             total_row_left_out: loaded.total_row_left_out,
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
+            rows_with_extra_cells: loaded.rows_with_extra_cells.clone(),
             second_header_line: loaded.second_header_line,
             ignored_columns: loaded.ignored.clone(),
             sheet_read: loaded.sheet_read.clone(),
