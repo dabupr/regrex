@@ -107,10 +107,13 @@ fn skip_reason(loaded: &Loaded, d: &DerivedColumn, min: Confidence) -> Option<St
     } else {
         let a = assess(d);
         (a.level < min).then(|| {
+            // The way to fill it anyway, for a person or an agent that
+            // judges the formula right (#555).
             format!(
-                "the formula is only {}: {}",
+                "the formula is only {}: {} (a minimum confidence of {} fills it)",
                 a.level.as_str(),
-                a.caveats.join("; ")
+                a.caveats.join("; "),
+                a.level.as_str()
             )
         })
     }
@@ -216,13 +219,26 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
         let mut flags = vec![String::new(); rows.len()];
         if let (None, Some(position)) = (&skip, position) {
             let style = Style::of(loaded, position);
+            let exact = unrounded(table, d);
             for r in 0..table.n_rows().min(rows.len()) {
                 if shifted[r] {
                     continue;
                 }
                 let stored = table.columns[d.target][r];
                 let breaks = breaks_at(table, d, r);
-                let Some(value) = value(table, d, r) else {
+                let value = if exact {
+                    formula_value(table, d, r)
+                } else {
+                    value(table, d, r)
+                };
+                let text = |v: f64| {
+                    if exact {
+                        exact_text(table, d, v)
+                    } else {
+                        text(table, d, v)
+                    }
+                };
+                let Some(value) = value else {
                     if breaks {
                         flags[r] = "breaks".into();
                     }
@@ -233,7 +249,7 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
                     .get(position)
                     .is_none_or(|c| crate::cells::is_missing(c));
                 if empty && !stored.is_finite() {
-                    set(&mut rows[r], position, style.write(text(table, d, value)));
+                    set(&mut rows[r], position, style.write(text(value)));
                     report.filled += 1;
                     flags[r] = "filled".into();
                 } else if breaks {
@@ -245,7 +261,7 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
                         report.ambiguous += 1;
                         flags[r] = "breaks".into();
                     } else if options.overwrite && culprit[r] == Some(i) {
-                        set(&mut rows[r], position, style.write(text(table, d, value)));
+                        set(&mut rows[r], position, style.write(text(value)));
                         report.replaced += 1;
                         flags[r] = "replaced".into();
                     } else {
@@ -452,6 +468,48 @@ fn set(row: &mut Vec<String>, position: usize, value: String) {
 /// The formula's value on row `r`, rounded as the column is written, or
 /// `None` when an input is missing or no formula covers the row.
 fn value(table: &Table, d: &DerivedColumn, r: usize) -> Option<f64> {
+    formula_value(table, d, r).map(|v| round(table, d, v))
+}
+
+/// Whether the column holds exactly what its formula gives, with nothing
+/// rounded away: `c = a * b` on whole products is not a column of whole
+/// numbers, so `2.5 * 3` fills `7.5`, not `8` (#556).
+fn unrounded(table: &Table, d: &DerivedColumn) -> bool {
+    if d.rounding.is_some() || d.regime.is_some() || d.other.is_some() || d.steps {
+        return false;
+    }
+    let y = &table.columns[d.target];
+    let mut compared = 0;
+    for r in 0..table.n_rows() {
+        let (Some(v), true) = (formula_value(table, d, r), y[r].is_finite()) else {
+            continue;
+        };
+        if d.exceptions.binary_search(&r).is_ok() {
+            continue;
+        }
+        if (v - y[r]).abs() > 1e-9 * y[r].abs().max(1.0) {
+            return false;
+        }
+        compared += 1;
+    }
+    compared > 0
+}
+
+/// `v` with the column's decimals, and as many more (up to 6) as it
+/// needs to be written exactly.
+fn exact_text(table: &Table, d: &DerivedColumn, v: f64) -> String {
+    let least = table.decimals[d.target].unwrap_or(0) as usize;
+    (least..=least + 6)
+        .find(|&k| {
+            let scale = 10f64.powi(k as i32);
+            ((v * scale).round() / scale - v).abs() <= 1e-9 * v.abs().max(1.0)
+        })
+        .map_or_else(|| text(table, d, v), |k| format!("{v:.k$}"))
+}
+
+/// The formula's value on row `r`, as it computes it, or `None` when an
+/// input is missing or no formula covers the row.
+fn formula_value(table: &Table, d: &DerivedColumn, r: usize) -> Option<f64> {
     let row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
     let formula = match &d.regime {
         Some(regime) => {
@@ -473,7 +531,7 @@ fn value(table: &Table, d: &DerivedColumn, r: usize) -> Option<f64> {
             .map_or(&d.formula, |o| &o.formula),
     };
     let v = formula.eval_row(&row, &[]);
-    v.is_finite().then(|| round(table, d, v))
+    v.is_finite().then_some(v)
 }
 
 /// Rounds `v` the way the column is written.

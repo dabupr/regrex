@@ -1069,6 +1069,29 @@ fn fit_writes_round_constants_and_divisions() {
 }
 
 #[test]
+fn fill_says_how_to_fill_a_doubtful_formula() {
+    let dir = std::env::temp_dir().join("regrex-fill-doubtful");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("small.csv");
+    std::fs::write(&path, "a,b,c\n1.5,2,3\n2.5,3,\n4,1.5,6\n3,3,9\n2,2.5,5\n").unwrap();
+    let (ok, _, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("(a minimum confidence of doubtful fills it)"),
+        "{stderr}"
+    );
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        path.to_str().unwrap(),
+        "--min-confidence",
+        "doubtful",
+    ]);
+    assert!(ok, "{stderr}");
+    // Nothing in c is rounded: 2.5 * 3 is 7.5, not 8 (#556).
+    assert!(stdout.contains("2.5,3,7.5"), "{stdout}");
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).

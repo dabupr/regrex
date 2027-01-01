@@ -649,7 +649,11 @@ mod tests {
             ("Menge", "Preis", "Betrag"),
         ] {
             let found = lib().identify(&|x| x[0] * x[1], &[q, p], Some(total));
-            assert_eq!(found.first().map(|m| m.formula.id.as_str()), Some("line_total"), "{total}");
+            assert_eq!(
+                found.first().map(|m| m.formula.id.as_str()),
+                Some("line_total"),
+                "{total}"
+            );
         }
     }
 
