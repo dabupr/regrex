@@ -3525,6 +3525,10 @@ const CATEGORY_DISCOUNT: f64 = 0.9;
 /// to be added as an extra input.
 const SECOND_FACTOR_SCORE: f64 = 0.98;
 
+/// Rows from which [`ranked_inputs`] scores the columns side by side.
+#[cfg(feature = "parallel")]
+const PARALLEL_SCORE_ROWS: usize = 100_000;
+
 /// The columns that may be inputs of `target`, best first.
 ///
 /// Each column is scored by how well it predicts the target: the best
@@ -3532,9 +3536,6 @@ const SECOND_FACTOR_SCORE: f64 = 0.98;
 /// columns with few values (flags, codes) the correlation ratio, which also
 /// sees relations that are not straight lines (`speed + 100 * (mode - 1.5)^2`).
 /// Columns equal to a better one are left out: they would only take a slot.
-/// Rows from which [`ranked_inputs`] scores the columns side by side.
-const PARALLEL_SCORE_ROWS: usize = 100_000;
-
 fn ranked_inputs(table: &Table, target: usize, skip: &[bool]) -> Vec<usize> {
     let y = &table.columns[target];
     let present = y.iter().filter(|v| v.is_finite()).count();
