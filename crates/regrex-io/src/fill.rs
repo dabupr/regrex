@@ -77,6 +77,8 @@ pub struct Filled {
     /// Lines of the file that are not rows of the table, and so are not
     /// written: `2 lines above the header`, `the totals row`...
     pub not_written: Vec<String>,
+    /// Whether the file writes decimals with a comma (`1,5`).
+    pub decimal_comma: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -355,6 +357,10 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
         rows,
         columns,
         not_written: not_written(loaded),
+        decimal_comma: loaded
+            .rows
+            .iter()
+            .any(|r| r.iter().any(crate::clearly_decimal_comma)),
     }
 }
 
@@ -573,7 +579,15 @@ impl Style {
 impl Filled {
     /// The file as CSV.
     pub fn to_csv(&self) -> Result<String, String> {
-        let mut w = csv::Writer::from_writer(Vec::new());
+        self.to_csv_with(b',')
+    }
+
+    /// The file as CSV with this delimiter (`;` for a file with decimal
+    /// commas, as spreadsheets in those languages expect).
+    pub fn to_csv_with(&self, delimiter: u8) -> Result<String, String> {
+        let mut w = csv::WriterBuilder::new()
+            .delimiter(delimiter)
+            .from_writer(Vec::new());
         w.write_record(&self.header).map_err(|e| e.to_string())?;
         for row in &self.rows {
             w.write_record(row).map_err(|e| e.to_string())?;

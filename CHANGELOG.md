@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `regrex fill -o` refuses an output name that is not `.csv`, `.tsv` or `.txt` (it wrote CSV text into `out.xlsx`) and says the name to use; `.tsv` writes tabs, and a file with decimal commas is written with `;` between cells ([#484](https://github.com/dabupr/regrex/issues/484)).
 - `regrex fill` writes a filled cell the way its column writes the others: `21%`, not `0.21`; `6.475,15` in a file with decimal commas; `12.50 €` with its currency ([#483](https://github.com/dabupr/regrex/issues/483)).
 - `regrex fill` (and MCP `fill_table`, Python `fill`) also fills a column that no formula gives but a formula reads, by solving the formula for it: `discount = 1 - total / (units * price)` fills the empty totals with `(1 - discount) * units * price` ([#483](https://github.com/dabupr/regrex/issues/483)).
 - Formula text writes `1 - Total / (Unidades * Precio)`, not `1 - 1 * Total / (Unidades * Precio)`, and divides once by the product of the divisors ([#481](https://github.com/dabupr/regrex/issues/481)).

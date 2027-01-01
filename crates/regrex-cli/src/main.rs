@@ -157,7 +157,8 @@ enum Command {
         /// `--agent`) instead of scanning (`-` reads it from standard input).
         #[arg(long, value_name = "REPORT")]
         report: Option<PathBuf>,
-        /// Where to write the repaired CSV.
+        /// Where to write the repaired CSV (`.csv`, or `.tsv` for tabs). A file
+        /// with decimal commas is written with `;` between cells.
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
         /// Add a `<column>_regrex` column per formula saying, for each row,
@@ -1004,6 +1005,21 @@ fn run(cli: Cli) -> Result<(), String> {
             if file.with.is_some() {
                 return Err("fill works on one file: --with is not supported".into());
             }
+            // The repaired file is text: a CSV (or tab-separated) name.
+            let extension = output
+                .as_ref()
+                .and_then(|p| p.extension())
+                .map(|e| e.to_string_lossy().to_lowercase());
+            if let Some(ext) = &extension {
+                if !["csv", "tsv", "txt", "tab"].contains(&ext.as_str()) {
+                    let path = output.as_ref().expect("has an extension");
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    return Err(format!(
+                        "regrex fill writes a CSV file, not .{ext}: name the output {}",
+                        path.with_file_name(format!("{stem}.csv")).display()
+                    ));
+                }
+            }
             let opened = load(&file)?;
             let loaded = &opened.loaded;
             let derived = match &report {
@@ -1023,7 +1039,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            let csv = filled.to_csv()?;
+            let delimiter = match extension.as_deref() {
+                Some("tsv" | "tab") => b'\t',
+                _ if filled.decimal_comma => b';',
+                _ => b',',
+            };
+            let csv = filled.to_csv_with(delimiter)?;
             match &output {
                 Some(path) => {
                     std::fs::write(path, csv)

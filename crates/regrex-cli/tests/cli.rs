@@ -1004,6 +1004,46 @@ fn fill_solves_a_formula_for_an_input_with_empty_cells() {
 }
 
 #[test]
+fn fill_writes_a_csv_like_the_file() {
+    let dir = std::env::temp_dir().join("regrex-fill-style");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("es.csv");
+    let mut text = String::from("Unidades;Precio;Importe\n");
+    for i in 1..=30u32 {
+        let units = 100 + i * 37;
+        let price = f64::from(i) * 1.25 + 0.5;
+        let total = f64::from(units) * price;
+        let total = format!("{total:.2}").replace('.', ",");
+        let total = if total.len() > 6 {
+            format!(
+                "{}.{}",
+                &total[..total.len() - 6],
+                &total[total.len() - 6..]
+            )
+        } else {
+            total
+        };
+        let total = if i == 12 { String::new() } else { total };
+        text.push_str(&format!(
+            "{units};{};{total}\n",
+            format!("{price:.2}").replace('.', ",")
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let out = dir.join("es.xlsx");
+    let (ok, _, stderr) = regrex(&["fill", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("writes a CSV file, not .xlsx: name the output"),
+        "{stderr}"
+    );
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    // Row 12: 544 units at 15,50.
+    assert!(stdout.contains("544;15,50;8.432,00\n"), "{stdout}");
+}
+
+#[test]
 fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
     // `net (EUR)` is the column `net`; `?` and `NA` stand for missing cells.
     let path = std::env::temp_dir().join(format!("regrex-units-fill-{}.csv", std::process::id()));
