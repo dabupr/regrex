@@ -57,6 +57,7 @@ pub mod rules;
 pub mod scan;
 pub mod search;
 pub mod simplify;
+pub(crate) mod solve;
 pub(crate) mod stages;
 pub(crate) mod steps;
 pub(crate) mod stop;

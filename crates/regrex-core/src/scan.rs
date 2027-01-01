@@ -527,6 +527,7 @@ pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColu
         }
     }
     drop_rounded_restatements(table, &mut found);
+    solve_for_the_result(table, config, &profile, &mut found);
     (found, stopped)
 }
 
@@ -778,7 +779,71 @@ pub fn scan_detailed(
         }
     }
     drop_rounded_restatements(table, &mut out.derived);
+    solve_for_the_result(
+        table,
+        config,
+        &crate::profile::profile(table),
+        &mut out.derived,
+    );
     out
+}
+
+/// A formula for a column with a few values (a discount of 0, 5 or 10 %,
+/// read as a regime or a flag) is turned around for the measurement it
+/// reads when that one has no formula of its own: the amount is the
+/// computed column, the discount an input (#436). Only when the formula,
+/// solved, holds on as many rows.
+fn solve_for_the_result(
+    table: &Table,
+    config: &ScanConfig,
+    profile: &crate::profile::Profile,
+    found: &mut [DerivedColumn],
+) {
+    use crate::profile::Role;
+    let explained: Vec<usize> = found.iter().map(|d| d.target).collect();
+    for d in found.iter_mut() {
+        let role = profile.columns.get(d.target).map(|p| p.role);
+        if !matches!(role, Some(Role::Regime | Role::Flag))
+            || d.copy
+            || d.steps
+            || d.regime.is_some()
+            || d.other.is_some()
+            || table.is_category(d.target)
+        {
+            continue;
+        }
+        // The measurement furthest right, as the report shows a relation.
+        let Some(&x) = d.inputs.iter().rev().find(|&&c| {
+            !explained.contains(&c)
+                && !table.is_category(c)
+                && profile
+                    .columns
+                    .get(c)
+                    .is_some_and(|p| p.role == Role::Measurement)
+        }) else {
+            continue;
+        };
+        let Some(solved) = crate::solve::solve_for(&d.formula, d.target, x) else {
+            continue;
+        };
+        let y = &table.columns[x];
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| {
+                y[r].is_finite()
+                    && d.inputs.iter().all(|&c| table.columns[c][r].is_finite())
+                    && table.columns[d.target][r].is_finite()
+            })
+            .collect();
+        let tolerance = row_tolerance(table, x, config);
+        let matched = matching_rows(&solved, table, &rows, y, &tolerance);
+        if matched.len() < d.matched
+            || (matched.len() as f64) < config.min_match * rows.len() as f64
+        {
+            continue;
+        }
+        *d = derived(table, x, solved, &rows, &matched);
+    }
+    found.sort_by_key(|d| d.target);
 }
 
 /// Leaves out a formula for a whole-number column that only holds once
@@ -5748,6 +5813,45 @@ mod tests {
         };
         assert_eq!(text(1), ("3.6 * speed_ms".to_string(), 300));
         assert_eq!(text(3), ("1.8 * temp_c + 32".to_string(), 300));
+    }
+
+    #[test]
+    fn the_amount_is_reported_rather_than_a_discount_of_three_values() {
+        // importe = round(u * p * (1 - d / 100), 2), d one of 0, 5, 10: the
+        // relation is shown for the amount, not the discount (#436).
+        let mut seed = 9u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let u = 1.0 + next(50) as f64;
+            let p = (100 + next(9800)) as f64 / 100.0;
+            let d = [0.0, 5.0, 10.0][next(3) as usize];
+            let i = (u * p * (1.0 - d / 100.0) * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([u, p, d, i]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["Unidades", "Precio", "Descuento", "Importe"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        assert!(found.iter().all(|d| d.target != 2));
+        let d = found.iter().find(|d| d.target == 3).expect("Importe");
+        assert_eq!(
+            d.formula_text,
+            "0.01 * Unidades * Precio * (100 - Descuento)"
+        );
+        assert_eq!(d.matched, 60);
     }
 
     #[test]
