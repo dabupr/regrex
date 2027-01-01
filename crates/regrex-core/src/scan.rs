@@ -2084,9 +2084,41 @@ fn explain_column_inner(
 /// explains more of `rows`; only the rows that break it stay exceptions.
 pub(crate) fn with_rounding_rule(
     table: &Table,
-    mut found: DerivedColumn,
+    found: DerivedColumn,
     rows: &[usize],
 ) -> DerivedColumn {
+    let line = without_fitted_shifts(&found.formula);
+    let original = found.clone();
+    let ruled = with_a_rule(table, found, rows);
+    // A formula that holds only within a margin can come with shifts and a
+    // scale near 1 that the fit tuned to the rounding: `1 * (eur /
+    // eur_per_usd + 112065) - 112065, within 0.01` is `eur / eur_per_usd,
+    // within 0.01` (#487).
+    if let Some(x) = line.filter(|_| ruled.within.is_some()) {
+        let plain = DerivedColumn {
+            formula_text: x.display_with(&table.names).to_string(),
+            complexity: x.complexity(),
+            formula: x,
+            matched: 0,
+            rounding: None,
+            within: None,
+            ..original
+        };
+        let plain = with_a_rule(table, plain, rows);
+        // On as many rows, within no wider a margin.
+        let margin = |d: &DerivedColumn| d.within.unwrap_or(f64::INFINITY);
+        if plain.within.is_some()
+            && plain.matched >= ruled.matched
+            && margin(&plain) <= margin(&ruled)
+        {
+            return plain;
+        }
+    }
+    ruled
+}
+
+/// [`with_rounding_rule`] for the formula as it is.
+fn with_a_rule(table: &Table, mut found: DerivedColumn, rows: &[usize]) -> DerivedColumn {
     if let Some(plain) = crate::rounding::without_half_unit(table, &found) {
         if let Some((_, rule_rows)) = crate::rounding::find(table, &plain, rows) {
             if rule_rows.len() >= found.matched {
@@ -3544,6 +3576,29 @@ fn compounding(
         }
     }
     best.filter(|(_, m)| !m.is_empty())
+}
+
+/// `e` without the small shifts and the scales near 1 a fit leaves on a
+/// formula that only holds within a margin: `(eur + 0.03) / rate - 0.033`
+/// and `1 * (eur / rate + 112065) - 112065` are `eur / rate`. `None`
+/// when there is nothing to take out.
+fn without_fitted_shifts(e: &Expr) -> Option<Expr> {
+    fn strip(e: &Expr) -> Expr {
+        match e {
+            Expr::Binary(BinaryOp::Add | BinaryOp::Sub, x, b) if matches!(**b, Expr::Const(_)) => {
+                strip(x)
+            }
+            Expr::Binary(BinaryOp::Add, b, x) if matches!(**b, Expr::Const(_)) => strip(x),
+            Expr::Binary(BinaryOp::Mul, k, x) | Expr::Binary(BinaryOp::Mul, x, k) if matches!(**k, Expr::Const(c) if (c - 1.0).abs() <= 1e-3) => {
+                strip(x)
+            }
+            Expr::Binary(op, a, b) => Expr::binary(*op, strip(a), strip(b)),
+            Expr::Unary(op, a) => Expr::unary(*op, strip(a)),
+            e => e.clone(),
+        }
+    }
+    let x = strip(e);
+    (x != *e && !matches!(x, Expr::Const(_))).then_some(x)
 }
 
 /// Values the target of [`longer_plain`] takes at least: a column of a
@@ -6665,6 +6720,41 @@ mod tests {
         assert_eq!(net.matched, 300, "{texts:?}");
         assert!(texts.contains(&"0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_conversion_within_a_margin_has_no_offsets_that_cancel() {
+        // eur = usd * rate to cents: usd = eur / rate only within 0.01, not
+        // `1 * (eur / rate + 112065) - 112065` (#487).
+        let mut seed = 11u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        let mut columns = vec![vec![]; 3];
+        for _ in 0..60 {
+            let usd = (500.0 + next(90000)) / 100.0;
+            let rate = (8500.0 + next(1000)) / 10000.0;
+            let row = [usd, rate, (usd * rate * 100.0).round() / 100.0];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["usd", "rate", "eur"].map(String::from).to_vec(),
+            columns,
+            decimals: vec![Some(2), Some(4), Some(2)],
+            ..Table::default()
+        };
+        let config = ScanConfig::default();
+        let usd = explain_column(&table, 0, &config).expect("usd");
+        assert!(
+            usd.formula_text.starts_with("eur / rate"),
+            "{}",
+            usd.formula_text
+        );
     }
 
     #[test]
