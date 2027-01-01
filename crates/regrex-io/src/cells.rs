@@ -289,7 +289,15 @@ pub(crate) const DATE_TIMES_NOTE: &str = "dates and times as minutes since 1970-
 fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
     let present: Vec<Stamp> = stamps.iter().flatten().copied().collect();
     let with_date = present.iter().filter(|s| s.days.is_some()).count();
-    let with_time = present.iter().filter(|s| s.minutes.is_some()).count();
+    // Dates that all fall at midnight (`2024-01-05 00:00:00`, as Parquet
+    // and databases store a date) are dates.
+    let midnight =
+        with_date == present.len() && present.iter().all(|s| s.minutes.is_none_or(|m| m == 0.0));
+    let with_time = if midnight {
+        0
+    } else {
+        present.iter().filter(|s| s.minutes.is_some()).count()
+    };
     // Dates in some rows and bare times in others cannot be compared.
     if with_date != 0 && with_date != present.len() {
         return None;
@@ -588,6 +596,21 @@ mod tests {
         assert!(read(&["4532-05", "4533-06"]).is_none_or(|r| !r.timestamp));
         assert!(read(&["2024.5", "2025.5"]).is_none_or(|r| !r.timestamp));
         assert!(read(&["2024-13", "2024-14"]).is_none_or(|r| !r.timestamp));
+    }
+
+    #[test]
+    fn dates_at_midnight_are_dates() {
+        // Parquet and databases store a date as a time at midnight (#514).
+        let r = read(&[
+            "2024-01-05 00:00:00",
+            "2024-02-05T00:00:00",
+            "2024-03-01 00:00",
+        ])
+        .unwrap();
+        assert_eq!(r.note, "dates as days since 1970-01-01");
+        assert_eq!(r.values[0], Some(days_from_civil(2024, 1, 5) as f64));
+        let r = read(&["2024-01-05 00:00", "2024-01-05 08:30"]).unwrap();
+        assert_eq!(r.note, "dates and times as minutes since 1970-01-01");
     }
 
     #[test]
