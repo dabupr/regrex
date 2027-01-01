@@ -836,6 +836,9 @@ fn cell_text(c: &Data) -> String {
         Data::Bool(b) => if *b { "1" } else { "0" }.to_string(),
         Data::DateTime(d) if d.is_datetime() => excel_date_text(d),
         Data::DateTime(d) if d.is_duration() => excel_duration_text(d.as_f64()),
+        Data::DurationIso(iso) => {
+            iso_duration_days(iso).map_or_else(|| iso.clone(), excel_duration_text)
+        }
         other => other.to_string(),
     }
 }
@@ -880,6 +883,37 @@ fn excel_duration_text(days: f64) -> String {
         seconds / 60 % 60,
         seconds % 60
     )
+}
+
+/// An ISO 8601 duration, as OpenDocument sheets store `[h]:mm` cells
+/// (`PT26H30M00S`, `P1DT2H`), in days.
+fn iso_duration_days(iso: &str) -> Option<f64> {
+    let rest = iso.strip_prefix('P')?;
+    let (date, time) = rest.split_once('T').unwrap_or((rest, ""));
+    let mut days = 0.0;
+    let mut read = |part: &str, units: &[(char, f64)]| -> Option<()> {
+        let mut number = String::new();
+        for c in part.chars() {
+            if c.is_ascii_digit() || c == '.' {
+                number.push(c);
+            } else {
+                let per = units.iter().find(|(u, _)| *u == c)?.1;
+                days += number.parse::<f64>().ok()? * per;
+                number.clear();
+            }
+        }
+        number.is_empty().then_some(())
+    };
+    read(date, &[('D', 1.0), ('W', 7.0)])?;
+    read(
+        time,
+        &[
+            ('H', 1.0 / 24.0),
+            ('M', 1.0 / 1440.0),
+            ('S', 1.0 / 86_400.0),
+        ],
+    )?;
+    Some(days)
 }
 
 /// Parses a number written as `1234.5`, `1,234.5`, `1234,5` or `1.234,5`.
@@ -1555,6 +1589,14 @@ fn without_blank_columns(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn iso_durations_are_days() {
+        assert!((super::iso_duration_days("PT26H30M00S").unwrap() - 26.5 / 24.0).abs() < 1e-12);
+        assert!((super::iso_duration_days("P1DT2H").unwrap() - 26.0 / 24.0).abs() < 1e-12);
+        assert_eq!(super::iso_duration_days("PT1X"), None);
+        assert_eq!(super::excel_duration_text(26.5 / 24.0), "26:30:00");
+    }
+
     use super::*;
 
     fn parse_number(s: &str) -> Option<(f64, u32)> {
