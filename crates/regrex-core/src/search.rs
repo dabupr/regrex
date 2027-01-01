@@ -214,16 +214,30 @@ pub fn search(
         .iter()
         .filter(|e| e.has_vars() && !covered_by_affine(e))
         .partition(|e| e.num_params() == 0);
-    for (i, e) in plain.into_iter().enumerate() {
-        if i % 256 == 0 && stop.is_stopped() {
+    // On many rows, the values of a batch of them are worked out side by
+    // side, then taken in order as one by one.
+    let batch = if target.len() >= PARALLEL_PLAIN_ROWS {
+        256
+    } else {
+        1
+    };
+    for chunk in plain.chunks(batch) {
+        if stop.is_stopped() {
             break;
         }
-        // Once a formula this simple is exact, nothing more complex can
-        // beat it.
-        if front.exact_below(e.complexity()) {
-            continue;
+        let values = ctx.values_of(chunk, &front);
+        for (e, v) in chunk.iter().zip(values) {
+            // Once a formula this simple is exact, nothing more complex can
+            // beat it.
+            if front.exact_below(e.complexity()) {
+                continue;
+            }
+            // `None`: beaten when the batch began (so still now), or no
+            // values to fit.
+            if let Some((g, stats)) = v {
+                candidates.extend(ctx.affine_variants_of(e, &g, &stats, &mut front));
+            }
         }
-        candidates.extend(ctx.affine_variants(e, &mut front));
     }
     // Before the expensive fits, measure the noise: a formula within it is
     // as good as exact, and bounds what is worth fitting.
@@ -1247,6 +1261,8 @@ struct Context<'a> {
     tol: f64,
     /// Cost of one node in the score (see `set_noise`).
     parsimony: f64,
+    /// Sum of the squares of the target's values.
+    sum_of_squares: f64,
 }
 
 impl<'a> Context<'a> {
@@ -1277,6 +1293,7 @@ impl<'a> Context<'a> {
             noise: 0.0,
             tol: config.exact_tolerance,
             parsimony: config.parsimony,
+            sum_of_squares: target.iter().map(|y| y * y).sum(),
         }
         .with_noise(config.noise_variance.unwrap_or(0.0))
     }
@@ -1439,10 +1456,102 @@ impl<'a> Context<'a> {
 
     /// Candidates `g`, `a·g`, `g + b` and `a·g + b`, with `a` and `b` snapped.
     fn affine_variants(&self, g_expr: &Expr, front: &mut Front) -> Vec<Candidate> {
+        match self.affine_values(g_expr) {
+            Some((g, stats)) => self.affine_variants_of(g_expr, &g, &stats, front),
+            None => Vec::new(),
+        }
+    }
+
+    /// The values of `g_expr` on every row, with their [`AffineStats`].
+    fn affine_values(&self, g_expr: &Expr) -> Option<(Vec<f64>, AffineStats)> {
         let g = g_expr.eval(self.inputs, &[], self.n());
-        let Some(stats) = AffineStats::new(&g, self.target) else {
-            return Vec::new();
+        let stats = AffineStats::new(&g, self.target)?;
+        Some((g, stats))
+    }
+
+    /// [`Context::affine_values`], or `None` as soon as the rows so far show
+    /// that every variant `a·g + b` of `g_expr` is beaten by `front`, as
+    /// [`Context::affine_variants_of`] would find on all rows: the best
+    /// line through the first rows already misses by more than a simpler
+    /// formula does on all of them.
+    fn affine_values_unless_beaten(
+        &self,
+        g_expr: &Expr,
+        front: &Front,
+    ) -> Option<(Vec<f64>, AffineStats)> {
+        let n = self.n();
+        let program = crate::program::Program::compile(g_expr);
+        let mut g = vec![0.0; n];
+        let complexity = g_expr.complexity();
+        // Slack for the rounding of the sums on all rows, which can make
+        // their error look smaller than it is.
+        let slack = 1e-12 * self.sum_of_squares;
+        let bound = n as f64 * self.scale;
+        // Co-moments of g and y on the rows so far (Welford).
+        let (mut m, mut mg, mut my, mut cgg, mut cgy, mut cyy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut start = 0;
+        while start < n {
+            let end = (start + PROBE_ROWS).min(n);
+            program.eval_from(self.inputs, &[], start, &mut g[start..end]);
+            for (&gv, &yv) in g[start..end].iter().zip(&self.target[start..end]) {
+                if !gv.is_finite() {
+                    // The sums on all rows are not finite either.
+                    return None;
+                }
+                m += 1.0;
+                let dg = gv - mg;
+                mg += dg / m;
+                let dy = yv - my;
+                my += dy / m;
+                cgg += dg * (gv - mg);
+                cyy += dy * (yv - my);
+                cgy += dg * (yv - my);
+            }
+            let least = if cgg > 0.0 {
+                cyy - cgy * cgy / cgg
+            } else {
+                cyy
+            };
+            let nmse = (least * (1.0 - 1e-9) - slack).max(0.0) / bound;
+            if end < n && front.is_dominated(complexity, nmse) {
+                return None;
+            }
+            start = end;
+        }
+        let stats = AffineStats::new(&g, self.target)?;
+        Some((g, stats))
+    }
+
+    /// [`Context::affine_values`] of each of `exprs` not yet beaten by an
+    /// exact formula of `front`, on all cores when there are several; the
+    /// others are `None`.
+    #[allow(clippy::type_complexity)]
+    fn values_of(&self, exprs: &[&Expr], front: &Front) -> Vec<Option<(Vec<f64>, AffineStats)>> {
+        let one = |e: &&Expr| {
+            if front.exact_below(e.complexity()) {
+                None
+            } else if exprs.len() > 1 {
+                self.affine_values_unless_beaten(e, front)
+            } else {
+                self.affine_values(e)
+            }
         };
+        #[cfg(feature = "parallel")]
+        if exprs.len() > 1 {
+            use rayon::prelude::*;
+            return exprs.par_iter().map(one).collect();
+        }
+        exprs.iter().map(one).collect()
+    }
+
+    /// [`Context::affine_variants`] given the values `g` of `g_expr`.
+    fn affine_variants_of(
+        &self,
+        g_expr: &Expr,
+        g: &[f64],
+        stats: &AffineStats,
+        front: &mut Front,
+    ) -> Vec<Candidate> {
         let mut params = vec![(1.0, 0.0)];
         if let Some(a) = stats.best_scale() {
             params.push((self.snap(a, |a| stats.sse(a, 0.0)), 0.0));
@@ -1485,7 +1594,7 @@ impl<'a> Context<'a> {
             if front.is_dominated(complexity, nmse) {
                 continue;
             }
-            if let Some(mut c) = self.score(build(g_expr, a, b), &g, a, b) {
+            if let Some(mut c) = self.score(build(g_expr, a, b), g, a, b) {
                 if unit_cost > 0 {
                     c.complexity += unit_cost;
                     c.score += self.parsimony * unit_cost as f64;
@@ -1602,6 +1711,14 @@ impl Front {
         }
     }
 }
+
+/// Rows from which the formulas without inner constants are evaluated a
+/// batch at a time on all cores.
+const PARALLEL_PLAIN_ROWS: usize = 1000;
+
+/// Rows evaluated at a time before checking that a formula can still beat
+/// the simpler ones found.
+const PROBE_ROWS: usize = 256;
 
 /// Sums that give the error of `a·g + b` for any `a`, `b` in constant time.
 struct AffineStats {
