@@ -656,3 +656,12 @@ def test_pandas_column_labels_become_names():
     assert [(d["column"], d["formula"]) for d in regrex.scan(df)["derived"]] == [("x2", "x0 * x1")]
     df = pd.DataFrame([[a, b, a * b] for a, b in rows], columns=["a", "a", "b"])
     assert [(d["column"], d["formula"]) for d in regrex.scan(df)["derived"]] == [("b", "a * a_2")]
+
+
+def test_evaluate_takes_the_formula_first_too():
+    data = {"a": [1.0, 2.0], "b": [3.0, 4.0]}
+    assert regrex.evaluate(data, "a * b") == regrex.evaluate("a * b", data) == [3.0, 8.0]
+    with pytest.raises(TypeError, match="formula must be text"):
+        regrex.evaluate(data, 3)
+    with pytest.raises(ValueError, match="the columns are a, b"):
+        regrex.evaluate(data, "a * c")

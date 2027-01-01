@@ -1152,11 +1152,21 @@ def fit_shape(
 def evaluate(data: Any, formula: str) -> "list[float]":
     """The values of ``formula`` (as written by :func:`search` or a scan,
     such as ``"0.5 * m * v^2"``) on every row of ``data``, with NaN where it
-    is not defined."""
+    is not defined. ``evaluate(formula, data)`` works too."""
+    if isinstance(data, str) and not isinstance(formula, str):
+        data, formula = formula, data
+    if not isinstance(formula, str):
+        raise TypeError(f"formula must be text such as \"a * b\", not {type(formula).__name__}")
     data = _table(data)
     cols = _columns(data)
     names = list(cols)
-    return _native.evaluate(names, [cols[n] for n in names], formula)
+    try:
+        return _native.evaluate(names, [cols[n] for n in names], formula)
+    except ValueError as e:
+        if "unknown variable" not in str(e):
+            raise
+        shown = ", ".join(names[:20]) + (", ..." if len(names) > 20 else "")
+        raise ValueError(f"{e}; the columns are {shown}") from None
 
 
 def library(domain: Optional[str] = None) -> "list[LibraryFormula]":
