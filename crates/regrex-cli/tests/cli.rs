@@ -1857,3 +1857,24 @@ fn a_rent_split_by_room_size_is_found() {
         "{scan}"
     );
 }
+
+#[test]
+fn a_price_with_vat_included_shows_the_rate() {
+    // #598: gross, net = gross / 1.21 and vat = gross - net; the rate
+    // shows, with no formulas in a circle.
+    let dir = std::env::temp_dir().join("regrex-vat-598");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("prices.csv");
+    let mut text = String::from("gross,net,vat\n");
+    for i in 0..50u32 {
+        let gross = 5.0 + f64::from((i * 613) % 29_500) / 100.0;
+        let net = (gross / 1.21 * 100.0).round() / 100.0;
+        text.push_str(&format!("{gross:.2},{net:.2},{:.2}\n", gross - net));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(scan.contains("vat   = 0.21 * net"), "{scan}");
+    assert!(scan.contains("gross = net + vat"), "{scan}");
+    assert!(!scan.contains("net = gross - vat"), "{scan}");
+}

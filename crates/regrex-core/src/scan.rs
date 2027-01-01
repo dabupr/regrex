@@ -960,8 +960,12 @@ fn untangle(
         // Only a column that sits on one value on many rows (an overtime of
         // 0) is likely to have a formula of its own, of a bend or a cap:
         // searching every other form again costs too much.
+        // Nor is a column of a sum or difference of three, whose rate may
+        // give it from one of them alone (`net = gross / 1.21` next to
+        // `vat = gross - net`, #598).
+        let of_three = own.len() == 3 && plain_sum(&d.formula);
         let same = found.iter().find(|e| {
-            commonest_share(&table.columns[d.target]) >= UNTANGLE_COMMON_SHARE
+            (of_three || commonest_share(&table.columns[d.target]) >= UNTANGLE_COMMON_SHARE)
                 && e.target != d.target
                 && !e.copy
                 && exact(e)
@@ -1001,12 +1005,33 @@ fn untangle(
             explained_well(Some(n))
                 && !n.inputs.contains(&other.target)
                 && (exact(n) || !exact(&d))
-                && (!is_same || n.inputs.iter().all(|c| own.contains(c) && given(c)))
+                && (!is_same
+                    || n.inputs.iter().all(|c| own.contains(c) && given(c))
+                    || of_three
+                        && n.inputs.len() == 1
+                        && own.contains(&n.inputs[0])
+                        && n.inputs[0] < d.target)
         });
         match again {
             Some(n) => {
+                // The one input of the rate is given: its own form of the
+                // relation goes (`gross = net + vat` once `net = gross /
+                // 1.21`).
+                let input = (of_three && n.inputs.len() == 1).then(|| n.inputs[0]);
                 found[i] = n;
                 i += 1;
+                if let Some(x) = input {
+                    let target = d.target;
+                    if let Some(j) = found
+                        .iter()
+                        .position(|e| e.target == x && !e.copy && e.inputs.contains(&target))
+                    {
+                        found.remove(j);
+                        if j < i {
+                            i -= 1;
+                        }
+                    }
+                }
             }
             None if !is_same => {
                 found.remove(i);
