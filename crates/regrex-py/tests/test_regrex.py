@@ -616,3 +616,13 @@ def test_polars_lazy_frames_and_series():
         assert [d["formula"] for d in regrex.scan(df.lazy())["derived"]] == ["qty * price"]
         assert regrex.check(df.lazy(), "total", "qty * price")["matched_rows"] == 30
     assert regrex.describe(df["qty"])["rows"] == 30
+
+
+def test_regressor_predicts_a_bare_array_by_position():
+    X = {"m": [1.0 + i / 4 for i in range(40)], "v": [5.0 - i / 13 for i in range(40)]}
+    y = [0.5 * m * v * v for m, v in zip(X["m"], X["v"])]
+    r = regrex.Regressor().fit(X, y)
+    rows = [[X["m"][i], X["v"][i]] for i in range(3)]
+    assert list(r.predict(rows)) == pytest.approx(y[:3])
+    with pytest.raises(ValueError, match="fitted on 2: m, v"):
+        r.predict([[1.0], [2.0]])

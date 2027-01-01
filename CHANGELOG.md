@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python `Regressor.predict` reads a bare 2-D array by the column order of `fit`, as scikit-learn does, even when `fit` was given names ([#468](https://github.com/dabupr/regrex/issues/468)).
 - A file read from standard input (`-`) is called `standard input` in reports, not `-` (`-: 10 rows`, `formulas of -`).
 - The value a formula gives for a row that breaks it is rounded to the decimals the column is written with (`formula gives 62.94`, not `62.937`; also `exceptions[].expected` in the JSON), except for approximate formulas; and `regrex check --report` says `99.9% of rows` instead of `100%` when some rows break ([#467](https://github.com/dabupr/regrex/issues/467)).
 - `--export` leaves out a formula that is another one rearranged (`net = gross - vat` beside `gross = net + vat`), as the report does: in a sheet the two made a circular reference ([#466](https://github.com/dabupr/regrex/issues/466)).

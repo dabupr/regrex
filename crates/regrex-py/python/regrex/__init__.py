@@ -1143,7 +1143,17 @@ class Regressor:
         if not hasattr(self, "formula_"):
             raise ValueError("call fit before predict")
         cols = self._frame(X)
+        named = isinstance(X, Mapping) or hasattr(X, "columns")
+        # A bare array has its columns in the order of fit, as scikit-learn
+        # reads it, even when fit was given names.
+        if not named and len(cols) == self.n_features_in_:
+            cols = dict(zip(self.feature_names_in_, cols.values()))
         missing = [n for n in self.feature_names_in_ if n not in cols]
+        if missing and not named:
+            raise ValueError(
+                f"X has {len(cols)} columns, but the formula was fitted on "
+                f"{self.n_features_in_}: {', '.join(self.feature_names_in_)}"
+            )
         if missing:
             raise ValueError(f"missing columns: {', '.join(missing)}")
         values = evaluate({n: cols[n] for n in self.feature_names_in_}, self.formula_)
