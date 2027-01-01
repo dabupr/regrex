@@ -39,3 +39,11 @@ test("the library shows 50 formulas at a time, and a link opens on its formula",
   await page.goto(`./library.html#${far}`);
   await expect(page.locator(`[id="${far}"]`)).toBeInViewport();
 });
+
+test("a unit such as km/h is searched as words, not as a formula", async ({ page }) => {
+  await page.goto("./library.html");
+  await page.locator("#q").fill("km/h");
+  await expect(page.locator("#list article").first()).toContainText("km/h");
+  await page.locator("#q").fill("E=mc2");
+  await expect(page.locator("#list article")).toHaveCount(1);
+});
