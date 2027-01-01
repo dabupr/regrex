@@ -324,3 +324,17 @@ test("a saved report opened as a table says what it is and where it goes", async
   await expect(page.getByRole("alert")).toContainText("invoices.regrex.json is a report saved by Regrex, not a table.");
   await expect(page.getByRole("alert")).toContainText("Check the formulas of a saved report");
 });
+
+test("See them goes to the suspicious rows and keeps the results", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await page.getByRole("link", { name: "See them" }).click();
+  await expect(page.locator("#results")).toBeVisible();
+  await expect(page.locator("#suspicious")).toBeInViewport();
+  await expect(page.locator("#suspicious")).toBeFocused();
+  // Back still leaves the file, in one step.
+  await page.goBack();
+  await expect(page.locator("#drop")).toBeVisible();
+});

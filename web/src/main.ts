@@ -2415,6 +2415,19 @@ ui.another.addEventListener("click", () => {
   if (history.state?.view === "data") history.back();
   else showStart();
 });
+// "See them" and other links within the results scroll there without a new
+// history entry, which Back would read as leaving the file (and the popstate
+// of a #fragment would show the start page). Focus goes with them.
+document.addEventListener("click", (e) => {
+  const link = (e.target as Element | null)?.closest?.('a[href^="#"]');
+  const target = link && document.getElementById(link.getAttribute("href")!.slice(1));
+  if (!target) return;
+  e.preventDefault();
+  if (target instanceof HTMLDetailsElement) target.open = true;
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.scrollIntoView({ block: "start" });
+  target.focus({ preventScroll: true });
+});
 window.addEventListener("popstate", () => {
   if (history.state?.view === "data" && state) {
     ui.start.hidden = true;
