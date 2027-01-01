@@ -987,6 +987,12 @@ fn fill_solves_a_formula_for_an_input_with_empty_cells() {
         stderr.contains("total = (1 - discount) * units * price: 4 filled"),
         "{stderr}"
     );
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("also: total = (1 - discount) * units * price"),
+        "{scan}"
+    );
     let rows: Vec<Vec<&str>> = stdout.lines().map(|l| l.split(',').collect()).collect();
     let flag = rows[0].iter().position(|h| *h == "total_regrex").unwrap();
     let filled: Vec<f64> = rows[1..]

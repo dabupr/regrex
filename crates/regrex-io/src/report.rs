@@ -901,14 +901,46 @@ pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<Eq
     (0..derived.len())
         .filter(|&i| same[i].is_none())
         .map(|i| {
-            let forms = (0..derived.len())
+            let mut forms: Vec<EquivalentJson> = (0..derived.len())
                 .filter(|&j| same[j] == Some(i))
                 .map(|j| EquivalentJson {
                     column: table.names[derived[j].target].clone(),
                     formula: derived[j].formula_text.clone(),
                 })
                 .collect();
+            forms.extend(solved_forms(table, derived, i));
             (i, forms)
+        })
+        .collect()
+}
+
+/// Formula `i` solved for each of its inputs that has empty cells and no
+/// formula of its own (`Total = (1 - Descuento) * Unidades * Precio` next
+/// to `Descuento = 1 - Total / (Unidades * Precio)`): the form
+/// `regrex fill` fills that column with.
+fn solved_forms(table: &Table, derived: &[DerivedColumn], i: usize) -> Vec<EquivalentJson> {
+    let d = &derived[i];
+    // A truncated or stepped result is not undone by solving the formula.
+    if d.regime.is_some() || d.steps || d.other.is_some() || d.copy || d.rounding.is_some() {
+        return Vec::new();
+    }
+    d.inputs
+        .iter()
+        .filter(|&&var| {
+            var != d.target
+                && !derived.iter().any(|o| o.target == var)
+                && table.columns[var].iter().any(|v| !v.is_finite())
+        })
+        .filter_map(|&var| {
+            let solved = regrex_core::simplify::solve_for(
+                &d.formula,
+                var,
+                regrex_core::Expr::Var(d.target),
+            )?;
+            Some(EquivalentJson {
+                column: table.names[var].clone(),
+                formula: solved.display_with(&table.names).to_string(),
+            })
         })
         .collect()
 }
