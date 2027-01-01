@@ -423,3 +423,12 @@ test("the file summary says which rows and lines were left out, and which formul
   await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/unsaved.xlsx", import.meta.url)));
   await expect(page.locator("#file-summary")).toContainText("Total = Qty * Price: a formula with no saved values");
 });
+
+test("a Feather file compressed as pandas writes it (LZ4 or zstd) opens", async ({ page }) => {
+  for (const name of ["lines.feather", "lines-zstd.feather"]) {
+    await page.goto("./");
+    await page.locator("#file").setInputFiles(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)));
+    await expect(page.locator("#file-summary")).toHaveText("20 rows, 3 numeric columns, 1 text");
+    await expect(page.locator("#preview tbody tr").first()).toContainText(/north|south|east/);
+  }
+});

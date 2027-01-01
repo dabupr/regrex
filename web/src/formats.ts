@@ -72,7 +72,15 @@ async function readArrow(bytes: ArrayBuffer): Promise<Converted> {
   if (new TextDecoder("latin1").decode(new Uint8Array(bytes, 0, 4)) === "FEA1") {
     throw new Error("this is a Feather version 1 file; save it again as Feather version 2 (Arrow IPC)");
   }
-  const { tableFromIPC } = await import("apache-arrow");
+  const [{ tableFromIPC, compressionRegistry, CompressionType }, { decodeLz4Frame }, { decompress }] = await Promise.all([
+    import("apache-arrow"),
+    import("./lz4"),
+    import("fzstd"),
+  ]);
+  // pandas and pyarrow compress Feather files with LZ4 by default; zstd is the other choice.
+  // Each buffer gets its own memory: Arrow reads 64-bit numbers only at 8-byte offsets.
+  compressionRegistry.set(CompressionType.LZ4_FRAME, { decode: decodeLz4Frame });
+  compressionRegistry.set(CompressionType.ZSTD, { decode: (data) => decompress(data).slice() });
   const table = tableFromIPC(new Uint8Array(bytes));
   const header = table.schema.fields.map((f) => f.name);
   const columns = header.map((_, i) => table.getChildAt(i));
