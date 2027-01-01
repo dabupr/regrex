@@ -403,6 +403,10 @@ struct Ctx<'a> {
 fn negated_leading(e: &Expr) -> Option<Expr> {
     match e {
         Expr::Const(c) if *c < 0.0 => Some(Expr::Const(-c)),
+        // `-1 * x` is `x` negated, not `1 * x` (#481).
+        Expr::Binary(BinaryOp::Mul, a, b) if matches!(**a, Expr::Const(c) if c == -1.0) => {
+            Some((**b).clone())
+        }
         Expr::Binary(op @ (BinaryOp::Mul | BinaryOp::Div), a, b) => {
             negated_leading(a).map(|na| Expr::binary(*op, na, (**b).clone()))
         }
@@ -479,9 +483,24 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
         }
         // `1 / 60 * m` as `m / 60`, `1 / 3 * (a + b + c)` as `(a + b + c) / 3`
         // (#495).
-        Expr::Binary(BinaryOp::Mul, k, x) if whole_divisor(k).is_some() => {
-            let d = whole_divisor(k).expect("checked");
+        // `x / a / b` as `x / (a * b)` for columns and their powers (#481).
+        Expr::Binary(BinaryOp::Div, a, b)
+            if matches!(&**a, Expr::Binary(BinaryOp::Div, _, d) if plain_factor(d))
+                && plain_factor(b) =>
+        {
+            let Expr::Binary(BinaryOp::Div, x, d) = &**a else {
+                unreachable!("checked")
+            };
             write_operand(f, x, names, BinaryOp::Div.precedence())?;
+            write!(f, " / (")?;
+            write_operand(f, d, names, BinaryOp::Mul.precedence())?;
+            write!(f, " * ")?;
+            write_operand(f, b, names, BinaryOp::Mul.precedence())?;
+            write!(f, ")")
+        }
+        Expr::Binary(BinaryOp::Mul, _, _) if leading_divisor(e).is_some() => {
+            let (d, rest) = leading_divisor(e).expect("checked");
+            write_operand(f, &rest, names, BinaryOp::Div.precedence())?;
             write!(f, " / {d}")
         }
         Expr::Binary(op @ (BinaryOp::Max | BinaryOp::Min), a, b) => {
@@ -521,6 +540,35 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             }
             write_operand(f, b, names, right_min)
         }
+    }
+}
+
+/// A column, its square or a function of it: a divisor that reads the
+/// same in `x / a / b` and `x / (a * b)`.
+fn plain_factor(e: &Expr) -> bool {
+    match e {
+        Expr::Var(_) => true,
+        Expr::Unary(UnaryOp::Neg, _) => false,
+        Expr::Unary(_, a) => matches!(**a, Expr::Var(_)),
+        Expr::Binary(BinaryOp::Pow, a, b) => {
+            matches!(**a, Expr::Var(_)) && matches!(**b, Expr::Const(_))
+        }
+        _ => false,
+    }
+}
+
+/// `(d, x * y)` for `1 / d * x * y`: the whole divisor of the constant
+/// that leads a product, and the product without it.
+fn leading_divisor(e: &Expr) -> Option<(i64, Expr)> {
+    match e {
+        Expr::Binary(BinaryOp::Mul, k, x) if whole_divisor(k).is_some() => {
+            Some((whole_divisor(k)?, (**x).clone()))
+        }
+        Expr::Binary(BinaryOp::Mul, a, b) => {
+            let (d, rest) = leading_divisor(a)?;
+            Some((d, Expr::binary(BinaryOp::Mul, rest, (**b).clone())))
+        }
+        _ => None,
     }
 }
 
@@ -622,6 +670,24 @@ mod tests {
     }
 
     #[test]
+    fn minus_one_times_a_term_is_a_subtraction() {
+        let names = ["t".to_string(), "u".to_string()];
+        let ratio = Expr::binary(BinaryOp::Div, v(0), v(1));
+        let e = Expr::binary(
+            BinaryOp::Add,
+            Expr::binary(BinaryOp::Mul, Expr::Const(-1.0), ratio),
+            Expr::Const(1.0),
+        );
+        assert_eq!(e.display_with(&names).to_string(), "1 - t / u");
+        let twice = Expr::binary(
+            BinaryOp::Div,
+            Expr::binary(BinaryOp::Div, Expr::Const(2.0), v(0)),
+            v(1),
+        );
+        assert_eq!(twice.display_with(&names).to_string(), "2 / (t * u)");
+    }
+
+    #[test]
     fn one_over_a_whole_number_is_written_as_a_division() {
         let names = ["m".to_string(), "a".to_string(), "b".to_string()];
         let e = |k: f64, x: Expr| Expr::binary(BinaryOp::Mul, Expr::Const(k), x);
@@ -630,6 +696,8 @@ mod tests {
         let sum = Expr::binary(BinaryOp::Add, v(1), v(2));
         assert_eq!(text(e(1.0 / 3.0, sum)), "(a + b) / 3");
         assert_eq!(text(e(0.5, v(0))), "0.5 * m");
+        let product = Expr::binary(BinaryOp::Mul, e(1.0 / 60.0, v(1)), v(2));
+        assert_eq!(text(product), "a * b / 60");
         assert_eq!(text(e(0.125, v(0))), "0.125 * m");
     }
 
