@@ -494,4 +494,5 @@ test("rows that break a formula on a time column show times", async ({ page }) =
   await expect(page.locator("#progress")).toBeHidden({ timeout: 45_000 });
   await end.getByText("1 row breaks the rule").click();
   await expect(end.locator("tbody tr").first()).toContainText("23:59");
+  await expect(page.locator("#suspicious-table")).toContainText("End is 23:59, the formula gives");
 });

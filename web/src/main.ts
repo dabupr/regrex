@@ -1330,7 +1330,7 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
       const why = x
         ? x.diagnosis?.kind === "other_cell"
           ? `${d.column}: ${x.diagnosis.description}`
-          : `${d.column} is ${fmt(x.actual)}, the formula gives ${fmt(toDecimals(x.expected, d))}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
+          : `${d.column} is ${fmtIn(x.actual, d.column)}, the formula gives ${fmtIn(toDecimals(x.expected, d), d.column)}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
         : `${d.column} breaks ${d.column} = ${d.formula}`;
       const blamed = x?.diagnosis?.kind !== "other_cell";
       reasons.set(row, [...(reasons.get(row) ?? []), { column: d.column, text: why, blamed }]);
