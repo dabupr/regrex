@@ -3538,6 +3538,10 @@ const LONGER_PLAIN_SIZE: usize = 7;
 /// Only in tables of at most this many columns: in wider ones a column
 /// left unexplained is mostly a given one, and the search a waste.
 const LONGER_PLAIN_COLUMNS: usize = 3;
+/// Tables of up to this many columns try pairs of the first
+/// [`LONGER_PLAIN_PAIRS_OF`] candidates.
+const LONGER_PLAIN_WIDE: usize = 8;
+const LONGER_PLAIN_PAIRS_OF: usize = 3;
 
 /// Rows up to which the scan's searches also try the local search.
 const LOCAL_SEARCH_ROWS: usize = 100;
@@ -3937,11 +3941,42 @@ fn longer_plain(
     rows: &[usize],
     config: &ScanConfig,
 ) -> Option<(Expr, Vec<usize>)> {
+    // With more candidates, each pair of the first few (`diag =
+    // sqrt(width^2 + length^2)` beside an area and a perimeter, #538).
+    if cols.len() > LONGER_PLAIN_INPUTS {
+        if table.columns.len() > LONGER_PLAIN_WIDE {
+            return None;
+        }
+        let first = &cols[..cols.len().min(LONGER_PLAIN_PAIRS_OF)];
+        let mut best: Option<(Expr, Vec<usize>)> = None;
+        for (i, &a) in first.iter().enumerate() {
+            for &b in &first[i + 1..] {
+                if let Some(found) = longer_plain_of(table, &[a, b], target, rows, config) {
+                    if best.as_ref().is_none_or(|(_, m)| found.1.len() > m.len()) {
+                        best = Some(found);
+                    }
+                }
+            }
+        }
+        return best;
+    }
+    if table.columns.len() > LONGER_PLAIN_COLUMNS {
+        return None;
+    }
+    longer_plain_of(table, cols, target, rows, config)
+}
+
+/// [`longer_plain`] on the inputs `cols`, whatever the table's width.
+fn longer_plain_of(
+    table: &Table,
+    cols: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
     use crate::expr::UnaryOp;
     let y = &table.columns[target];
-    if cols.len() > LONGER_PLAIN_INPUTS
-        || table.columns.len() > LONGER_PLAIN_COLUMNS
-        || distinct_values(y, LONGER_PLAIN_VALUES) < LONGER_PLAIN_VALUES
+    if distinct_values(y, LONGER_PLAIN_VALUES) < LONGER_PLAIN_VALUES
         || table.is_timestamp(target)
         // A row number is within rounding of many such formulas.
         || evenly_spaced(y, rows)
@@ -7346,6 +7381,46 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         assert!(!found.iter().any(|d| d.target == 1), "{found:?}");
         assert!(found.iter().any(|d| d.target == 3 && d.matched == 80));
+    }
+
+    #[test]
+    fn the_diagonal_beside_an_area_and_a_perimeter() {
+        // diag = sqrt(width^2 + length^2), with area and perimeter of the
+        // same two in the table (#538).
+        let mut seed = 38u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 5];
+        for _ in 0..60 {
+            let w = round2(2.0 + 6.0 * next());
+            let l = round2(2.0 + 10.0 * next());
+            let row = [
+                w,
+                l,
+                round2(w * l),
+                round2(2.0 * (w + l)),
+                round2(w.hypot(l)),
+            ];
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["width", "length", "area", "perimeter", "diag"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(2); 5],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let diag = found.iter().find(|d| d.target == 4).expect("diag");
+        assert_eq!(diag.formula_text, "sqrt(width^2 + length^2)");
     }
 
     #[test]

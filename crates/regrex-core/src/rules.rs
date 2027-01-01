@@ -100,7 +100,10 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         let target = &cols[t];
         let k = target.values.len();
         let flag = !target.category && k == 2;
-        if !(flag || target.category && (2..=MAX_LABELS).contains(&k)) {
+        // A number of a few values set in tiers of another column (a
+        // shipping rate by bands of weight, #537).
+        let tiers = !target.category && (3..=MAX_LABELS).contains(&k);
+        if !(flag || tiers || target.category && (2..=MAX_LABELS).contains(&k)) {
             continue;
         }
         let y: Vec<Option<usize>> = table.columns[t].iter().map(|&v| target.key(v)).collect();
@@ -137,6 +140,17 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         if (0..cols.len())
             .any(|c| c != t && (target.category || cols[c].distinct > 2) && ctx.one_to_one(c))
         {
+            continue;
+        }
+        if tiers {
+            // Only exact cuts of one column of many values: a few numbers
+            // also follow any column by chance, or as codes.
+            let rule = (0..cols.len())
+                .filter(|&c| c != t && !excluded.contains(&c) && cols[c].distinct > MAX_KEYS)
+                .filter_map(|c| ctx.thresholds(c, None))
+                .filter(|r| r.wrong.is_empty())
+                .find_map(|r| ctx.accept(r));
+            out.extend(rule);
             continue;
         }
         let rule = ctx
@@ -1339,6 +1353,39 @@ mod tests {
             .collect();
         let t = table(&["a", "b", "c", "d", "e"], cols, vec![None; 5]);
         assert!(texts(&t).is_empty(), "{:?}", texts(&t));
+    }
+
+    #[test]
+    fn a_rate_in_bands_of_weight() {
+        // shipping = 4.5 up to 1 kg, 7.9 up to 5, 12.5 up to 10, else 19.9
+        // (#537).
+        let mut seed = 5u64;
+        let (mut weight, mut rate) = (Vec::new(), Vec::new());
+        for i in 0..80 {
+            let (lo, hi) = [(0.1, 1.0), (1.0, 5.0), (5.0, 10.0), (10.0, 30.0)][i % 4];
+            let w = ((lo + (hi - lo) * lcg(&mut seed)) * 10.0f64).round() / 10.0;
+            weight.push(w);
+            rate.push(if w <= 1.0 {
+                4.5
+            } else if w <= 5.0 {
+                7.9
+            } else if w <= 10.0 {
+                12.5
+            } else {
+                19.9
+            });
+        }
+        let t = table(
+            &["weight", "shipping"],
+            vec![weight, rate],
+            vec![None, None],
+        );
+        let rules = find_rules(&t, &[]);
+        let rule = rules.iter().find(|r| r.column == 1).expect("a rule");
+        assert!(rule.text.starts_with("4.5 when weight < "), "{}", rule.text);
+        assert!(rule.wrong.is_empty());
+        // Nor the other way around: a weight of 60 values has no rule.
+        assert!(!rules.iter().any(|r| r.column == 0));
     }
 
     #[test]
