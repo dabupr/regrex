@@ -256,6 +256,135 @@ pub(crate) fn carried_over(
         .filter(|d| identity || d.exceptions.is_empty())
 }
 
+/// `target` is a fixed share of a column's value on the previous row
+/// (#567): the interest of a month on the balance the month before,
+/// `interest = 0.00416667 * previous balance`, within the rounding of
+/// `target`. The share is written with as few digits as hold as often.
+pub(crate) fn share_of_previous(
+    table: &Table,
+    target: usize,
+    config: &ScanConfig,
+    profile: &Profile,
+) -> Option<DerivedColumn> {
+    let order = Order::new(table, profile)?;
+    if target == order.column || table.is_category(target) {
+        return None;
+    }
+    let decimals = table.decimals.get(target).copied().flatten()?;
+    let tolerance = 0.5 * 10f64.powi(-(decimals as i32)) * (1.0 + 1e-6);
+    let steps = steps(table, &order);
+    let t = &table.columns[target];
+    let distinct = |v: &[f64]| {
+        let mut v: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v.len()
+    };
+    if distinct(t) < MIN_STRETCH {
+        return None;
+    }
+    let mut best: Option<DerivedColumn> = None;
+    for c in 0..table.columns.len() {
+        if c == order.column || table.is_category(c) || table.is_timestamp(c) {
+            continue;
+        }
+        let x = &table.columns[c];
+        if distinct(x) < MIN_STRETCH {
+            continue;
+        }
+        // Each step allows the share within an interval; the share is
+        // taken where most intervals meet.
+        let mut ends: Vec<(f64, i32)> = Vec::new();
+        for &(a, b) in &steps {
+            if t[b].is_finite() && x[a].is_finite() && x[a] != 0.0 {
+                let (p, q) = ((t[b] - tolerance) / x[a], (t[b] + tolerance) / x[a]);
+                ends.push((p.min(q), 1));
+                ends.push((p.max(q), -1));
+            }
+        }
+        if ends.len() < 2 * MIN_STRETCH {
+            continue;
+        }
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let (mut open, mut most, mut lo, mut hi) = (0, 0, 0.0, 0.0);
+        for (i, &(v, e)) in ends.iter().enumerate() {
+            open += e;
+            if e > 0 && open > most {
+                most = open;
+                lo = v;
+                hi = ends[i + 1].0;
+            }
+        }
+        let known = ends.len() / 2;
+        if (most as f64) < config.min_match * known as f64 || lo * hi <= 0.0 {
+            continue;
+        }
+        let Some(share) = simplest_within(lo, hi) else {
+            continue;
+        };
+        if (share - 1.0).abs() < 1e-9 {
+            continue;
+        }
+        let holds = |a: usize, b: usize| (t[b] - share * x[a]).abs() <= tolerance;
+        let Some((rows, failed)) =
+            count_steps(table, &[target, c], &steps, config.min_match, holds)
+        else {
+            continue;
+        };
+        // On its own row the same share would be a plain formula.
+        let own = steps
+            .iter()
+            .filter(|&&(_, b)| (t[b] - share * x[b]).abs() <= tolerance)
+            .count();
+        if own * 2 > steps.len() {
+            continue;
+        }
+        let d = derived(
+            target,
+            format!(
+                "{} * previous {}",
+                share_text(share, lo, hi),
+                table.names[c]
+            ),
+            vec![c],
+            rows,
+            failed,
+        );
+        if best.as_ref().is_none_or(|b| d.matched > b.matched) {
+            best = Some(d);
+        }
+    }
+    best
+}
+
+/// The number with the fewest significant digits in `[lo, hi]`.
+fn simplest_within(lo: f64, hi: f64) -> Option<f64> {
+    let mid = 0.5 * (lo + hi);
+    (1..=15).find_map(|digits: i32| {
+        let scale = 10f64.powi(digits - 1 - mid.abs().log10().floor() as i32);
+        let k = (mid * scale).round() / scale;
+        (lo..=hi).contains(&k).then_some(k)
+    })
+}
+
+/// How a share in `[lo, hi]` is written: a yearly rate per month, week or
+/// day (`0.05 / 12`) when that takes fewer digits than the share itself.
+fn share_text(share: f64, lo: f64, hi: f64) -> String {
+    let digits = |k: f64| {
+        crate::expr::format_number_digits(k, 15)
+            .trim_start_matches(['-', '0', '.'])
+            .len()
+    };
+    for per in [12.0, 52.0, 365.0, 360.0] {
+        if let Some(rate) = simplest_within(lo * per, hi * per) {
+            if digits(rate) <= 3 && digits(rate) < digits(share) {
+                return format!("{} / {per}", crate::expr::format_number(rate));
+            }
+        }
+    }
+    crate::expr::format_number_digits(share, 15)
+}
+
 /// `target` is another column's value on the previous row (#545): a
 /// balance carried over, `start_balance = previous end_balance`. The
 /// other column must differ from `target` on the same row, or it is a copy.
@@ -820,6 +949,8 @@ enum Window {
     Sum(usize),
     Max,
     Min,
+    /// The mean of all the values so far (a running average).
+    MeanSoFar,
 }
 
 impl Window {
@@ -829,13 +960,14 @@ impl Window {
             Window::Sum(k) => format!("sum of {x} over the last {k} rows"),
             Window::Max => format!("largest {x} so far"),
             Window::Min => format!("smallest {x} so far"),
+            Window::MeanSoFar => format!("mean of {x} so far"),
         }
     }
 }
 
 /// `target` is a moving average or moving sum of another column over the
-/// last `k` rows of the order, or its largest or smallest value so far
-/// (#428). Rows without a full window (the first `k - 1` of a group) are
+/// last `k` rows of the order, its largest or smallest value so far
+/// (#428), or the mean of its values so far (#576). Rows without a full window (the first `k - 1` of a group) are
 /// not checked.
 fn window(
     table: &Table,
@@ -849,7 +981,7 @@ fn window(
     let kinds: Vec<Window> = (2..=MAX_WINDOW)
         .map(Window::Mean)
         .chain((2..=MAX_WINDOW).map(Window::Sum))
-        .chain([Window::Max, Window::Min])
+        .chain([Window::Max, Window::Min, Window::MeanSoFar])
         .collect();
     let mut best: Option<(usize, Window, Vec<usize>, Vec<usize>)> = None;
     for &c in candidates {
@@ -858,10 +990,12 @@ fn window(
         let window_rows = |kind: Window, upto: usize| {
             let (mut rows, mut failed) = (Vec::new(), Vec::new());
             let (mut record, mut start) = (f64::NAN, 0);
+            let (mut sum, mut count) = (0.0, 0usize);
             for (i, &r) in sorted[..upto].iter().enumerate() {
                 if i > 0 && order.group_of[sorted[i - 1]] != order.group_of[r] {
                     start = i;
                     record = f64::NAN;
+                    (sum, count) = (0.0, 0);
                 }
                 let value = match kind {
                     Window::Mean(k) | Window::Sum(k) => {
@@ -884,6 +1018,17 @@ fn window(
                             };
                         }
                         (record, rt + rc)
+                    }
+                    Window::MeanSoFar => {
+                        if x[r].is_finite() {
+                            sum += x[r];
+                            count += 1;
+                        }
+                        // The first row is the value itself.
+                        if count < 2 {
+                            continue;
+                        }
+                        (sum / count as f64, rt + rc)
                     }
                 };
                 let (v, tol) = value;
@@ -1618,6 +1763,29 @@ mod tests {
         assert_eq!(d.matched, d.checked);
         let d = explain(&t, "best").expect("a record");
         assert_eq!(d.formula_text, "largest sales so far");
+        assert_eq!(d.matched, d.checked);
+    }
+
+    #[test]
+    fn a_running_average() {
+        // avg = the mean of all sales so far, in cents (#576).
+        let mut seed = 5u64;
+        let sales: Vec<f64> = (0..60).map(|_| 50.0 + lcg(&mut seed, 101)).collect();
+        let mut sum = 0.0;
+        let avg: Vec<f64> = (0..60)
+            .map(|i| {
+                sum += sales[i];
+                round(sum / (i + 1) as f64, 2)
+            })
+            .collect();
+        let week: Vec<f64> = (1..=60).map(f64::from).collect();
+        let t = table(
+            &["week", "sales", "avg"],
+            vec![week, sales, avg],
+            vec![Some(0), Some(0), Some(2)],
+        );
+        let d = explain(&t, "avg").expect("a running average");
+        assert_eq!(d.formula_text, "mean of sales so far");
         assert_eq!(d.matched, d.checked);
     }
 

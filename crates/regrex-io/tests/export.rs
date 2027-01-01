@@ -211,18 +211,33 @@ fn excel_formulas_are_for_the_first_row_below_title_lines() {
 }
 
 #[test]
-fn a_date_computed_as_a_number_is_not_exported() {
+fn a_date_computed_as_a_number_is_written_back_as_a_date() {
     let mut text = String::from("n,day\n");
     for i in 1..=30 {
         text.push_str(&format!("{i},2025-01-{i:02}\n"));
     }
     let loaded = regrex_io::load_bytes("days.csv", text.as_bytes(), None).unwrap();
     let derived = regrex_core::scan(&loaded.table, &regrex_core::ScanConfig::default());
-    let exported = export(&loaded, &derived, Target::Excel);
-    assert!(!exported.is_empty());
-    for e in &exported {
-        assert!(e.code.is_none(), "{e:?}");
-    }
+    let day = |target| {
+        export(&loaded, &derived, target)
+            .into_iter()
+            .find(|e| e.column == "day")
+            .unwrap()
+    };
+    let excel = day(Target::Excel);
+    assert!(
+        excel
+            .code
+            .as_deref()
+            .unwrap()
+            .starts_with("DATE(1970, 1, 1) + "),
+        "{excel:?}"
+    );
+    assert!(
+        excel.note.as_deref().unwrap().contains("as dates"),
+        "{excel:?}"
+    );
+    assert!(day(Target::Sql).code.is_none());
 }
 
 #[test]

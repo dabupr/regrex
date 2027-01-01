@@ -5,9 +5,11 @@
 //! Every kind of formula a scan reports is exported, or said plainly not to
 //! be exportable, never translated wrong: plain formulas, rounding rules,
 //! formulas per category and second formulas told apart by a rule on
-//! another column. Formulas that link a row to the previous one, constants
-//! fitted again on every run of rows and inputs read from text (dates,
-//! times, numbers inside codes) are not exported.
+//! another column. Dates and times are exported as the minutes or days the
+//! scan read them as (not in SQL, where each database counts them in its
+//! own way). Formulas that link a row to the previous one, constants fitted
+//! again on every run of rows and numbers read from inside codes are not
+//! exported.
 
 use crate::Loaded;
 use regrex_core::expr::{BinaryOp, Expr, UnaryOp};
@@ -174,18 +176,29 @@ pub fn render_joined(
             }
         }
         Target::Python => {
-            out.push_str("import numpy as np\n");
             let codes = || exported.iter().filter_map(|e| e.code.as_deref());
             let numbers = codes().any(|c| c.contains("_number("));
+            let durations = codes().any(|c| c.contains("_minutes("));
+            out.push_str("import numpy as np\n");
+            if durations {
+                out.push_str("import re\n");
+            }
             // Columns of numbers with a unit, written as text, or of dates are read with pandas.
             if numbers
-                || codes().any(|c| c.contains("pd.to_numeric(") || c.contains("pd.to_datetime("))
+                || codes().any(|c| {
+                    c.contains("pd.to_numeric(")
+                        || c.contains("pd.to_datetime(")
+                        || c.contains("pd.to_timedelta(")
+                })
             {
                 out.push_str("import pandas as pd\n");
             }
             out.push_str("\n\n");
             if numbers {
                 out.push_str(PY_NUMBER);
+            }
+            if durations {
+                out.push_str(PY_MINUTES);
             }
 
             out.push_str("def add_regrex_columns(df):\n");
@@ -240,11 +253,15 @@ impl Writer<'_> {
         if d.steps {
             return Err("it links each row to the previous one".into());
         }
-        // A date or a time computed as a number would be days or minutes
-        // since 1970, which no spreadsheet or database reads as a date.
+        // A date or a time computed as a number is days or minutes since
+        // 1970 (or since midnight): it is turned back into a date or a time
+        // at the end, where the language can (see `as_written`).
         let target = &self.table.names[d.target];
-        if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == target) {
-            return Err(format!("{target} is read from text ({how})"));
+        let target_how = self.converted(target);
+        if let Some(how) = target_how {
+            if self.as_written("x", how).is_none() {
+                return Err(format!("{target} is read from text ({how})"));
+            }
         }
         let mut notes = Vec::new();
         let mut code = match &d.regime {
@@ -301,8 +318,63 @@ impl Writer<'_> {
         if d.within.is_some() {
             notes.push("an approximate relation".into());
         }
+        if let Some(how) = target_how {
+            let (written, note) = self
+                .as_written(&code, how)
+                .expect("checked above")
+                .map_err(|why| format!("{target} {why}"))?;
+            code = written;
+            notes.push(note.into());
+        }
         let note = (!notes.is_empty()).then(|| notes.join("; "));
         Ok((code, note))
+    }
+
+    /// How column `name` was read from text (`times as minutes`), when it
+    /// was. The file may name it with its unit (`Mass (g)` for `Mass`).
+    fn converted(&self, name: &str) -> Option<&str> {
+        let header = self
+            .loaded
+            .header_position(name)
+            .map(|p| &self.loaded.header[p]);
+        self.loaded
+            .converted
+            .iter()
+            .find(|(c, _)| c == name || Some(c) == header)
+            .map(|(_, how)| how.as_str())
+    }
+
+    /// `code`, the minutes or days a date or time column was read as, turned
+    /// back into a date or a time, with a note on how it comes out. `None`
+    /// for columns read from text in another way; an error in SQL, where
+    /// each database counts dates and times in its own way.
+    fn as_written(&self, code: &str, how: &str) -> Option<Result<(String, &'static str), String>> {
+        use crate::cells::{DATES_NOTE, DATE_TIMES_NOTE, TIMES_NOTE};
+        let (python, excel, note) = match how {
+            DATES_NOTE => (
+                format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"D\")"),
+                format!("DATE(1970, 1, 1) + {code}"),
+                "a date: format the Excel cells as dates",
+            ),
+            DATE_TIMES_NOTE => (
+                format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"min\")"),
+                format!("DATE(1970, 1, 1) + {code} / 1440"),
+                "a date and time: format the Excel cells as date and time",
+            ),
+            TIMES_NOTE => (
+                format!("pd.to_timedelta({code}, unit=\"min\").round(\"ms\")"),
+                format!("{code} / 1440"),
+                "a time: format the Excel cells as times",
+            ),
+            _ => return None,
+        };
+        Some(match self.target {
+            Target::Sql => {
+                Err("holds dates or times, which each database counts in its own way".into())
+            }
+            Target::Python => Ok((python, note)),
+            Target::Excel => Ok((excel, note)),
+        })
     }
 
     fn expr(&self, e: &Expr) -> Code {
@@ -456,9 +528,29 @@ impl Writer<'_> {
     /// numbers inside codes) have no such reference.
     fn column(&self, i: usize) -> Code {
         let name = &self.table.names[i];
-        if let Some((_, how)) = self.loaded.converted.iter().find(|(c, _)| c == name) {
+        if let Some(how) = self.converted(name) {
             if let Some(code) = self.date_column(name, how) {
                 return code;
+            }
+            if how == "values without their ± uncertainty" && self.target == Target::Python {
+                let header = &self.loaded.header[self
+                    .loaded
+                    .header_position(name)
+                    .ok_or_else(|| format!("{name} is not a column of the file"))?];
+                return Ok(format!(
+                    "pd.to_numeric(df[{}].astype(str).str.split(r\"±|\\+/?-\").str[0].str.strip(\" (\"), errors=\"coerce\")",
+                    py_string(header)
+                ));
+            }
+            if how == "durations as minutes" {
+                let header = &self.loaded.header[self
+                    .loaded
+                    .header_position(name)
+                    .ok_or_else(|| format!("{name} is not a column of the file"))?];
+                return match self.target {
+                    Target::Python => Ok(format!("_minutes(df[{}])", py_string(header))),
+                    _ => Err(format!("{name} holds durations written as text (2h 30m), which {} can't read as numbers", if self.target == Target::Sql { "SQL" } else { "Excel" })),
+                };
             }
             return self
                 .without_unit(name, how)
@@ -549,6 +641,7 @@ impl Writer<'_> {
         let minutes = match how {
             crate::cells::DATES_NOTE => false,
             crate::cells::DATE_TIMES_NOTE => true,
+            crate::cells::TIMES_NOTE => return self.time_column(name),
             _ => return None,
         };
         let position = self.loaded.header_position(name)?;
@@ -581,6 +674,36 @@ impl Writer<'_> {
                     format!("({cell} - DATE(1970, 1, 1))")
                 })
             }
+        })
+    }
+
+    /// A column of times or durations (`08:15`, `25:30:10`), read as
+    /// minutes: a spreadsheet holds a time as a part of a day, pandas reads
+    /// it as a timedelta. Only times written as hours, minutes and seconds
+    /// with colons are exported; `8:15 PM` and the like are not.
+    fn time_column(&self, name: &str) -> Option<Code> {
+        let position = self.loaded.header_position(name)?;
+        let header = &self.loaded.header[position];
+        Some(match self.target {
+            Target::Sql => Err(format!(
+                "{name} holds times, which each database reads in its own way"
+            )),
+            Target::Python => {
+                let plain = (0..self.loaded.rows.len())
+                    .map(|r| self.loaded.rows.cell(r, position).trim())
+                    .filter(|c| !crate::cells::is_missing(c))
+                    .all(plain_time);
+                if !plain {
+                    return Some(Err(format!(
+                        "{name} holds times that are not written as 08:15 or 08:15:30"
+                    )));
+                }
+                Ok(format!(
+                    "(pd.to_timedelta(df[{}].astype(str).str.strip().str.replace(r\"^(\\d+:\\d\\d)$\", r\"\\1:00\", regex=True).str.replace(r\"^(\\d+:\\d\\d\\.\\d+)$\", r\"0:\\1\", regex=True)) / pd.Timedelta(minutes=1))",
+                    py_string(header)
+                ))
+            }
+            Target::Excel => Ok(format!("({} * 1440)", self.column_cell(position))),
         })
     }
 
@@ -828,6 +951,30 @@ const PY_NUMBER: &str = r#"def _number(column, decimal="."):
 
 "#;
 
+/// Reads durations written as text the way Regrex does (see
+/// `cells::parse_duration`), in minutes.
+const PY_MINUTES: &str = r#"_PER_UNIT = {
+    "d": 1440, "day": 1440, "days": 1440,
+    "h": 60, "hr": 60, "hrs": 60, "hour": 60, "hours": 60,
+    "m": 1, "min": 1, "mins": 1, "minute": 1, "minutes": 1,
+    "s": 1 / 60, "sec": 1 / 60, "secs": 1 / 60, "second": 1 / 60, "seconds": 1 / 60,
+}
+
+
+def _minutes(column):
+    """Durations written as text, as Regrex reads them, in minutes: 2h 30m, 45 min, 1 day 3 hours."""
+    def one(text):
+        text = str(text).strip()
+        parts = re.findall(r"(\d+(?:\.\d+)?)\s*([A-Za-z]+)", text)
+        if not parts:
+            return float("nan")
+        total = sum(float(n) * _PER_UNIT.get(unit.lower(), float("nan")) for n, unit in parts)
+        return -total if text.startswith("-") else total
+    return column.map(one)
+
+
+"#;
+
 fn sql_name(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -916,6 +1063,33 @@ fn iso_date(cell: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `cell` is a time or duration written `8:15`, `08:15:30` or
+/// `125:00:10.5`: hours, then minutes and maybe seconds of two digits; or a
+/// lap time, `1:24.857`: minutes, then seconds with a fraction.
+fn plain_time(cell: &str) -> bool {
+    if let Some((minutes, seconds)) = cell.split_once(':').filter(|(_, s)| !s.contains(':')) {
+        if let Some((whole, fraction)) = seconds.split_once('.') {
+            return (1..=3).contains(&minutes.len())
+                && minutes.bytes().all(|c| c.is_ascii_digit())
+                && whole.len() == 2
+                && whole.bytes().all(|c| c.is_ascii_digit())
+                && !fraction.is_empty()
+                && fraction.bytes().all(|c| c.is_ascii_digit());
+        }
+    }
+    let mut parts = cell.split(':');
+    let hours = parts.next().unwrap_or("");
+    let two = |p: &str| p.len() == 2 && p.bytes().all(|c| c.is_ascii_digit());
+    (1..=3).contains(&hours.len())
+        && hours.bytes().all(|c| c.is_ascii_digit())
+        && parts.next().is_some_and(two)
+        && parts.next().is_none_or(|sec| {
+            let (whole, fraction) = sec.split_once('.').unwrap_or((sec, "0"));
+            two(whole) && !fraction.is_empty() && fraction.bytes().all(|c| c.is_ascii_digit())
+        })
+        && parts.next().is_none()
 }
 
 /// Spreadsheet letters of the column at `position` (0 is `A`, 26 is `AA`).
@@ -1103,10 +1277,10 @@ mod tests {
     #[test]
     fn inputs_read_from_text_are_not_exported() {
         let mut l = loaded();
-        l.converted = vec![("x".into(), "times as minutes".into())];
+        l.converted = vec![("x".into(), "numbers inside codes".into())];
         let e = &export(&l, &[derived("2 * x")], Target::Python)[0];
         assert!(e.code.is_none());
-        assert!(e.note.as_deref().unwrap().contains("times as minutes"));
+        assert!(e.note.as_deref().unwrap().contains("numbers inside codes"));
     }
 
     #[test]
@@ -1138,6 +1312,86 @@ mod tests {
         assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
             .code
             .is_some());
+    }
+
+    #[test]
+    fn time_inputs_are_exported_as_minutes() {
+        let csv = b"start,end,minutes\n07:02,08:56,114\n09:10,09:40,30\n9:05,10:20:30,75.5\n";
+        let l = crate::load_bytes("t.csv", csv, None).unwrap();
+        let d = derived_on(&l, "end - start");
+        let code = |t| export(&l, std::slice::from_ref(&d), t)[0].code.clone();
+        let python = code(Target::Python).unwrap();
+        assert!(python.contains("pd.to_timedelta(df[\"end\"]"), "{python}");
+        assert!(code(Target::Excel)
+            .unwrap()
+            .contains("(B2 * 1440) - (A2 * 1440)"));
+        assert!(code(Target::Sql).is_none());
+        assert!(render(
+            &export(&l, std::slice::from_ref(&d), Target::Python),
+            Target::Python,
+            "t"
+        )
+        .contains("import pandas as pd"));
+        assert!(plain_time("125:00:10.5") && !plain_time("8:15 PM") && !plain_time("8:5"));
+        assert!(plain_time("1:24.857") && !plain_time("1:24."));
+    }
+
+    #[test]
+    fn date_and_time_columns_computed_by_a_formula_are_written_back() {
+        let csv =
+            b"start,minutes,end\n07:02,114,08:56\n09:10,30,09:40\n09:05,75,10:20\n11:00,60,12:00\n";
+        let l = crate::load_bytes("t.csv", csv, None).unwrap();
+        let d = derived_on(&l, "start + minutes");
+        let code = |t| export(&l, std::slice::from_ref(&d), t)[0].clone();
+        let excel = code(Target::Excel);
+        assert_eq!(
+            excel.code.as_deref(),
+            Some("ROUND((A2 * 1440) + B2, 0) / 1440")
+        );
+        assert!(excel.note.unwrap().contains("as times"));
+        assert!(code(Target::Python)
+            .code
+            .unwrap()
+            .starts_with("pd.to_timedelta("));
+        assert!(code(Target::Sql).code.is_none());
+    }
+
+    #[test]
+    fn durations_written_as_text_are_read_in_python() {
+        let csv =
+            b"task,duration,rate,cost\nA,2h 30m,40,100\nB,1h 15m,40,50\nC,45m,60,45\nD,3h,20,60\n";
+        let l = crate::load_bytes("t.csv", csv, None).unwrap();
+        let d = derived_on(&l, "duration * rate / 60");
+        let e = export(&l, std::slice::from_ref(&d), Target::Python);
+        assert!(
+            e[0].code
+                .as_deref()
+                .unwrap()
+                .contains("_minutes(df[\"duration\"])"),
+            "{e:?}"
+        );
+        let code = render(&e, Target::Python, "t");
+        assert!(
+            code.contains("import re") && code.contains("def _minutes(column):"),
+            "{code}"
+        );
+        assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
+            .code
+            .is_none());
+    }
+
+    #[test]
+    fn values_with_an_uncertainty_are_read_without_it_in_python() {
+        let csv = "mass (g),volume (mL),density\n11.05 ± 0.01,17.25 ± 0.05,0.641\n39.37 ± 0.01,6.59 ± 0.05,5.974\n20.00 ± 0.01,4.00 ± 0.05,5\n";
+        let l = crate::load_bytes("t.csv", csv.as_bytes(), None).unwrap();
+        let d = derived_on(&l, "mass / volume");
+        let e = &export(&l, std::slice::from_ref(&d), Target::Python)[0];
+        let code = e.code.as_deref().unwrap();
+        assert!(
+            code.contains("pd.to_numeric(df[\"mass (g)\"].astype(str).str.split("),
+            "{code}"
+        );
+        assert!(!code.contains("_number("), "{code}");
     }
 
     #[test]

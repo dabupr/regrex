@@ -146,8 +146,10 @@ fn helpful_errors() {
     // A near name, a folder and a web address each say what to do.
     let (ok, _, stderr) = regrex(&["scan", "tests/invoice.csv"]);
     assert!(!ok);
+    // Windows joins the folder and the name with a backslash.
     assert!(
-        stderr.contains("did you mean tests/invoices.csv?"),
+        stderr.contains("did you mean tests/invoices.csv?")
+            || stderr.contains("did you mean tests\\invoices.csv?"),
         "{stderr}"
     );
     let (ok, _, stderr) = regrex(&["scan", "tests"]);
@@ -1784,6 +1786,96 @@ fn a_grade_sheet_gives_its_weighted_final_mark() {
     assert!(ok, "{stderr}");
     assert!(
         scan.contains("Final = 0.5 * Exam + 0.2 * Homework + 0.3 * Project   40/40 rows"),
+        "{scan}"
+    );
+    // The sheet of the issue, where the search alone finds nothing: the
+    // weights come from a fit on the three marks at once.
+    let (ok, scan, stderr) = regrex(&["scan", "tests/grades_566.csv"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("Final = 0.5 * Exam + 0.2 * Homework + 0.3 * Project   40/40 rows"),
+        "{scan}"
+    );
+}
+
+#[test]
+fn a_row_total_of_many_columns_is_their_sum() {
+    // #582: twelve months next to an average, and the 31 days of a month,
+    // on 25 rows.
+    let dir = std::env::temp_dir().join("regrex-pivot-582");
+    std::fs::create_dir_all(&dir).unwrap();
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut seed = 582u64;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % 501
+    };
+    let mut text = format!("Product,{},Total,Average\n", months.join(","));
+    for i in 0..25 {
+        let v: Vec<u64> = months.iter().map(|_| next()).collect();
+        let total: u64 = v.iter().sum();
+        let cells: Vec<String> = v.iter().map(u64::to_string).collect();
+        text.push_str(&format!(
+            "P{i},{},{total},{:.2}\n",
+            cells.join(","),
+            total as f64 / 12.0
+        ));
+    }
+    let path = dir.join("months.csv");
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains(&format!("Total   = {}   25/25 rows", months.join(" + "))),
+        "{scan}"
+    );
+    assert!(scan.contains("Average = Total / 12"), "{scan}");
+    let days: Vec<String> = (1..=31).map(|d| format!("d{d}")).collect();
+    let mut text = format!("id,{},total\n", days.join(","));
+    for i in 0..25 {
+        let v: Vec<u64> = days.iter().map(|_| next()).collect();
+        let cells: Vec<String> = v.iter().map(u64::to_string).collect();
+        text.push_str(&format!(
+            "{i},{},{}\n",
+            cells.join(","),
+            v.iter().sum::<u64>()
+        ));
+    }
+    let path = dir.join("days.csv");
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains(&format!("total = {}", days.join(" + "))),
+        "{scan}"
+    );
+}
+
+#[test]
+fn a_rent_split_by_room_size_is_found() {
+    // #585: pay_a = rent * room_a / (room_a + room_b).
+    let dir = std::env::temp_dir().join("regrex-rent-585");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rent.csv");
+    let mut text = String::from("room_a,room_b,rent,pay_a\n");
+    for i in 0..40u32 {
+        let (a, b) = (8 + (i * 7) % 18, 8 + (i * 11 + 5) % 18);
+        let rent = 700 + (i * 137) % 800;
+        let pay = f64::from(rent) * f64::from(a) / f64::from(a + b);
+        text.push_str(&format!(
+            "{a},{b},{rent},{:.2}\n",
+            (pay * 100.0).round() / 100.0
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("pay_a = rent * room_a / (room_a + room_b)"),
         "{scan}"
     );
 }

@@ -194,6 +194,18 @@ pub fn snap(
             {
                 (1.0 / whole).copysign(c)
             }
+            // One over a short decimal: a price without 21 % VAT is
+            // `gross / 1.21` (#580).
+            None if short_reciprocal(c).is_some() => {
+                let d = short_reciprocal(c).expect("checked");
+                let candidate = over(&formula, c, d);
+                let ys = &table.columns[target];
+                let still = crate::scan::matching_rows(&candidate, table, matched, ys, tolerance);
+                if still.len() == matched.len() {
+                    formula = candidate;
+                }
+                continue;
+            }
             None => continue,
         };
         let candidate = replace(&formula, c, exact);
@@ -204,6 +216,30 @@ pub fn snap(
         }
     }
     formula
+}
+
+/// `d` of 3 significant digits or fewer, not whole, with `c` within 1e-5
+/// of `1 / d`.
+fn short_reciprocal(c: f64) -> Option<f64> {
+    let inv = 1.0 / c;
+    let magnitude = inv.abs().log10().floor() as i32;
+    let scale = 10f64.powi(2 - magnitude);
+    let d = (inv * scale).round() / scale;
+    (d.fract() != 0.0 && (inv - d).abs() <= 1e-5 * d.abs()).then_some(d)
+}
+
+/// `e` with `c * x` written `x / d`, and any other `c` as `1 / d`.
+fn over(e: &Expr, c: f64, d: f64) -> Expr {
+    use crate::expr::BinaryOp::{Div, Mul};
+    match e {
+        Expr::Const(k) if *k == c => Expr::Const(1.0 / d),
+        Expr::Binary(Mul, k, x) | Expr::Binary(Mul, x, k) if **k == Expr::Const(c) => {
+            Expr::binary(Div, over(x, c, d), Expr::Const(d))
+        }
+        Expr::Unary(op, a) => Expr::unary(*op, over(a, c, d)),
+        Expr::Binary(op, a, b) => Expr::binary(*op, over(a, c, d), over(b, c, d)),
+        _ => e.clone(),
+    }
 }
 
 fn collect(e: &Expr, out: &mut Vec<f64>) {
@@ -290,5 +326,31 @@ mod tests {
             Expr::Var(0),
         );
         assert_eq!(snap(&table, 2, off.clone(), &rows, &tight), off);
+    }
+
+    #[test]
+    fn writes_one_over_a_short_decimal_as_a_division() {
+        // net = gross / 1.21, fitted as 0.826449 (#580).
+        let gross: Vec<f64> = (1..40).map(|i| 5.0 + i as f64 * 7.31).collect();
+        let net: Vec<f64> = gross
+            .iter()
+            .map(|g| (g / 1.21 * 100.0).round() / 100.0)
+            .collect();
+        let table = Table {
+            names: vec!["gross".into(), "net".into()],
+            columns: vec![gross, net],
+            ..Table::default()
+        };
+        let fitted = Expr::binary(
+            crate::expr::BinaryOp::Mul,
+            Expr::Const(0.826449),
+            Expr::Var(0),
+        );
+        let rows: Vec<usize> = (0..39).collect();
+        let cents = |_: usize| 0.005 * 1.000_001;
+        let matched = crate::scan::matching_rows(&fitted, &table, &rows, &table.columns[1], &cents);
+        let snapped = snap(&table, 1, fitted, &matched, &cents);
+        let names = ["gross".to_string()];
+        assert_eq!(snapped.display_with(&names).to_string(), "gross / 1.21");
     }
 }

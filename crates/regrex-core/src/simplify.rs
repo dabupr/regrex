@@ -123,6 +123,25 @@ fn hash_tree(e: &Expr, h: &mut [u64; 2]) {
     }
 }
 
+/// `sqrt(x^2)` written as `abs(x)`, which it is: `gap = abs(a - b)`, not
+/// `sqrt((a - b)^2)` (#575).
+pub fn abs_of_root_of_square(e: &Expr) -> Expr {
+    match e {
+        Expr::Unary(UnaryOp::Sqrt, a) => match &**a {
+            Expr::Unary(UnaryOp::Square, x) => Expr::unary(UnaryOp::Abs, abs_of_root_of_square(x)),
+            Expr::Binary(BinaryOp::Pow, x, k) if **k == Expr::Const(2.0) => {
+                Expr::unary(UnaryOp::Abs, abs_of_root_of_square(x))
+            }
+            _ => Expr::unary(UnaryOp::Sqrt, abs_of_root_of_square(a)),
+        },
+        Expr::Unary(op, a) => Expr::unary(*op, abs_of_root_of_square(a)),
+        Expr::Binary(op, a, b) => {
+            Expr::binary(*op, abs_of_root_of_square(a), abs_of_root_of_square(b))
+        }
+        _ => e.clone(),
+    }
+}
+
 /// Writes a term that a sum repeats with its count (`mavg + mavg - dn` as
 /// `2 * mavg - dn`), and the constants of a product as one. Formulas with
 /// neither come back unchanged.
@@ -613,6 +632,19 @@ fn canon_chain(op: BinaryOp, a: Expr, b: Expr) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_root_of_a_square_is_an_absolute_value() {
+        // #575.
+        let vars = ["a", "b"];
+        let names: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
+        let show = |t: &str| {
+            let e = crate::parse::parse_template(t, &vars).expect(t).0;
+            abs_of_root_of_square(&e).display_with(&names).to_string()
+        };
+        assert_eq!(show("sqrt((a - b)^2)"), "abs(a - b)");
+        assert_eq!(show("sqrt(a^2 + b^2)"), "sqrt(a^2 + b^2)");
+    }
 
     #[test]
     fn repeated_terms_of_a_sum_are_counted() {

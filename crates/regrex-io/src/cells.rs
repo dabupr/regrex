@@ -176,6 +176,60 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
 
+    // Whole numbers and fractions, as inches and recipes write them:
+    // `8 1/4`, `3/8`, `12`. Only when some cell has a fraction, and not for
+    // dates (`1/4` alone in every cell is read as a fraction only when no
+    // cell has more than one slash).
+    if cells
+        .iter()
+        .any(|s| s.contains('/') && parse_mixed(s).is_some())
+        && reads_enough(&|s| parse_mixed(s).is_some())
+    {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| if is_missing(s) { None } else { parse_mixed(s) })
+            .collect();
+        // Halves to sixteenths need 1 to 4 decimals; thirds never end.
+        let decimals = (0u32..=4).find(|&d| {
+            let scale = 10f64.powi(d as i32);
+            values
+                .iter()
+                .flatten()
+                .all(|v| ((v * scale) - (v * scale).round()).abs() < 1e-9)
+        });
+        return Some(Reading {
+            values,
+            decimals,
+            unit_text: None,
+            note: "fractions as decimals (8 1/4 = 8.25)".into(),
+            timestamp: false,
+        });
+    }
+
+    // Measurements with their uncertainty, as lab sheets write them:
+    // `12.34 ± 0.01`, `12.34 +/- 0.01`, `12.34(±0.01)`. The value is read,
+    // the uncertainty left out.
+    if reads_enough(&|s| parse_plus_minus(s).is_some()) {
+        let parsed: Vec<Option<(f64, usize)>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    parse_plus_minus(s)
+                }
+            })
+            .collect();
+        let decimals = parsed.iter().flatten().map(|&(_, d)| d).max().unwrap_or(0);
+        return Some(Reading {
+            values: parsed.iter().map(|p| p.map(|(v, _)| v)).collect(),
+            decimals: Some(decimals as u32),
+            unit_text: None,
+            note: "values without their ± uncertainty".into(),
+            timestamp: false,
+        });
+    }
+
     // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
     // as minutes. Only when some cell has two parts, so that a column of
     // `45m` alone stays metres.
@@ -406,6 +460,58 @@ struct Stamp {
 
 /// How a column of dates is read.
 pub(crate) const DATES_NOTE: &str = "dates as days since 1970-01-01";
+/// How a column of times (or durations) without dates is read.
+pub(crate) const TIMES_NOTE: &str = "times as minutes";
+/// `value` of a column read as `read_as`, written as the file writes it:
+/// `14:15` for times read as minutes, `2024-03-01` (with the time, when
+/// there is one) for dates read as days or minutes since 1970. `None` for
+/// other columns.
+pub fn written_as_read(value: f64, read_as: &str) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    let clock = |minutes: i64| format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    if read_as == TIMES_NOTE && (value - value.round()).abs() > 1e-9 {
+        // Seconds, to the millisecond: 2.786 minutes is 00:02:47.12.
+        let ms = (value.abs() * 60_000.0).round() as i64;
+        let seconds = format!("{:06.3}", (ms % 60_000) as f64 / 1000.0);
+        let seconds = seconds.trim_end_matches('0').trim_end_matches('.');
+        let sign = if value < 0.0 { "-" } else { "" };
+        return Some(format!("{sign}{}:{seconds}", clock(ms / 60_000)));
+    }
+    let date = |days: i64| {
+        // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day:02}")
+    };
+    let v = value.round() as i64;
+    match read_as {
+        TIMES_NOTE => Some(format!(
+            "{}{}",
+            if v < 0 { "-" } else { "" },
+            clock(v.abs())
+        )),
+        DATES_NOTE => Some(date(v)),
+        DATE_TIMES_NOTE => {
+            let (days, minutes) = (v.div_euclid(1440), v.rem_euclid(1440));
+            Some(if minutes == 0 {
+                date(days)
+            } else {
+                format!("{} {}", date(days), clock(minutes))
+            })
+        }
+        _ => None,
+    }
+}
+
 /// How a column of dates with times is read.
 pub(crate) const DATE_TIMES_NOTE: &str = "dates and times as minutes since 1970-01-01";
 
@@ -448,7 +554,7 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
         (values, DATES_NOTE)
     } else if with_date == 0 {
         let values = stamps.iter().map(|s| s.and_then(|s| s.minutes)).collect();
-        (values, "times as minutes")
+        (values, TIMES_NOTE)
     } else {
         let values = stamps
             .iter()
@@ -465,8 +571,15 @@ fn stamp_column(stamps: &[Option<Stamp>]) -> Option<Reading> {
         .all(|v| ((v * 60.0) - (v * 60.0).round()).abs() < 1e-6)
     {
         2
+    } else if values
+        .iter()
+        .flatten()
+        .all(|v| ((v * 60_000.0) - (v * 60_000.0).round()).abs() < 1e-6)
+    {
+        // Milliseconds: a thousandth of a second is 0.0000167 minutes.
+        5
     } else {
-        4
+        6
     };
     Some(Reading {
         values,
@@ -483,12 +596,26 @@ fn parse_stamp(s: &str, day_first: bool) -> Option<Stamp> {
     let s = s.trim();
     // Kibana writes `Oct 15, 2026 @ 14:24:47.000`.
     let s = s.replacen(" @ ", " ", 1);
-    let s = s.as_str();
+    let (s, pm) = strip_meridiem(&s);
+    // `8:15 PM`: hours 1 to 12, then 12 AM is midnight and 12 PM noon.
+    let hours24 = |minutes: f64| match pm {
+        None => Some(minutes),
+        Some(pm) => {
+            let hours = (minutes / 60.0).floor();
+            if !(1.0..=12.0).contains(&hours) {
+                return None;
+            }
+            Some(minutes - 60.0 * (hours - hours % 12.0) + if pm { 720.0 } else { 0.0 })
+        }
+    };
     if let Some(minutes) = parse_clock(s) {
         return Some(Stamp {
             days: None,
-            minutes: Some(minutes),
+            minutes: Some(hours24(minutes)?),
         });
+    }
+    if pm.is_some() && !s.contains(':') {
+        return None;
     }
     // Split the date from the time at a `T` or the last space.
     let (date, time) = match s.find('T').filter(|&i| i >= 8) {
@@ -503,7 +630,7 @@ fn parse_stamp(s: &str, day_first: bool) -> Option<Stamp> {
         None => None,
         Some(t) => {
             let (clock, offset) = split_offset(t.trim())?;
-            Some(parse_clock(clock)? - offset)
+            Some(hours24(parse_clock(clock)?)? - offset)
         }
     };
     Some(Stamp {
@@ -529,6 +656,84 @@ fn split_offset(t: &str) -> Option<(&str, f64)> {
     Some((t, 0.0))
 }
 
+/// `s` without an `AM` or `PM` at its end (`8:15 pm`, `8:15PM`, `8:15 p.m.`),
+/// and whether it was `PM`; `None` when there was neither.
+fn strip_meridiem(s: &str) -> (&str, Option<bool>) {
+    let lower = s.to_ascii_lowercase();
+    for (suffix, pm) in [("a.m.", false), ("p.m.", true), ("am", false), ("pm", true)] {
+        if lower.ends_with(suffix) {
+            let rest = s[..s.len() - suffix.len()].trim_end();
+            if rest.ends_with(|c: char| c.is_ascii_digit()) {
+                return (rest, Some(pm));
+            }
+        }
+    }
+    (s, None)
+}
+
+/// `8 1/4`, `3/8`, `-1 1/2` or a whole number: its value. The fraction is
+/// proper (`3/8`, not `9/8` next to a whole number) and its denominator
+/// at most 64.
+fn parse_mixed(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let (sign, s) = match s.strip_prefix(['-', '\u{2212}']) {
+        Some(rest) => (-1.0, rest.trim_start()),
+        None => (1.0, s),
+    };
+    let digits = |t: &str| !t.is_empty() && t.len() <= 6 && t.bytes().all(|b| b.is_ascii_digit());
+    let fraction = |t: &str| -> Option<(f64, f64)> {
+        let (n, d) = t.split_once('/')?;
+        if !digits(n) || !digits(d) {
+            return None;
+        }
+        let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
+        (2.0..=64.0).contains(&d).then_some((n, d))
+    };
+    let value = match s.split_once(' ') {
+        Some((whole, rest)) => {
+            let (n, d) = fraction(rest.trim())?;
+            if !digits(whole) || n >= d {
+                return None;
+            }
+            whole.parse::<f64>().ok()? + n / d
+        }
+        // Proper only (`3/8`), so that days and months (`25/12`) and
+        // scores (`17/20` stays a ratio) are not read as fractions.
+        None if s.contains('/') => {
+            let (n, d) = fraction(s)?;
+            if n >= d || ![2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 3.0].contains(&d) {
+                return None;
+            }
+            n / d
+        }
+        None if digits(s) => s.parse().ok()?,
+        None => return None,
+    };
+    Some(sign * value)
+}
+
+/// `12.34 ± 0.01` (or `+/-`, `+-`, in brackets or not): the value and its
+/// decimals.
+fn parse_plus_minus(s: &str) -> Option<(f64, usize)> {
+    let s = s.trim();
+    let (value, rest) = ["±", "+/-", "+-"]
+        .iter()
+        .find_map(|sep| s.split_once(sep))?;
+    let value = value.trim().trim_end_matches('(').trim_end();
+    let error = rest.trim().trim_end_matches(')').trim();
+    let plain = |t: &str| {
+        let t = t.strip_prefix('-').unwrap_or(t);
+        !t.is_empty()
+            && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && t.bytes().filter(|&b| b == b'.').count() <= 1
+    };
+    if !plain(value) || !plain(error) {
+        return None;
+    }
+    let decimals = value.split_once('.').map_or(0, |(_, f)| f.len());
+    Some((value.parse().ok()?, decimals))
+}
+
 /// `H:MM`, `HH:MM:SS` or `HH:MM:SS.fff`, as minutes. Hours may go past 23
 /// (durations); a leading `-` is a negative duration.
 fn parse_clock(s: &str) -> Option<f64> {
@@ -541,6 +746,21 @@ fn parse_clock(s: &str) -> Option<f64> {
         return None;
     }
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    // `1:24.857`, a lap or race time: minutes, then seconds with a fraction
+    // (a time of day never has a fraction of a minute).
+    if let [m, sec] = parts[..] {
+        if let Some((whole, frac)) = sec.split_once('.') {
+            if !digits(m) || m.len() > 3 || !digits(whole) || whole.len() != 2 || !digits(frac) {
+                return None;
+            }
+            let seconds: f64 = sec.parse().ok()?;
+            if seconds >= 60.0 {
+                return None;
+            }
+            let minutes: f64 = m.parse().ok()?;
+            return Some(sign * (minutes + seconds / 60.0));
+        }
+    }
     let (h, m) = (parts[0], parts[1]);
     if !digits(h) || h.len() > 3 || !digits(m) || m.len() != 2 {
         return None;
@@ -619,18 +839,38 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
     if parts.len() != 3 {
         return None;
     }
+    // A year at the end may be written with two digits (`11/07/25`,
+    // `01-Mar-25`): 00 to 68 are 2000 to 2068, 69 to 99 are 1969 to 1999, as
+    // spreadsheets and Python read them.
+    // Only where it can't be a score or a version: `1/7/25`, `11.07.25`, or
+    // with the month's name (`01-Mar-25`); not `10-2-13` or `2.1.15`.
+    let named = month_name(parts[0]).is_some() || month_name(parts[1]).is_some();
+    let two_digit_year_ok = parts[0].len() <= 2
+        && parts[1].len() <= 3
+        && (named
+            || s.contains('/') && !s.contains(['-', '.'])
+            || s.contains('.') && parts[0].len() == 2 && parts[1].len() == 2);
+    let last_year = |p: &str| -> Option<i64> {
+        let y = number(p)?;
+        match p.len() {
+            4 => Some(y),
+            2 if two_digit_year_ok => Some(if y < 69 { 2000 + y } else { 1900 + y }),
+            _ => None,
+        }
+    };
     let (y, m, d) = if let Some(m) = month_name(parts[0]) {
-        (number(parts[2])?, m, number(parts[1])?)
+        (last_year(parts[2])?, m, number(parts[1])?)
     } else if let Some(m) = month_name(parts[1]) {
-        (number(parts[2])?, m, number(parts[0])?)
+        (last_year(parts[2])?, m, number(parts[0])?)
     } else if parts[0].len() == 4 {
         (number(parts[0])?, number(parts[1])?, number(parts[2])?)
-    } else if parts[2].len() == 4 {
+    } else if parts[2].len() == 4 || (parts[2].len() == 2 && parts[1].len() <= 2) {
         let (a, b) = (number(parts[0])?, number(parts[1])?);
+        let y = last_year(parts[2])?;
         if day_first {
-            (number(parts[2])?, b, a)
+            (y, b, a)
         } else {
-            (number(parts[2])?, a, b)
+            (y, a, b)
         }
     } else {
         return None;
@@ -676,6 +916,63 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn values_are_written_back_as_dates_and_times() {
+        assert_eq!(written_as_read(855.0, TIMES_NOTE).as_deref(), Some("14:15"));
+        assert_eq!(
+            written_as_read(1530.0, TIMES_NOTE).as_deref(),
+            Some("25:30")
+        );
+        assert_eq!(
+            written_as_read(19_783.0, DATES_NOTE).as_deref(),
+            Some("2024-03-01")
+        );
+        assert_eq!(
+            written_as_read(19_783.0 * 1440.0 + 615.0, DATE_TIMES_NOTE).as_deref(),
+            Some("2024-03-01 10:15")
+        );
+        assert_eq!(written_as_read(3.0, "numbers in km"), None);
+        assert_eq!(
+            written_as_read(2.0 + 47.12 / 60.0, TIMES_NOTE).as_deref(),
+            Some("00:02:47.12")
+        );
+        assert_eq!(parse_clock("1:24.857"), Some(1.0 + 24.857 / 60.0));
+        assert_eq!(parse_clock("1:24"), Some(84.0));
+        assert_eq!(parse_clock("1:75.5"), None);
+        assert_eq!(parse_plus_minus("12.34 ± 0.01"), Some((12.34, 2)));
+        assert_eq!(parse_plus_minus("12.3+/-0.05"), Some((12.3, 1)));
+        assert_eq!(parse_plus_minus("-4 (± 1)"), Some((-4.0, 0)));
+        assert_eq!(parse_plus_minus("12.34"), None);
+        assert_eq!(parse_mixed("8 1/4"), Some(8.25));
+        assert_eq!(parse_mixed("3/8"), Some(0.375));
+        assert_eq!(parse_mixed("12"), Some(12.0));
+        assert_eq!(parse_mixed("-1 1/2"), Some(-1.5));
+        assert_eq!(parse_mixed("1 9/8"), None);
+        assert_eq!(parse_mixed("1/4/2024"), None);
+        assert_eq!(parse_mixed("25/12"), None);
+        assert_eq!(parse_mixed("17/20"), None);
+        let r = read(&["8 1/4", "8", "32 1/2", "3/8"]).unwrap();
+        assert_eq!(r.note, "fractions as decimals (8 1/4 = 8.25)");
+        assert_eq!(r.decimals, Some(3));
+        assert_eq!(parse_plus_minus("a ± b"), None);
+        let minutes = |s: &str| parse_stamp(s, false).and_then(|s| s.minutes);
+        assert_eq!(minutes("8:15 AM"), Some(495.0));
+        assert_eq!(minutes("8:15 pm"), Some(1215.0));
+        assert_eq!(minutes("12:05 AM"), Some(5.0));
+        assert_eq!(minutes("12:05 PM"), Some(725.0));
+        assert_eq!(minutes("13:05 PM"), None);
+        let day = |s: &str| parse_date(s, true);
+        assert_eq!(day("01/03/24"), Some(19_783));
+        assert_eq!(day("1/3/24"), Some(19_783));
+        assert_eq!(day("01.03.24"), Some(19_783));
+        assert_eq!(day("01-Mar-24"), Some(19_783));
+        assert_eq!(day("01/03/70"), Some(59));
+        assert_eq!(day("10-2-13"), None);
+        assert_eq!(day("2.1.15"), None);
+        let stamp = parse_stamp("03/01/2024 8:15 PM", false).unwrap();
+        assert_eq!((stamp.days, stamp.minutes), (Some(19_783), Some(1215.0)));
+    }
+
     use super::*;
 
     fn read(cells: &[&str]) -> Option<Reading> {
