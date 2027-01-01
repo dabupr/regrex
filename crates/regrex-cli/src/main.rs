@@ -227,6 +227,10 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
+            if let Some(hint) = usage_hint(&e, &std::env::args().collect::<Vec<_>>()) {
+                eprintln!("{hint}");
+                return ExitCode::FAILURE;
+            }
             // `regrex scan *.csv`: one file at a time, said plainly.
             if e.kind() == clap::error::ErrorKind::UnknownArgument {
                 if let Some(extra) = e.get(clap::error::ContextKind::InvalidArg) {
@@ -251,6 +255,52 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The way to write a command that a new user is likely to guess wrong:
+/// a formula or a column given without its option (`regrex check data.csv
+/// "total = price * qty"`, `regrex fit data.csv total`), or an `export`
+/// command, which is an option of `scan`.
+fn usage_hint(e: &clap::Error, args: &[String]) -> Option<String> {
+    use clap::error::{ContextKind, ErrorKind};
+    let command = args.get(1).map(String::as_str).unwrap_or("");
+    let file = args
+        .iter()
+        .skip(2)
+        .find(|a| !a.starts_with('-') && std::path::Path::new(a.as_str()).exists())
+        .map_or("data.csv", String::as_str);
+    match e.kind() {
+        ErrorKind::UnknownArgument => {
+            let extra = e.get(ContextKind::InvalidArg)?.to_string();
+            if extra.starts_with('-') || std::path::Path::new(&extra).exists() {
+                return None;
+            }
+            match command {
+                "check" | "fit" if extra.contains('=') => Some(format!(
+                    "error: give the formula with --formula: regrex check {file} --formula \"{extra}\""
+                )),
+                "fit" if !extra.contains('=') => Some(format!(
+                    "error: give the column to explain with --target: regrex fit {file} --target {extra}"
+                )),
+                _ => None,
+            }
+        }
+        ErrorKind::InvalidSubcommand => {
+            let wrong = e.get(ContextKind::InvalidSubcommand)?.to_string();
+            let language = args
+                .iter()
+                .skip(2)
+                .find(|a| matches!(a.to_ascii_lowercase().as_str(), "sql" | "python" | "excel"))
+                .map_or("python", String::as_str);
+            matches!(wrong.as_str(), "export" | "code" | "formulas").then(|| {
+                format!(
+                    "error: there is no `{wrong}` command: the formulas are written as code by scan, \
+                     with --export sql, python or excel: regrex scan {file} --export {language}"
+                )
+            })
+        }
+        _ => None,
     }
 }
 

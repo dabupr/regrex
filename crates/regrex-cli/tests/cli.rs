@@ -1318,3 +1318,35 @@ fn ignored_columns_are_said_to_be_ignored_and_nothing_else() {
         serde_json::json!(["order_id", "paid"])
     );
 }
+
+#[test]
+fn likely_wrong_commands_get_the_right_one() {
+    let dir = std::env::temp_dir().join(format!("regrex-hint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.csv");
+    std::fs::write(&file, "price,qty,total\n1,2,2\n2,3,6\n3,4,12\n").unwrap();
+    let f = file.to_str().unwrap();
+    for (args, expected) in [
+        (
+            vec!["check", f, "total = price * qty"],
+            format!("regrex check {f} --formula \"total = price * qty\""),
+        ),
+        (
+            vec!["fit", f, "total = price * qty"],
+            format!("regrex check {f} --formula \"total = price * qty\""),
+        ),
+        (
+            vec!["fit", f, "total"],
+            format!("regrex fit {f} --target total"),
+        ),
+        (
+            vec!["export", f, "--to", "sql"],
+            format!("regrex scan {f} --export sql"),
+        ),
+    ] {
+        let (ok, _, stderr) = regrex(&args);
+        assert!(!ok);
+        assert!(stderr.contains(&expected), "{args:?}: {stderr}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
