@@ -169,15 +169,17 @@ pub fn render_joined(
         }
         Target::Python => {
             out.push_str("import numpy as np\n");
-            // Columns of numbers with a unit are read with pandas.
-            if exported
-                .iter()
-                .filter_map(|e| e.code.as_deref())
-                .any(|c| c.contains("pd.to_numeric("))
-            {
+            let codes = || exported.iter().filter_map(|e| e.code.as_deref());
+            let numbers = codes().any(|c| c.contains("_number("));
+            // Columns of numbers with a unit, or written as text, are read with pandas.
+            if numbers || codes().any(|c| c.contains("pd.to_numeric(")) {
                 out.push_str("import pandas as pd\n");
             }
             out.push_str("\n\n");
+            if numbers {
+                out.push_str(PY_NUMBER);
+            }
+
             out.push_str("def add_regrex_columns(df):\n");
             out.push_str(
                 "    \"\"\"Columns computed with the formulas Regrex found, as <column>_regrex.\"\"\"\n",
@@ -287,41 +289,101 @@ impl Writer<'_> {
     }
 
     fn expr(&self, e: &Expr) -> Code {
+        Ok(self.term(e)?.0)
+    }
+
+    /// The code of an expression with as few brackets as a person would
+    /// write, and how tightly it binds (see [`Tight`]): `100 - 100 * G2 / F2`.
+    fn term(&self, e: &Expr) -> Result<(String, Tight), String> {
+        use Tight::*;
+        // An operand in brackets when it binds more loosely than needed.
+        let at = |(code, tight): (String, Tight), need: Tight| {
+            if tight < need {
+                format!("({code})")
+            } else {
+                code
+            }
+        };
         Ok(match e {
-            Expr::Var(i) => self.column(*i)?,
-            Expr::Const(c) => number(*c),
+            Expr::Var(i) => (self.column(*i)?, Atom),
+            Expr::Const(c) if *c < 0.0 => (format!("-{}", number(-c)), Negated),
+            Expr::Const(c) => (number(*c), Atom),
             Expr::Param(_) => return Err("it has a constant fitted on each part".into()),
             Expr::Unary(op, a) => {
-                let a = self.expr(a)?;
+                let a = self.term(a)?;
                 match (op, self.target) {
-                    (UnaryOp::Neg, _) => format!("(-{a})"),
-                    (UnaryOp::Square, Target::Sql) => format!("({a} * {a})"),
-                    (UnaryOp::Square, Target::Python) => format!("({a} ** 2)"),
-                    (UnaryOp::Square, Target::Excel) => format!("({a}^2)"),
-                    (op, _) => format!("{}({a})", self.function(*op)?),
+                    (UnaryOp::Neg, _) => (format!("-{}", at(a, Atom)), Negated),
+                    (UnaryOp::Square, Target::Sql) => {
+                        let a = at(a, Atom);
+                        (format!("{a} * {a}"), Product)
+                    }
+                    (UnaryOp::Square, Target::Python) => (format!("{} ** 2", at(a, Atom)), Power),
+                    (UnaryOp::Square, Target::Excel) => (format!("{}^2", at(a, Atom)), Power),
+                    (op, _) => (format!("{}({})", self.function(*op)?, a.0), Atom),
                 }
             }
+            // `a + -2` is written `a - 2`, and `a - -2` is `a + 2`.
+            Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) if matches!(**b, Expr::Const(c) if c < 0.0) =>
+            {
+                let Expr::Const(c) = **b else { unreachable!() };
+                let sign = if *op == BinaryOp::Add { "-" } else { "+" };
+                (
+                    format!("{} {sign} {}", at(self.term(a)?, Sum), number(-c)),
+                    Sum,
+                )
+            }
             Expr::Binary(op, a, b) => {
-                let (a, b) = (self.expr(a)?, self.expr(b)?);
+                let (a, b) = (self.term(a)?, self.term(b)?);
+                // A right operand that is negated keeps its brackets: `a - (-b)`.
+                let right = |b: (String, Tight), need: Tight| {
+                    if b.1 == Negated {
+                        format!("({})", b.0)
+                    } else {
+                        at(b, need)
+                    }
+                };
                 match (op, self.target) {
-                    (BinaryOp::Add, _) => format!("({a} + {b})"),
-                    (BinaryOp::Sub, _) => format!("({a} - {b})"),
-                    (BinaryOp::Mul, _) => format!("({a} * {b})"),
+                    (BinaryOp::Add, _) => (format!("{} + {}", at(a, Sum), right(b, Sum)), Sum),
+                    (BinaryOp::Sub, _) => (format!("{} - {}", at(a, Sum), right(b, Product)), Sum),
+                    (BinaryOp::Mul, _) => (
+                        format!("{} * {}", at(a, Product), right(b, Product)),
+                        Product,
+                    ),
                     // `1.0 *` keeps SQL from dividing whole numbers as such.
-                    (BinaryOp::Div, Target::Sql) => format!("({a} * 1.0 / {b})"),
-                    (BinaryOp::Div, _) => format!("({a} / {b})"),
-                    (BinaryOp::Pow, Target::Sql) => format!("POWER({a}, {b})"),
-                    (BinaryOp::Pow, Target::Python) => format!("({a} ** {b})"),
-                    (BinaryOp::Pow, Target::Excel) => format!("({a}^{b})"),
-                    (BinaryOp::IntDiv, Target::Sql) => format!("FLOOR({a} * 1.0 / {b})"),
-                    (BinaryOp::IntDiv, Target::Python) => format!("np.floor({a} / {b})"),
-                    (BinaryOp::IntDiv, Target::Excel) => format!("INT({a} / {b})"),
+                    (BinaryOp::Div, Target::Sql) => (
+                        format!("{} * 1.0 / {}", at(a, Product), right(b, Negated)),
+                        Product,
+                    ),
+                    (BinaryOp::Div, _) => (
+                        format!("{} / {}", at(a, Product), right(b, Negated)),
+                        Product,
+                    ),
+                    (BinaryOp::Pow, Target::Sql) => (format!("POWER({}, {})", a.0, b.0), Atom),
+                    (BinaryOp::Pow, Target::Python) => {
+                        (format!("{} ** {}", at(a, Atom), right(b, Atom)), Power)
+                    }
+                    (BinaryOp::Pow, Target::Excel) => {
+                        (format!("{}^{}", at(a, Atom), right(b, Atom)), Power)
+                    }
+                    (BinaryOp::IntDiv, Target::Sql) => (
+                        format!("FLOOR({} * 1.0 / {})", at(a, Product), right(b, Negated)),
+                        Atom,
+                    ),
+                    (BinaryOp::IntDiv, Target::Python) => (
+                        format!("np.floor({} / {})", at(a, Product), right(b, Negated)),
+                        Atom,
+                    ),
+                    (BinaryOp::IntDiv, Target::Excel) => (
+                        format!("INT({} / {})", at(a, Product), right(b, Negated)),
+                        Atom,
+                    ),
                     // The remainder has the sign of the divisor, as in Regrex.
                     (BinaryOp::Mod, Target::Sql) => {
-                        format!("({a} - {b} * FLOOR({a} * 1.0 / {b}))")
+                        let (a, b) = (at(a, Atom), at(b, Atom));
+                        (format!("({a} - {b} * FLOOR({a} * 1.0 / {b}))"), Atom)
                     }
-                    (BinaryOp::Mod, Target::Python) => format!("np.mod({a}, {b})"),
-                    (BinaryOp::Mod, Target::Excel) => format!("MOD({a}, {b})"),
+                    (BinaryOp::Mod, Target::Python) => (format!("np.mod({}, {})", a.0, b.0), Atom),
+                    (BinaryOp::Mod, Target::Excel) => (format!("MOD({}, {})", a.0, b.0), Atom),
                     (op, _) => return Err(format!("it uses {op:?}, which cannot be exported yet")),
                 }
             }
@@ -361,11 +423,56 @@ impl Writer<'_> {
         };
         // The column as the file names it, unit included (`net (EUR)`).
         let header = &self.loaded.header[position];
+        // Cells such as `21 %`, `$1,234.50` or `(396.83)` are numbers to
+        // Regrex but text to the code: Python reads them with `_number`.
+        let category = self.table.labels.get(i).is_some_and(Option::is_some);
+        if let Some(example) = (!category)
+            .then(|| self.written_as_text(position))
+            .flatten()
+        {
+            return match self.target {
+                Target::Python if self.comma_decimal() => {
+                    Ok(format!("_number(df[{}], \",\")", py_string(header)))
+                }
+                Target::Python => Ok(format!("_number(df[{}])", py_string(header))),
+                Target::Sql | Target::Excel => Err(format!(
+                    "{name} is written as text, such as {example:?}: convert it to numbers first"
+                )),
+            };
+        }
         Ok(match self.target {
             Target::Sql => sql_name(header),
             Target::Python => format!("df[{}]", py_string(header)),
             Target::Excel => format!("{}2", column_letters(position)),
         })
+    }
+
+    /// The first cell of the column at `position` that is not a plain
+    /// number (`21 %`, `1,234.5`), if any: code reading the file sees text.
+    /// A spreadsheet reads `1.234,5` and `2,50` as numbers in the user's
+    /// language, so only other signs (`%`, `$`, brackets) count there.
+    fn written_as_text(&self, position: usize) -> Option<&str> {
+        let rows = &self.loaded.rows;
+        let plain = |c: &str| match self.target {
+            Target::Excel => {
+                c.chars()
+                    .all(|ch| ch.is_ascii_digit() || "+-.,eE".contains(ch))
+                    && !c.ends_with('-')
+                    && crate::parse_number_with(c, false).is_some()
+            }
+            Target::Sql | Target::Python => c.parse::<f64>().is_ok(),
+        };
+        (0..rows.len())
+            .map(|r| rows.cell(r, position).trim())
+            .find(|c| !crate::cells::is_missing(c) && !plain(c))
+    }
+
+    /// Whether the file writes decimals with a comma (`1,5`).
+    fn comma_decimal(&self) -> bool {
+        self.loaded
+            .rows
+            .iter()
+            .any(|r| r.iter().any(crate::clearly_decimal_comma))
     }
 
     /// A column of numbers followed by a unit (`24.1 km`), read as the
@@ -515,6 +622,8 @@ impl Writer<'_> {
         let scale = number(10f64.powi(d as i32));
         let mut note = (rounding.rules.len() > 1)
             .then(|| format!("{}; only the first rule is written", rounding.text));
+        // Multiplied or divided below, so a sum needs its brackets.
+        let x = bracketed(code);
         let code = match rounding.rules.first() {
             None | Some(Rule::Round) => self.round(code, d),
             Some(Rule::Within(_)) => {
@@ -524,30 +633,55 @@ impl Writer<'_> {
             // The product is rounded to 6 decimals first, so that 7.12 * 100
             // = 711.9999999 still gives 712 (Regrex allows the same slack).
             Some(Rule::Floor) => match self.target {
-                Target::Sql => format!("(FLOOR(ROUND({code} * {scale}, 6)) / {scale})"),
-                Target::Python => format!("(np.floor(np.round({code} * {scale}, 6)) / {scale})"),
-                Target::Excel => format!("(INT(ROUND({code} * {scale}, 6)) / {scale})"),
+                Target::Sql => format!("(FLOOR(ROUND({x} * {scale}, 6)) / {scale})"),
+                Target::Python => format!("(np.floor(np.round({x} * {scale}, 6)) / {scale})"),
+                Target::Excel => format!("(INT(ROUND({x} * {scale}, 6)) / {scale})"),
             },
             Some(Rule::Ceil) => match self.target {
-                Target::Sql => format!("(CEIL(ROUND({code} * {scale}, 6)) / {scale})"),
-                Target::Python => format!("(np.ceil(np.round({code} * {scale}, 6)) / {scale})"),
-                Target::Excel => format!("(-INT(-ROUND({code} * {scale}, 6)) / {scale})"),
+                Target::Sql => format!("(CEIL(ROUND({x} * {scale}, 6)) / {scale})"),
+                Target::Python => format!("(np.ceil(np.round({x} * {scale}, 6)) / {scale})"),
+                Target::Excel => format!("(-INT(-ROUND({x} * {scale}, 6)) / {scale})"),
             },
             Some(Rule::Truncate) => match self.target {
-                Target::Sql => format!("(TRUNC(ROUND({code} * {scale}, 6)) / {scale})"),
-                Target::Python => format!("(np.trunc(np.round({code} * {scale}, 6)) / {scale})"),
+                Target::Sql => format!("(TRUNC(ROUND({x} * {scale}, 6)) / {scale})"),
+                Target::Python => format!("(np.trunc(np.round({x} * {scale}, 6)) / {scale})"),
                 Target::Excel => format!("TRUNC(ROUND({code}, {}), {d})", d + 6),
             },
             Some(Rule::Step(step)) => {
                 let s = number(*step);
                 match self.target {
-                    Target::Sql => format!("(ROUND({code} / {s}) * {s})"),
-                    Target::Python => format!("(np.vectorize(round)({code} / {s}) * {s})"),
-                    Target::Excel => format!("(ROUND({code} / {s}, 0) * {s})"),
+                    Target::Sql => format!("(ROUND({x} / {s}) * {s})"),
+                    Target::Python => format!("(np.vectorize(round)({x} / {s}) * {s})"),
+                    Target::Excel => format!("(ROUND({x} / {s}, 0) * {s})"),
                 }
             }
         };
         (code, note)
+    }
+}
+
+/// How tightly a piece of code binds, loosest first: a sum must be put in
+/// brackets to be multiplied, a product to be divided by.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tight {
+    Sum,
+    Product,
+    /// `-x`: Excel reads `-x^2` as `(-x)^2`, so a power of it keeps brackets.
+    Negated,
+    Power,
+    /// A column, a number or a function call.
+    Atom,
+}
+
+/// Code put in brackets unless it is a single name, number or cell.
+fn bracketed(code: &str) -> String {
+    let single = code
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_.\"'[]$".contains(c));
+    if single {
+        code.to_string()
+    } else {
+        format!("({code})")
     }
 }
 
@@ -564,6 +698,26 @@ fn number(v: f64) -> String {
         text
     }
 }
+
+/// Reads cells written as text the way Regrex reads them: `21 %` is 0.21,
+/// `(396.83)` and `123.45-` are negative, currency signs, units and
+/// thousands separators are left out.
+const PY_NUMBER: &str = r#"def _number(column, decimal="."):
+    """Numbers written as text, as Regrex reads them: 21 %, $1,234.50, (396.83), 123.45-."""
+    text = column.astype(str).str.strip()
+    negative = text.str.match(r"^\(.*\)$") | text.str.startswith("-") | text.str.endswith("-")
+    percent = text.str.endswith("%")
+    digits = text.str.replace(r"[^0-9.,]", "", regex=True)
+    if decimal == ",":
+        digits = digits.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    else:
+        digits = digits.str.replace(",", "", regex=False)
+    value = pd.to_numeric(digits, errors="coerce")
+    value = value.where(~negative, -value)
+    return value.where(~percent, value / 100)
+
+
+"#;
 
 fn sql_name(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -670,25 +824,35 @@ mod tests {
             ),
             (
                 "abs(x - 2)",
-                "ABS((\"x\" - 2))",
-                "np.abs((df[\"x\"] - 2))",
-                "ABS((B2 - 2))",
+                "ABS(\"x\" - 2)",
+                "np.abs(df[\"x\"] - 2)",
+                "ABS(B2 - 2)",
             ),
-            (
-                "x^1.5",
-                "POWER(\"x\", 1.5)",
-                "(df[\"x\"] ** 1.5)",
-                "(B2^1.5)",
-            ),
+            ("x^1.5", "POWER(\"x\", 1.5)", "df[\"x\"] ** 1.5", "B2^1.5"),
             ("sqrt(x)", "SQRT(\"x\")", "np.sqrt(df[\"x\"])", "SQRT(B2)"),
             ("log(x)", "LN(\"x\")", "np.log(df[\"x\"])", "LN(B2)"),
+            ("exp(-x)", "EXP(-\"x\")", "np.exp(-df[\"x\"])", "EXP(-B2)"),
+            ("x^2", "POWER(\"x\", 2)", "df[\"x\"] ** 2", "B2^2"),
+            // Brackets only where a person would write them.
             (
-                "exp(-x)",
-                "EXP((-\"x\"))",
-                "np.exp((-df[\"x\"]))",
-                "EXP((-B2))",
+                "100 - 100 * y / x",
+                "100 - 100 * \"y\" * 1.0 / \"x\"",
+                "100 - 100 * df[\"y\"] / df[\"x\"]",
+                "100 - 100 * C2 / B2",
             ),
-            ("x^2", "POWER(\"x\", 2)", "(df[\"x\"] ** 2)", "(B2^2)"),
+            (
+                "(x + y) * 2 - (x - y)",
+                "(\"x\" + \"y\") * 2 - (\"x\" - \"y\")",
+                "(df[\"x\"] + df[\"y\"]) * 2 - (df[\"x\"] - df[\"y\"])",
+                "(B2 + C2) * 2 - (B2 - C2)",
+            ),
+            (
+                "x / (y * 2)",
+                "\"x\" * 1.0 / (\"y\" * 2)",
+                "df[\"x\"] / (df[\"y\"] * 2)",
+                "B2 / (C2 * 2)",
+            ),
+            ("(-x)^2", "POWER(-\"x\", 2)", "(-df[\"x\"]) ** 2", "(-B2)^2"),
         ];
         for (formula, sql, python, excel) in cases {
             assert_eq!(code(formula, Target::Sql), sql, "{formula}");
@@ -747,6 +911,53 @@ mod tests {
             export(&l, &[derived_on(&l, "2 * weight")], Target::Python)[0]
                 .code
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn numbers_written_as_text_are_read_in_python_and_left_out_elsewhere() {
+        let l = crate::load_bytes(
+            "p.csv",
+            b"net,rate,vat\n100,21 %,21\n200,10 %,20\n50,4 %,2\n",
+            None,
+        )
+        .unwrap();
+        let d = derived_on(&l, "net * rate");
+        let python = &export(&l, std::slice::from_ref(&d), Target::Python)[0];
+        assert!(
+            python
+                .code
+                .as_deref()
+                .unwrap()
+                .contains("_number(df[\"rate\"])"),
+            "{python:?}"
+        );
+        let text = render(std::slice::from_ref(python), Target::Python, "p");
+        assert!(
+            text.contains("def _number(") && text.contains("import pandas as pd"),
+            "{text}"
+        );
+        let sql = &export(&l, std::slice::from_ref(&d), Target::Sql)[0];
+        assert!(sql
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("rate is written as text, such as \"21 %\""));
+        // A spreadsheet reads 2,5 as a number in a language with a decimal comma.
+        let l =
+            crate::load_bytes("c.csv", b"a;b;c\n1,5;2;3,5\n2,5;1;3,5\n0,5;4;4,5\n", None).unwrap();
+        let d = derived_on(&l, "a + b");
+        assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
+            .code
+            .is_some());
+        let python = &export(&l, &[d], Target::Python)[0];
+        assert!(
+            python
+                .code
+                .as_deref()
+                .unwrap()
+                .contains("_number(df[\"a\"], \",\")"),
+            "{python:?}"
         );
     }
 

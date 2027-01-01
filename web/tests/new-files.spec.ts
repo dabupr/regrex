@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
 const open = (page: import("@playwright/test").Page, name: string, text: string | Buffer) =>
@@ -61,6 +62,11 @@ test("your own formula reads a column written in another case, and says when a n
   await page.locator("#own-formula").fill("product * 2");
   await page.locator("#own-formula").press("Enter");
   await expect(page.locator("#own-result")).toContainText("product is a text column");
+  await page.locator("#own-formula").fill("product * wieght");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result")).toContainText("product is a text column");
+  await expect(page.locator("#own-result")).toContainText("wieght (did you mean weight?)");
+  await expect(page.locator("#own-result")).toContainText("uses no column");
 });
 
 test("cells pasted without their header row keep the first row as data", async ({ page }) => {
@@ -84,4 +90,158 @@ test("the suspicious rows CSV writes the reasons as sentences", async ({ page })
   const csv = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
   expect(csv).toContain("the formula gives 89.3. It also breaks net");
   expect(csv).not.toContain("; It also");
+});
+
+test("your own formula does not point to the search's suspicious rows", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("vat");
+  await page.locator("#own-formula").fill("net * 0.21");
+  await page.locator("#own-formula").press("Enter");
+  await expect(page.locator("#own-result .partial-note")).toContainText("each one is listed below.");
+  await expect(page.locator("#own-result")).not.toContainText("under Suspicious rows");
+});
+
+test("starting the search from the keyboard puts the focus on Stop", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#stop")).toBeFocused();
+  await expect(page.locator("#results-title")).toBeFocused({ timeout: 45_000 });
+});
+
+test("a file opened during a search replaces it, without the old results", async ({ page }) => {
+  await page.goto("./");
+  await page.getByRole("button", { name: /Try an example/ }).click();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#progress")).toBeVisible();
+  await open(page, "other.csv", `a,b,c\n${Array.from({ length: 20 }, (_, i) => `${i},${i % 7},${i + (i % 7)}`).join("\n")}\n`);
+  await expect(page.locator("#file-name")).toHaveText("other.csv");
+  await page.waitForTimeout(3000);
+  await expect(page.locator("#results")).toBeHidden();
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="c"]')).toContainText("c = a + b", { timeout: 45_000 });
+  await expect(page.locator('article[data-column="vat"]')).toHaveCount(0);
+});
+
+test("with many formulas the dependency graph starts closed", async ({ page }) => {
+  await page.goto("./");
+  // Products of pairs of six columns: none is a sum of the others.
+  const pairs = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [0, 4], [1, 4], [2, 4], [3, 5], [4, 5], [0, 5]];
+  const header = [...Array.from({ length: 6 }, (_, i) => `x${i}`), ...pairs.map(([a, b]) => `x${a}_x${b}`)];
+  const rows = Array.from({ length: 40 }, (_, r) => {
+    const x = [7, 11, 13, 17, 19, 23].map((m, i) => ((r * m) % (29 + i)) + 2);
+    return [...x, ...pairs.map(([a, b]) => x[a] * x[b])].join(",");
+  });
+  await open(page, "many.csv", `${header.join(",")}\n${rows.join("\n")}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.getByRole("button", { name: "Download JSON" })).toBeEnabled({ timeout: 45_000 });
+  await expect(page.locator("#graph")).toBeVisible();
+  await expect(page.locator("#graph")).not.toHaveAttribute("open", "");
+});
+
+test("two files dropped together are opened with their rows matched", async ({ page }) => {
+  await page.goto("./");
+  const data = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    const orders = ["order,sku,qty", ...Array.from({ length: 20 }, (_, i) => `${i},S${(i % 4) + 1},${(i % 5) + 1}`)].join("\n");
+    dt.items.add(new File([orders + "\n"], "orders.csv", { type: "text/csv" }));
+    dt.items.add(new File(["sku,price\nS1,2.5\nS2,5\nS3,7.5\nS4,10\n"], "products.csv", { type: "text/csv" }));
+    return dt;
+  });
+  await page.dispatchEvent("#drop", "drop", { dataTransfer: data });
+  await expect(page.locator("#file-name")).toHaveText("orders.csv");
+  await expect(page.locator("#joined")).toContainText("Matched 20 of 20 rows with products.csv on sku");
+});
+
+test("a file the page cannot read says how to turn it into one it can", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "budget.numbers", "x");
+  await expect(page.getByRole("alert")).toContainText("In Numbers, choose File › Export To › CSV or Excel.");
+  await open(page, "old.xls", Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...Array(600).fill(7)]));
+  await expect(page.getByRole("alert")).toContainText("save it again as .xlsx or CSV");
+});
+
+test("why a formula is only likely says first what keeps it from sure", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 40 }, (_, i) => `${(i % 9) + 1},${(i * 13) % 50 + 3},${((i % 9) + 1) * ((i * 13) % 50 + 3)}`).join("\n");
+  await open(page, "lines.csv", `qty,price,total\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await page.locator(".confidence-badge", { hasText: "likely" }).first().click({ timeout: 45_000 });
+  await expect(page.locator(".confidence-why").first()).toHaveText(/^Why likely: only 40 rows \(sure takes 50\); holds on all 40 rows/);
+});
+
+test("with no formula found, the page says which settings could still find one", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 60 }, (_, i) => `${(i * 37) % 101},${(i * 53) % 97},${(i * 71) % 89}`).join("\n");
+  await open(page, "random.csv", `a,b,c\n${rows}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".nothing-tips")).toContainText("How hard to search › Deep", { timeout: 45_000 });
+  await page.getByRole("button", { name: "Open the search settings" }).click();
+  await expect(page.locator("#settings")).toHaveAttribute("open", "");
+});
+
+test("the tab's title names the file and what the search found", async ({ page }) => {
+  await page.goto("./");
+  const start = await page.title();
+  const rows = Array.from({ length: 30 }, (_, i) => `${(i % 9) + 1},${(i * 13) % 50 + 3},${((i % 9) + 1) * ((i * 13) % 50 + 3)}`).join("\n");
+  await open(page, "lines.csv", `qty,price,total\n${rows}\n`);
+  await expect(page).toHaveTitle("lines.csv – Regrex");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page).toHaveTitle("1 formula · lines.csv – Regrex", { timeout: 45_000 });
+  await page.goBack();
+  await expect(page).toHaveTitle(start);
+  await page.goForward();
+  await expect(page).toHaveTitle("1 formula · lines.csv – Regrex");
+});
+
+test("a blank file, a single numeric column and a single row each say what is missing", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "blank.csv", "\n\n  \n");
+  await expect(page.getByRole("alert")).toContainText("The file is empty.");
+  await open(page, "one.csv", "price,name\n" + Array.from({ length: 30 }, (_, i) => `${i * 3},${["ann", "bob", "cy"][i % 3]}`).join("\n") + "\n");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".one-column")).toContainText("only one numeric column, price", { timeout: 45_000 });
+  await page.goBack();
+  await open(page, "row.csv", "a,b\n1,2\n");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator(".few-rows")).toContainText("The file has only 1 row.", { timeout: 45_000 });
+});
+
+test("a database opens on its first table with two numeric columns, not on a list of customers", async ({ page }) => {
+  await page.goto("./");
+  // customers has only an ID for numbers; orders has qty, price and total.
+  await page.locator("#file").setInputFiles(fileURLToPath(new URL("fixtures/tables.sqlite", import.meta.url)));
+  await expect(page.locator("#sheet")).toHaveValue("orders");
+  await expect(page.locator("#file-summary")).toHaveText("40 rows, 3 numeric columns");
+});
+
+test("a pasted link, or ?url= in the address, downloads the file and opens it", async ({ page }) => {
+  const csv = "qty,price,total\n" + Array.from({ length: 30 }, (_, i) => `${(i % 9) + 1},${i + 2},${((i % 9) + 1) * (i + 2)}`).join("\n") + "\n";
+  await page.route("https://data.example.org/**", (route) =>
+    route.request().url().endsWith("page")
+      ? route.fulfill({ status: 200, contentType: "text/html", body: "<!DOCTYPE html><html><body>hi</body></html>" })
+      : route.request().url().endsWith("missing.csv")
+        ? route.fulfill({ status: 404, body: "" })
+        : route.fulfill({ status: 200, contentType: "text/csv", headers: { "access-control-allow-origin": "*" }, body: csv }),
+  );
+  const paste = (text: string) =>
+    page.evaluate((text) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      document.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true }));
+    }, text);
+  await page.goto("./");
+  await paste("https://data.example.org/shop/orders.csv");
+  await expect(page.locator("#file-name")).toHaveText("orders.csv");
+  await expect(page.locator("#file-summary")).toHaveText("30 rows, 3 numeric columns");
+  await page.goBack();
+  await paste("https://data.example.org/missing.csv");
+  await expect(page.getByRole("alert")).toContainText("Could not download missing.csv: the server answered 404");
+  await paste("https://data.example.org/a/page");
+  await expect(page.getByRole("alert")).toContainText("This link is a web page, not a data file.");
+  await page.goto("./?url=" + encodeURIComponent("https://data.example.org/sales.csv"));
+  await expect(page.locator("#file-name")).toHaveText("sales.csv");
 });

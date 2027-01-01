@@ -453,7 +453,13 @@ type Parsed = (Vec<String>, TextRows, Vec<String>);
 /// that were left out (a title, a date, blank rows: see [`sheet_header_row`]).
 fn read_spreadsheet(bytes: &[u8], sheet: Option<&str>) -> Result<(Parsed, usize), LoadError> {
     let mut workbook: Sheets<_> = open_workbook_auto_from_rs(Cursor::new(bytes))
-        .map_err(|e| err(format!("cannot open the spreadsheet: {e}")))?;
+        .map_err(|e| {
+            err(format!(
+                "cannot open the spreadsheet ({e}). It may be damaged, protected with a password, \
+                 or not really a spreadsheet: open it in your spreadsheet program and save it again \
+                 as .xlsx or CSV"
+            ))
+        })?;
     let sheets = workbook.sheet_names().to_vec();
     let name = match sheet {
         Some(s) => pick_sheet(&sheets, s, "sheet", "the workbook")?,
@@ -688,7 +694,7 @@ fn without_group_spaces(s: &str) -> Option<String> {
 }
 
 /// Whether a cell can only be read with a decimal comma (`1,5`, `0,25`).
-fn clearly_decimal_comma(s: &str) -> bool {
+pub(crate) fn clearly_decimal_comma(s: &str) -> bool {
     let s = s.trim();
     s.matches(',').count() == 1
         && !s.contains('.')
