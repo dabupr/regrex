@@ -1375,7 +1375,10 @@ mod tests {
         let d = derived_on(&l, "mass / volume");
         let e = &export(&l, std::slice::from_ref(&d), Target::Python)[0];
         let code = e.code.as_deref().unwrap();
-        assert!(code.contains("pd.to_numeric(df[\"mass (g)\"].astype(str).str.split("), "{code}");
+        assert!(
+            code.contains("pd.to_numeric(df[\"mass (g)\"].astype(str).str.split("),
+            "{code}"
+        );
         assert!(!code.contains("_number("), "{code}");
     }
 

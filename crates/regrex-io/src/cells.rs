@@ -176,6 +176,36 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
 
+    // Whole numbers and fractions, as inches and recipes write them:
+    // `8 1/4`, `3/8`, `12`. Only when some cell has a fraction, and not for
+    // dates (`1/4` alone in every cell is read as a fraction only when no
+    // cell has more than one slash).
+    if cells
+        .iter()
+        .any(|s| s.contains('/') && parse_mixed(s).is_some())
+        && reads_enough(&|s| parse_mixed(s).is_some())
+    {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| if is_missing(s) { None } else { parse_mixed(s) })
+            .collect();
+        // Halves to sixteenths need 1 to 4 decimals; thirds never end.
+        let decimals = (0u32..=4).find(|&d| {
+            let scale = 10f64.powi(d as i32);
+            values
+                .iter()
+                .flatten()
+                .all(|v| ((v * scale) - (v * scale).round()).abs() < 1e-9)
+        });
+        return Some(Reading {
+            values,
+            decimals,
+            unit_text: None,
+            note: "fractions as decimals (8 1/4 = 8.25)".into(),
+            timestamp: false,
+        });
+    }
+
     // Measurements with their uncertainty, as lab sheets write them:
     // `12.34 ± 0.01`, `12.34 +/- 0.01`, `12.34(±0.01)`. The value is read,
     // the uncertainty left out.
@@ -634,6 +664,47 @@ fn strip_meridiem(s: &str) -> (&str, Option<bool>) {
     (s, None)
 }
 
+/// `8 1/4`, `3/8`, `-1 1/2` or a whole number: its value. The fraction is
+/// proper (`3/8`, not `9/8` next to a whole number) and its denominator
+/// at most 64.
+fn parse_mixed(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let (sign, s) = match s.strip_prefix(['-', '\u{2212}']) {
+        Some(rest) => (-1.0, rest.trim_start()),
+        None => (1.0, s),
+    };
+    let digits = |t: &str| !t.is_empty() && t.len() <= 6 && t.bytes().all(|b| b.is_ascii_digit());
+    let fraction = |t: &str| -> Option<(f64, f64)> {
+        let (n, d) = t.split_once('/')?;
+        if !digits(n) || !digits(d) {
+            return None;
+        }
+        let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
+        (2.0..=64.0).contains(&d).then_some((n, d))
+    };
+    let value = match s.split_once(' ') {
+        Some((whole, rest)) => {
+            let (n, d) = fraction(rest.trim())?;
+            if !digits(whole) || n >= d {
+                return None;
+            }
+            whole.parse::<f64>().ok()? + n / d
+        }
+        // Proper only (`3/8`), so that days and months (`25/12`) and
+        // scores (`17/20` stays a ratio) are not read as fractions.
+        None if s.contains('/') => {
+            let (n, d) = fraction(s)?;
+            if n >= d || ![2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 3.0].contains(&d) {
+                return None;
+            }
+            n / d
+        }
+        None if digits(s) => s.parse().ok()?,
+        None => return None,
+    };
+    Some(sign * value)
+}
+
 /// `12.34 ± 0.01` (or `+/-`, `+-`, in brackets or not): the value and its
 /// decimals.
 fn parse_plus_minus(s: &str) -> Option<(f64, usize)> {
@@ -865,6 +936,17 @@ mod tests {
         assert_eq!(parse_plus_minus("12.3+/-0.05"), Some((12.3, 1)));
         assert_eq!(parse_plus_minus("-4 (± 1)"), Some((-4.0, 0)));
         assert_eq!(parse_plus_minus("12.34"), None);
+        assert_eq!(parse_mixed("8 1/4"), Some(8.25));
+        assert_eq!(parse_mixed("3/8"), Some(0.375));
+        assert_eq!(parse_mixed("12"), Some(12.0));
+        assert_eq!(parse_mixed("-1 1/2"), Some(-1.5));
+        assert_eq!(parse_mixed("1 9/8"), None);
+        assert_eq!(parse_mixed("1/4/2024"), None);
+        assert_eq!(parse_mixed("25/12"), None);
+        assert_eq!(parse_mixed("17/20"), None);
+        let r = read(&["8 1/4", "8", "32 1/2", "3/8"]).unwrap();
+        assert_eq!(r.note, "fractions as decimals (8 1/4 = 8.25)");
+        assert_eq!(r.decimals, Some(3));
         assert_eq!(parse_plus_minus("a ± b"), None);
         let minutes = |s: &str| parse_stamp(s, false).and_then(|s| s.minutes);
         assert_eq!(minutes("8:15 AM"), Some(495.0));
