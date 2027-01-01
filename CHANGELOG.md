@@ -93,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A copy of a column in other units (`kelvin = celsius + 273.15`) is looked up in the library like any formula: `kelvin: known formula: Celsius to kelvin` in the report, `known` in the JSON ([#583](https://github.com/dabupr/regrex/issues/583)).
+- Python: a column of durations that are all whole days (`end - start` of two dates, polars `pl.duration(days=...)`) is read as days, as `7 days` in a file, not as minutes (`dur = 1440 * days`) ([#591](https://github.com/dabupr/regrex/issues/591)).
+- The larger or smaller of two formulas is found: when a second formula fits the rows that break the main one and no column tells them apart, `max` and `min` of the two are checked on every row. A courier's billable weight is now `billable_kg = max(weight_kg, 0.0002 * volume_cm3)   60/60 rows`, where the scan found nothing; and a gap `a - b` on 229 of 240 rows with `b - a` on the others is `gap = abs(a - b)   240/240 rows` ([#595](https://github.com/dabupr/regrex/issues/595)).
+- A rise that stops at a cap is written as one: `bonus = min(0.05 * sales, 500)`, not `0.05 * sales - 0.05 * max(sales - 10000, 0)` ([#596](https://github.com/dabupr/regrex/issues/596)).
 - A loan's payment over a number of years paid monthly is found: `monthly_payment = principal * annual_rate / 12 / (1 - (1 + annual_rate / 12)^(-(12 * years)))` ([#584](https://github.com/dabupr/regrex/issues/584)).
 
 - The interest of a loan is found as a share of the balance the month before, `Interest = 0.05 / 12 * previous Balance`, instead of a fitted curve of the balance and the month; a formula with fitted constants also gives way to a link to the rows before that holds as often, such as `Balance = previous Balance - Principal` ([#567](https://github.com/dabupr/regrex/issues/567)).
