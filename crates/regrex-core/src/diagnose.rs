@@ -483,6 +483,11 @@ impl Checker<'_> {
                         "did not take the remainder of the division by {}",
                         self.text(dropped)
                     ),
+                    BinaryOp::Max | BinaryOp::Min => format!(
+                        "took {} without comparing it with {}",
+                        self.text(kept),
+                        self.text(dropped)
+                    ),
                     BinaryOp::Pow => match dropped {
                         Expr::Const(c) if *c == 2.0 => {
                             format!("left out the square of {}", self.text(kept))
@@ -522,6 +527,8 @@ impl Checker<'_> {
                     BinaryOp::Mul => Some(BinaryOp::Div),
                     BinaryOp::Div => Some(BinaryOp::Mul),
                     BinaryOp::IntDiv => Some(BinaryOp::Div),
+                    BinaryOp::Max => Some(BinaryOp::Min),
+                    BinaryOp::Min => Some(BinaryOp::Max),
                     BinaryOp::Pow | BinaryOp::Mod => None,
                 };
                 if let Some(other) = other {
