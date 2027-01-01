@@ -1045,7 +1045,7 @@ fn as_written(table: &Table, c: usize, value: f64) -> f64 {
 /// The formulas of `derived` to list, each with the other forms of its
 /// relation (see [`regrex_core::same_relations`]), by index in `derived`.
 pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<EquivalentJson>)> {
-    let same = regrex_core::same_relations(table, derived);
+    let same = shown_relations(table, derived);
     (0..derived.len())
         .filter(|&i| same[i].is_none())
         .map(|i| {
@@ -1060,6 +1060,35 @@ pub fn relations(table: &Table, derived: &[DerivedColumn]) -> Vec<(usize, Vec<Eq
             (i, forms)
         })
         .collect()
+}
+
+/// [`regrex_core::same_relations`], with each relation shown in a form
+/// that is a well-known formula when one of its forms is: `bmi = w / h^2`
+/// (body mass index), not `w = bmi * h^2`, which is simpler to write (#549).
+pub fn shown_relations(table: &Table, derived: &[DerivedColumn]) -> Vec<Option<usize>> {
+    let mut same = regrex_core::same_relations(table, derived);
+    let known: Vec<bool> = (0..derived.len())
+        .map(|i| {
+            let in_a_group = same[i].is_some() || same.contains(&Some(i));
+            in_a_group && known_column(table, &derived[i]).is_some()
+        })
+        .collect();
+    for i in 0..derived.len() {
+        if same[i].is_some() || known[i] {
+            continue;
+        }
+        let Some(j) = (0..derived.len()).find(|&j| same[j] == Some(i) && known[j]) else {
+            continue;
+        };
+        for s in same.iter_mut() {
+            if *s == Some(i) {
+                *s = Some(j);
+            }
+        }
+        same[j] = None;
+        same[i] = Some(j);
+    }
+    same
 }
 
 /// Formula `i` solved for each of its inputs that has empty cells and no

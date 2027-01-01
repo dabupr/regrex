@@ -1243,7 +1243,7 @@ fn tighter_constants(
     let mut constants = Vec::new();
     collect_constants(formula, &mut constants);
     let mut best: Option<(Expr, Vec<usize>)> = None;
-    for c in constants {
+    for &c in &constants {
         if c == 0.0 || c.fract() == 0.0 || (2.0 * c).fract() == 0.0 {
             continue;
         }
@@ -1259,6 +1259,33 @@ fn tighter_constants(
             let to_beat = best.as_ref().map_or(matched.len(), |b| b.1.len());
             if m.len() > to_beat {
                 best = Some((candidate, m));
+            }
+        }
+    }
+    // Constants that were made together are rounded together: `-0.10003 *
+    // price * (member - 9.997)` is `-0.1 * price * (member - 10)`, which
+    // neither constant gives alone (#552).
+    if constants.len() >= 2 {
+        for digits in 1..=8 {
+            let mut candidate = formula.clone();
+            for &c in &constants {
+                if c == 0.0 || c.fract() == 0.0 || (2.0 * c).fract() == 0.0 {
+                    continue;
+                }
+                let scale = 10f64.powi(digits - 1 - c.abs().log10().floor() as i32);
+                let rounded = (c * scale).round() / scale;
+                if rounded != 0.0 {
+                    candidate = replace_constant(&candidate, c, rounded);
+                }
+            }
+            if candidate == *formula {
+                continue;
+            }
+            let m = matching_rows(&candidate, table, rows, y, &tolerance);
+            let to_beat = best.as_ref().map_or(matched.len(), |b| b.1.len());
+            if m.len() > to_beat {
+                best = Some((candidate, m));
+                break;
             }
         }
     }

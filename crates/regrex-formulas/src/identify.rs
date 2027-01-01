@@ -62,6 +62,17 @@ impl Match<'_> {
     }
 }
 
+impl Match<'_> {
+    /// Whether every value fixed in the data has at most 3 significant
+    /// digits (0.21, 9.81, 1440).
+    fn plain_values(&self) -> bool {
+        self.variables.iter().all(|b| match b {
+            Binding::Input(_) => true,
+            Binding::Value(v) => *v == 0.0 || (round_sig(*v, 3) - v).abs() <= 1e-9 * v.abs(),
+        })
+    }
+}
+
 /// Number of test points.
 const POINTS: usize = 24;
 /// Relative tolerance for two values to be equal.
@@ -137,9 +148,16 @@ impl Library {
                 }
             }
         }
+        // A value fixed in the data that is a plain number (a rate of 0.21)
+        // names the formula better than one that isn't (0.265823): `0.21 *
+        // price` is a tax on a net price, not the tax contained in a gross
+        // one, though `price` may name either (#548).
+        let rank = |m: &Match<'_>| m.name_score.saturating_sub(usize::from(!m.plain_values()));
         out.sort_by(|a, b| {
-            b.name_score
-                .cmp(&a.name_score)
+            rank(b)
+                .cmp(&rank(a))
+                .then(b.plain_values().cmp(&a.plain_values()))
+                .then(b.name_score.cmp(&a.name_score))
                 .then(b.is_exact().cmp(&a.is_exact()))
                 .then(a.formula.variables.len().cmp(&b.formula.variables.len()))
         });
@@ -621,6 +639,24 @@ mod tests {
             &["target", "h"],
             "n",
         );
+    }
+
+    #[test]
+    fn a_line_total_is_named_in_other_languages() {
+        for (q, p, total) in [
+            ("Cantidad", "Precio", "Importe"),
+            ("quantité", "prix", "montant"),
+            ("Menge", "Preis", "Betrag"),
+        ] {
+            let found = lib().identify(&|x| x[0] * x[1], &[q, p], Some(total));
+            assert_eq!(found.first().map(|m| m.formula.id.as_str()), Some("line_total"), "{total}");
+        }
+    }
+
+    #[test]
+    fn a_plain_rate_names_the_tax_on_a_net_price() {
+        let found = lib().identify(&|x| 0.21 * x[0], &["price"], Some("vat"));
+        assert_eq!(found[0].formula.id, "tax_amount");
     }
 
     #[test]
