@@ -65,16 +65,43 @@ fn from_value(value: Value) -> Result<Rows, LoadError> {
                 return Ok((header, rows));
             }
             // pandas' `to_json(orient="index")`: an object of rows.
-            if map.len() > 1 && map.values().all(Value::is_object) {
+            // Rows have the same names; a wrapper's parts ({"meta": ...,
+            // "data": ...}) don't.
+            let same_names = |a: &Value, b: &Value| match (a, b) {
+                (Value::Object(a), Value::Object(b)) => {
+                    a.len() == b.len() && a.keys().all(|k| b.contains_key(k))
+                }
+                _ => false,
+            };
+            let first = map.values().next().cloned().unwrap_or(Value::Null);
+            if map.len() > 1 && map.values().all(|v| same_names(v, &first)) {
                 return from_array(map.into_iter().map(|(_, v)| v).collect());
             }
             if map.values().all(Value::is_array) && map.len() > 1 {
                 return from_columns(map);
             }
             // A wrapper such as {"data": [...]}: the only array inside.
-            let mut arrays = map.into_iter().filter(|(_, v)| v.is_array());
-            match (arrays.next(), arrays.next()) {
-                (Some((_, inner)), None) => from_value(inner),
+            let arrays = map.values().filter(|v| v.is_array()).count();
+            if arrays == 1 {
+                let inner = map.into_iter().find(|(_, v)| v.is_array()).map(|(_, v)| v);
+                return from_value(inner.expect("counted above"));
+            }
+            // An answer of a web API, {"meta": {...}, "data": {"items":
+            // [...]}}: the longest array of rows, however deep.
+            let mut found = Vec::new();
+            arrays_of_rows(&Value::Object(map.clone()), "", 0, &mut found);
+            found.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            match found.as_slice() {
+                [(path, n), rest @ ..] if rest.first().is_none_or(|(_, m)| m < n) => {
+                    let mut value = Value::Object(map);
+                    for key in path.split('/').filter(|k| !k.is_empty()) {
+                        value = match value {
+                            Value::Object(mut m) => m.remove(key).unwrap_or(Value::Null),
+                            other => other,
+                        };
+                    }
+                    from_value(value)
+                }
                 _ => Err(err(
                     "expected an array of rows, an object of columns or JSON lines",
                 )),
@@ -83,6 +110,29 @@ fn from_value(value: Value) -> Result<Rows, LoadError> {
         _ => Err(err(
             "expected an array of rows, an object of columns or JSON lines",
         )),
+    }
+}
+
+/// The arrays of rows (objects or arrays) inside `value`, up to four
+/// levels deep: their path of keys, joined with `/`, and their length.
+fn arrays_of_rows(value: &Value, path: &str, depth: usize, found: &mut Vec<(String, usize)>) {
+    let Value::Object(map) = value else {
+        return;
+    };
+    if depth > 4 {
+        return;
+    }
+    for (key, v) in map {
+        let inner = format!("{path}/{key}");
+        match v {
+            Value::Array(items)
+                if items.len() > 1 && items.iter().all(|i| i.is_object() || i.is_array()) =>
+            {
+                found.push((inner, items.len()));
+            }
+            Value::Object(_) => arrays_of_rows(v, &inner, depth + 1, found),
+            _ => {}
+        }
     }
 }
 
@@ -228,6 +278,17 @@ mod tests {
             rows(r#"{"0": {"net": 10, "vat": 2.1}, "1": {"net": 20, "vat": 4.2}}"#);
         assert_eq!(header, ["net", "vat"]);
         assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
+    }
+
+    #[test]
+    fn rows_inside_the_answer_of_a_web_api() {
+        let text = r#"{"meta": {"page": 1, "total": 2},
+            "data": {"items": [{"net": 10, "vat": 2.1}, {"net": 20, "vat": 4.2}]}}"#;
+        let (header, data) = rows(text);
+        assert_eq!(header, ["net", "vat"]);
+        assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
+        let (header, _) = rows(r#"{"result": {"rows": [{"a": 1}, {"a": 2}, {"a": 3}]}}"#);
+        assert_eq!(header, ["a"]);
     }
 
     #[test]
