@@ -118,6 +118,33 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         }
     }
 
+    // Heights in feet and inches, `5' 10"` or `5ft 10in`, as inches. Only
+    // when some cell has both parts.
+    if cells
+        .iter()
+        .any(|s| parse_feet_inches(s).is_some_and(|(_, both)| both))
+        && reads_enough(&|s| parse_feet_inches(s).is_some())
+    {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    parse_feet_inches(s).map(|(v, _)| v)
+                }
+            })
+            .collect();
+        let whole = values.iter().flatten().all(|v| v.fract() == 0.0);
+        return Some(Reading {
+            values,
+            decimals: Some(if whole { 0 } else { 1 }),
+            unit_text: Some("in".to_string()),
+            note: "feet and inches as inches".into(),
+            timestamp: false,
+        });
+    }
+
     // Counts shortened with K, M and B, as dashboards and social media
     // write them: `1.2K`, `3.4M`, `800`. Only when the cells mix them (some
     // bare, or two letters), so that a column of `300K` stays kelvins.
@@ -203,6 +230,33 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
     None
+}
+
+/// A length in feet and inches, `5' 10"`, `5'10`, `5ft 10in`, `6'`: its
+/// inches, and whether both parts are written.
+fn parse_feet_inches(s: &str) -> Option<(f64, bool)> {
+    let s = s
+        .trim()
+        .replace(['\u{2019}', '\u{2032}'], "'")
+        .replace(['\u{201d}', '\u{2033}'], "\"");
+    let (feet, rest) = s.split_once("ft").or_else(|| s.split_once('\''))?;
+    let feet: f64 = feet.trim().parse().ok()?;
+    if !(feet >= 0.0 && feet.fract() == 0.0) {
+        return None;
+    }
+    let inches = rest
+        .trim()
+        .trim_end_matches("in")
+        .trim_end_matches('"')
+        .trim_end_matches("''")
+        .trim();
+    if inches.is_empty() {
+        return Some((feet * 12.0, false));
+    }
+    let inches: f64 = inches.parse().ok()?;
+    (0.0..12.0)
+        .contains(&inches)
+        .then_some((feet * 12.0 + inches, true))
 }
 
 /// A count shortened with a letter: `1.2K` is 1200, `3.4M` 3 400 000,
@@ -711,6 +765,18 @@ mod tests {
         assert_eq!(read(&["5 km", "3 m"]), None);
         assert_eq!(read(&["Barcelona", "Vic"]), None);
         assert_eq!(read(&["R2 Sud", "R1"]), None);
+    }
+
+    #[test]
+    fn feet_and_inches() {
+        let r = read(&["5' 10\"", "6'", "5'2", "4ft 11in", "5\u{2032}7\u{2033}"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![Some(70.0), Some(72.0), Some(62.0), Some(59.0), Some(67.0)]
+        );
+        assert_eq!(r.unit_text.as_deref(), Some("in"));
+        // Feet alone (no cell with inches) are not read this way.
+        assert!(read(&["5'", "6'"]).is_none_or(|r| r.note != "feet and inches as inches"));
     }
 
     #[test]

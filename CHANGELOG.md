@@ -112,6 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Numbers with Swiss thousands (`9'636.44`, `9’636.44`) are read, and `regrex fill` writes a filled cell with the thousands mark its column uses (`6 666,72`, `6'666.72`) ([#531](https://github.com/dabupr/regrex/issues/531)).
 - Amounts in rupees, won, rubles, lira and other currencies written with their sign (`₹21,73,815.00`), or after an ISO code (`CHF 12.50`), are read as numbers ([#532](https://github.com/dabupr/regrex/issues/532)).
 - Counts shortened with K, M and B (`1.2K`, `3.4M`, `800` in one column) are read as thousands, millions and billions ([#533](https://github.com/dabupr/regrex/issues/533)).
+- Heights in feet and inches (`5' 10"`, `5'10`, `4ft 11in`) are read as inches ([#534](https://github.com/dabupr/regrex/issues/534)).
 - MCP `check_units` says when the dimension matches but the units differ in size (`d = v * t` with km, km/h and min: `scale` 1/60, and what to multiply by), or when the formula adds km and m; `units` may be given as text, `"m: kg, v: m/s"` ([#492](https://github.com/dabupr/regrex/issues/492)).
 - Python `evaluate(formula, data)` works too, and an unknown name in the formula lists the columns ([#491](https://github.com/dabupr/regrex/issues/491)).
 - No near miss restates a formula found over the same columns (`m3 = (m2 + 0.001) / ratio23` next to `ratio23 = m2 / m3`) ([#489](https://github.com/dabupr/regrex/issues/489)).
