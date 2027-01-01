@@ -201,7 +201,7 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
             values,
             decimals,
             unit_text: None,
-            note: "fractions as decimals (8 1/4 = 8.25)".into(),
+            note: "fractions as decimals".into(),
             timestamp: false,
         });
     }
@@ -225,7 +225,7 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
             values: parsed.iter().map(|p| p.map(|(v, _)| v)).collect(),
             decimals: Some(decimals as u32),
             unit_text: None,
-            note: "values without their ± uncertainty".into(),
+            note: "values without their ± part".into(),
             timestamp: false,
         });
     }
@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(parse_mixed("25/12"), None);
         assert_eq!(parse_mixed("17/20"), None);
         let r = read(&["8 1/4", "8", "32 1/2", "3/8"]).unwrap();
-        assert_eq!(r.note, "fractions as decimals (8 1/4 = 8.25)");
+        assert_eq!(r.note, "fractions as decimals");
         assert_eq!(r.decimals, Some(3));
         assert_eq!(parse_plus_minus("a ± b"), None);
         let minutes = |s: &str| parse_stamp(s, false).and_then(|s| s.minutes);
