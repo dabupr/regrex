@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Numbers written with the typeset minus sign (`−5%`, U+2212, as web pages and word processors write it) are read as negative numbers, not as text ([#451](https://github.com/dabupr/regrex/issues/451)).
+- The library has the speed after falling for a time from rest (`v = g t`), so `speed = 9.8 * time` is no longer named after a rocket's specific impulse ([#452](https://github.com/dabupr/regrex/issues/452)).
 - A table is no longer said to be grouped by a column that leaves most rows alone in their group (`Rows grouped by price` with 26 groups in 30 rows): groups must hold two rows or more on average ([#443](https://github.com/dabupr/regrex/issues/443)).
 - A workbook whose first sheet is a cover or a summary with no numbers is read from the only sheet that has numbers, and says so (`Read the sheet Dades: Resum has no numbers`, `sheet_read` in the JSON), instead of failing ([#439](https://github.com/dabupr/regrex/issues/439)).
 - A plain formula (`c = a + b`) is no longer named after a degenerate case of a law ("Law of cosines with γ = 3.14159"): it is named only by a library formula it is exactly ([#437](https://github.com/dabupr/regrex/issues/437)).

@@ -760,6 +760,15 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if let Some(plain) = plain_number(s) {
         return Some(plain);
     }
+    // The minus sign of typeset text (U+2212), as word processors and
+    // web pages write it: −5%.
+    let typeset;
+    let s = if s.contains('\u{2212}') {
+        typeset = s.replace('\u{2212}', "-");
+        typeset.as_str()
+    } else {
+        s
+    };
     // Accounts write a negative amount in brackets: (396.83) is -396.83.
     let (s, bracketed) = match s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
         Some(inner) => (inner.trim(), true),
@@ -1386,6 +1395,9 @@ mod tests {
     #[test]
     fn negative_amounts_in_brackets_or_before_a_currency_sign() {
         assert_eq!(parse_number_with("(396.83)", false), Some((-396.83, 2)));
+        // The typeset minus sign (U+2212).
+        assert_eq!(parse_number_with("\u{2212}5%", false), Some((-0.05, 2)));
+        assert_eq!(parse_number_with("\u{2212}12.5", false), Some((-12.5, 1)));
         // Thousands grouped with spaces, and a minus after the amount.
         assert_eq!(parse_number_with("1 234,56", false), Some((1234.56, 2)));
         assert_eq!(
