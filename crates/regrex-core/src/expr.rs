@@ -403,7 +403,8 @@ struct Ctx<'a> {
 fn negated_leading(e: &Expr) -> Option<Expr> {
     match e {
         Expr::Const(c) if *c < 0.0 => Some(Expr::Const(-c)),
-        // `-1 * x` is `x` negated, not `1 * x` (#481).
+        Expr::Unary(UnaryOp::Neg, a) => Some((**a).clone()),
+        // `1 + -1 * x` as `1 - x`, not `1 - 1 * x`.
         Expr::Binary(BinaryOp::Mul, a, b) if matches!(**a, Expr::Const(c) if c == -1.0) => {
             Some((**b).clone())
         }
@@ -412,6 +413,31 @@ fn negated_leading(e: &Expr) -> Option<Expr> {
         }
         _ => None,
     }
+}
+
+/// `n` for a constant `1 / n`, `n` a whole number from 3 with no short
+/// decimal for its inverse (`1 / 60`, not `0.5` or `0.25`).
+fn one_over_whole(e: &Expr) -> Option<f64> {
+    let Expr::Const(c) = e else { return None };
+    let r = 1.0 / c;
+    (*c > 0.0
+        && (3.0..=1e6).contains(&r)
+        && (r - r.round()).abs() <= 1e-9 * r
+        && constant_complexity(*c) >= 3)
+        .then(|| r.round())
+}
+
+/// For a product whose first factor is `1 / n` (see [`one_over_whole`]),
+/// `n` and the product of the other factors.
+fn leading_one_over_whole(e: &Expr) -> Option<(f64, Expr)> {
+    let Expr::Binary(BinaryOp::Mul, a, b) = e else {
+        return None;
+    };
+    if let Some(n) = one_over_whole(a) {
+        return Some((n, (**b).clone()));
+    }
+    let (n, rest) = leading_one_over_whole(a)?;
+    Some((n, Expr::binary(BinaryOp::Mul, rest, (**b).clone())))
 }
 
 /// Binding strength used to decide where parentheses are needed.
@@ -440,6 +466,17 @@ fn write_operand(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>, min: u8)
 fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Result {
     match e {
         Expr::Var(i) => match names.names.and_then(|n| n.get(*i)) {
+            // A name that would read as a number or an operator (`2024`,
+            // `%change`) is written in backticks, as the parser reads it.
+            Some(name)
+                if name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_alphabetic() && c != '_')
+                    && !name.contains('`') =>
+            {
+                write!(f, "`{name}`")
+            }
             Some(name) => write!(f, "{name}"),
             None => write!(f, "x{i}"),
         },
@@ -448,6 +485,10 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             None => write!(f, "{}", format_number_digits(*c, names.digits)),
         },
         Expr::Param(i) => write!(f, "c{i}"),
+        // `-(-7494 * t)` as `7494 * t`.
+        Expr::Unary(UnaryOp::Neg, a) if negated_leading(a).is_some() => {
+            write_expr(f, &negated_leading(a).expect("checked"), names)
+        }
         Expr::Unary(UnaryOp::Neg, a) => {
             write!(f, "-")?;
             write_operand(f, a, names, 3)
@@ -460,6 +501,27 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Res
             write!(f, "{}(", op.name())?;
             write_expr(f, a, names)?;
             write!(f, ")")
+        }
+        // `0 + x` and `x - 0` as `x`, `0 - x` as `-x`: a constant fitted
+        // to 0.
+        Expr::Binary(BinaryOp::Add, z, x) | Expr::Binary(BinaryOp::Add | BinaryOp::Sub, x, z)
+            if matches!(**z, Expr::Const(c) if c == 0.0) =>
+        {
+            write_expr(f, x, names)
+        }
+        Expr::Binary(BinaryOp::Sub, z, x) if matches!(**z, Expr::Const(c) if c == 0.0) => {
+            write_expr(f, &Expr::unary(UnaryOp::Neg, (**x).clone()), names)
+        }
+        // `a - -2 * b` as `a + 2 * b`.
+        Expr::Binary(BinaryOp::Sub, a, b) if negated_leading(b).is_some() => {
+            let nb = negated_leading(b).expect("checked");
+            write_expr(f, &Expr::binary(BinaryOp::Add, (**a).clone(), nb), names)
+        }
+        // `1 / 60 * speed * time` as `speed * time / 60`.
+        Expr::Binary(BinaryOp::Mul, _, _) if leading_one_over_whole(e).is_some() => {
+            let (n, rest) = leading_one_over_whole(e).expect("checked");
+            write_operand(f, &rest, names, 2)?;
+            write!(f, " / {}", format_number(n))
         }
         // Show `a + (-3)` as `a - 3` and `a + -2 * b` as `a - 2 * b`.
         Expr::Binary(BinaryOp::Add, a, b) if negated_leading(b).is_some() => {
@@ -665,7 +727,15 @@ pub fn format_number_digits(c: f64, digits: usize) -> String {
     }
     let magnitude = c.abs().log10().floor() as i32;
     if !(-4..=14).contains(&magnitude) {
-        return format!("{c:.*e}", digits.saturating_sub(1));
+        // 2.61e-5, not 2.61000e-5: the zeros are padding.
+        let s = format!("{c:.*e}", digits.saturating_sub(1));
+        return match s.split_once('e') {
+            Some((mantissa, exponent)) if mantissa.contains('.') => {
+                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                format!("{mantissa}e{exponent}")
+            }
+            _ => s,
+        };
     }
     let decimals = (digits as i32 - 1 - magnitude).clamp(0, 17) as usize;
     let s = format!("{c:.decimals$}");
@@ -679,6 +749,51 @@ pub fn format_number_digits(c: f64, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constants_fitted_to_zero_or_negative_are_written_plainly() {
+        let names = vec!["t".to_string(), "s".to_string()];
+        let t = || Expr::Var(0);
+        let minus = |k: f64| Expr::binary(BinaryOp::Mul, Expr::Const(k), t());
+        let show = |e: Expr| e.display_with(&names).to_string();
+        assert_eq!(
+            show(Expr::binary(
+                BinaryOp::Sub,
+                Expr::Const(0.0),
+                minus(-7494.0)
+            )),
+            "7494 * t"
+        );
+        assert_eq!(
+            show(Expr::binary(BinaryOp::Add, Expr::Var(1), Expr::Const(0.0))),
+            "s"
+        );
+        assert_eq!(
+            show(Expr::binary(BinaryOp::Sub, Expr::Var(1), minus(-2.0))),
+            "s + 2 * t"
+        );
+        assert_eq!(
+            show(Expr::binary(BinaryOp::Sub, Expr::Const(0.0), t())),
+            "-t"
+        );
+    }
+
+    #[test]
+    fn a_name_that_reads_as_a_number_is_in_backticks() {
+        let names = vec!["2023".to_string(), "2024".to_string(), "total".to_string()];
+        let e = Expr::binary(BinaryOp::Add, Expr::Var(0), Expr::Var(1));
+        assert_eq!(e.display_with(&names).to_string(), "`2023` + `2024`");
+        let back = crate::parse::parse_expr("`2023` + `2024`", &["2023", "2024", "total"]).unwrap();
+        assert_eq!(back, e);
+        assert_eq!(Expr::Var(2).display_with(&names).to_string(), "total");
+    }
+
+    #[test]
+    fn exponents_without_padding_zeros() {
+        assert_eq!(format_number(2.61e-5), "2.61e-5");
+        assert_eq!(format_number(4.226_81e-6), "4.22681e-6");
+        assert_eq!(format_number(3e-7), "3e-7");
+    }
 
     fn v(i: usize) -> Expr {
         Expr::Var(i)

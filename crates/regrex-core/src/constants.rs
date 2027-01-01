@@ -102,6 +102,25 @@ fn table() -> &'static [Known] {
                 }
             }
         }
+        // One over the counts of units (`1 / 60` of an hour, `1 / 3600`,
+        // `1 / 365` of a year) and over small whole numbers.
+        let counts =
+            (13..=100u32).chain([120, 144, 180, 240, 360, 365, 366, 720, 1440, 3600, 86400]);
+        for q in counts {
+            let mut d = q;
+            for f in [2, 5] {
+                while d % f == 0 {
+                    d /= f;
+                }
+            }
+            if d != 1 {
+                out.push(Known {
+                    value: 1.0 / q as f64,
+                    text: format!("1 / {q}"),
+                    binding: 2,
+                });
+            }
+        }
         // The same number written two ways (`2 / sqrt(2)` is `sqrt(2)`)
         // keeps the shortest.
         out.sort_by(|a, b| a.value.total_cmp(&b.value));

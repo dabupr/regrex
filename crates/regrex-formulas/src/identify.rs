@@ -117,7 +117,21 @@ impl Library {
                 if let Some(m) = match_with(formula, &assignment, &points, &wanted) {
                     let name_score = name_score(formula, &assignment, input_names, output_name);
                     let m = Match { name_score, ..m };
-                    if plausible(&m) && (!plain || m.name_score >= 2) {
+                    // A plain candidate is named only by a law it is
+                    // exactly: `c = a + b` is no law of cosines with
+                    // γ = π, though the names agree.
+                    // Columns named by a single letter (`a`, `b`, `c`)
+                    // agree with too many symbols to name a plain one.
+                    let worded = || {
+                        let words: Vec<&str> = input_names
+                            .iter()
+                            .map(|n| if n.chars().count() > 1 { *n } else { "" })
+                            .collect();
+                        let out = output_name.filter(|n| n.chars().count() > 1);
+                        self::name_score(formula, &assignment, &words, out) >= 2
+                    };
+                    if plausible(&m) && (!plain || (m.name_score >= 2 && m.is_exact() && worded()))
+                    {
                         out.push(m);
                     }
                 }
@@ -507,6 +521,36 @@ mod tests {
             .expect("tax amount");
         assert_eq!(m.variables, vec![Binding::Input(0), Binding::Value(0.21)]);
         assert!(!m.is_exact());
+    }
+
+    #[test]
+    fn single_letters_name_no_plain_formula() {
+        let found = lib().identify(&|x| x[1] / x[0], &["a", "c"], Some("b"));
+        assert!(
+            found.is_empty(),
+            "{:?}",
+            found
+                .iter()
+                .map(|m| m.formula.id.as_str())
+                .collect::<Vec<_>>()
+        );
+        // Words still do.
+        let found = lib().identify(&|x| x[0] * x[1], &["price", "quantity"], Some("total"));
+        assert_eq!(found[0].formula.id, "line_total");
+    }
+
+    #[test]
+    fn a_plain_sum_is_no_degenerate_law() {
+        let lib = Library::builtin();
+        let found = lib.identify(&|x: &[f64]| x[0] + x[1], &["a", "b"], Some("c"));
+        assert!(
+            found.iter().all(|m| m.is_exact()),
+            "{:?}",
+            found
+                .iter()
+                .map(|m| m.formula.id.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

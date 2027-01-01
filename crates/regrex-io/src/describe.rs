@@ -44,6 +44,18 @@ pub struct Description {
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`, `ignore`); absent when
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_columns: Vec<String>,
+    /// The sheet read in place of the first one, which has fewer than two
+    /// numeric columns;
+    /// absent when the first sheet, or the one asked for, was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_read: Option<String>,
+    /// The sheet or table read, when the file has two or more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +96,9 @@ impl Description {
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
             second_header_line: loaded.second_header_line,
+            ignored_columns: loaded.ignored.clone(),
+            sheet_read: loaded.sheet_read.clone(),
+            sheet: loaded.sheet.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: agent_columns(loaded, &copies, &[]),
@@ -131,6 +146,15 @@ impl Description {
                 "Last row left out: a summary of the rows above (totals or averages)"
             );
         }
+        if let (Some(read), Some(first)) = (&self.sheet_read, self.sheets.first()) {
+            let _ = writeln!(
+                s,
+                "Read the sheet {read}: {first} has fewer than two numeric columns."
+            );
+        }
+        if !self.ignored_columns.is_empty() {
+            let _ = writeln!(s, "Ignored: {}", self.ignored_columns.join(", "));
+        }
         if self.second_header_line {
             let _ = writeln!(s, "Header on two lines: the names join them");
         }
@@ -158,7 +182,22 @@ impl Description {
             }
         }
         if !self.sheets.is_empty() {
-            let _ = writeln!(s, "Sheets: {}", self.sheets.join(", "));
+            let sheets: Vec<String> = self
+                .sheets
+                .iter()
+                .map(|n| {
+                    if self.sheet.as_ref() == Some(n) {
+                        format!("{n} (read)")
+                    } else {
+                        n.clone()
+                    }
+                })
+                .collect();
+            let _ = writeln!(
+                s,
+                "Sheets: {}. Pick another with --sheet.",
+                sheets.join(", ")
+            );
         }
         if let Some(j) = &self.joined {
             let _ = writeln!(s, "{}", j.summary());
@@ -186,9 +225,16 @@ impl Description {
             } else {
                 c.distinct.to_string()
             };
-            let mut line = format!("  {:<width$}  {:<11}  {distinct} values", c.name, role);
-            if let (Some(lo), Some(hi)) = (c.min, c.max) {
-                let _ = write!(line, ", {} to {}", fmt(lo), fmt(hi));
+            let word = if c.distinct == 1 { "value" } else { "values" };
+            let mut line = format!("  {:<width$}  {:<11}  {distinct} {word}", c.name, role);
+            match (c.min, c.max) {
+                (Some(lo), Some(hi)) if lo == hi => {
+                    let _ = write!(line, ", {}", fmt(lo));
+                }
+                (Some(lo), Some(hi)) => {
+                    let _ = write!(line, ", {} to {}", fmt(lo), fmt(hi));
+                }
+                _ => {}
             }
             if let Some(how) = &c.read_as {
                 let _ = write!(line, ", {how}");

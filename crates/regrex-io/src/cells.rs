@@ -118,6 +118,34 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         }
     }
 
+    // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
+    // as minutes. Only when some cell has two parts, so that a column of
+    // `45m` alone stays metres.
+    if cells
+        .iter()
+        .any(|s| parse_duration(s).is_some_and(|(_, parts)| parts >= 2))
+        && reads_enough(&|s| parse_duration(s).is_some())
+    {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    parse_duration(s).map(|(m, _)| m)
+                }
+            })
+            .collect();
+        let whole = values.iter().flatten().all(|v| v.fract() == 0.0);
+        return Some(Reading {
+            values,
+            decimals: Some(if whole { 0 } else { 2 }),
+            unit_text: Some("min".to_string()),
+            note: "durations as minutes".into(),
+            timestamp: false,
+        });
+    }
+
     // Numbers followed by the same unit: `24.1 km`, `5 min`.
     // Only cells in the first unit found count, so one found after more
     // than a tenth of the cells failed can't be the column's.
@@ -146,6 +174,52 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
     None
+}
+
+/// A duration written in parts, `1h 25m`, `1 h 20 min`, `3d 4h`,
+/// `2h30m15s`: its minutes, and how many parts it has. Each unit once, from
+/// the largest to the smallest.
+fn parse_duration(s: &str) -> Option<(f64, usize)> {
+    let s = s.trim();
+    let (sign, s) = match s.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, s),
+    };
+    let mut rest = s.trim_start();
+    let (mut minutes, mut parts, mut last) = (0.0, 0, usize::MAX);
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if digits == 0 {
+            return None;
+        }
+        let number: f64 = rest[..digits].parse().ok()?;
+        rest = rest[digits..].trim_start();
+        let letters = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        let unit = rest[..letters].to_ascii_lowercase();
+        // Largest first: days, hours, minutes, seconds.
+        let (rank, per) = match unit.as_str() {
+            "d" | "day" | "days" => (0, 1440.0),
+            "h" | "hr" | "hrs" | "hour" | "hours" => (1, 60.0),
+            "m" | "min" | "mins" | "minute" | "minutes" => (2, 1.0),
+            "s" | "sec" | "secs" | "second" | "seconds" => (3, 1.0 / 60.0),
+            _ => return None,
+        };
+        if last != usize::MAX && rank <= last {
+            return None;
+        }
+        last = rank;
+        minutes += number * per;
+        parts += 1;
+        rest = rest[letters..]
+            .trim_start()
+            .trim_start_matches(',')
+            .trim_start();
+    }
+    (parts > 0).then_some((sign * minutes, parts))
 }
 
 fn parse_bool(s: &str) -> Option<f64> {
@@ -389,6 +463,9 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
         .split(['-', '/', '.', ' ', ','])
         .filter(|p| !p.is_empty())
         .collect();
+    if parts.len() == 2 && !s.contains('.') {
+        return parse_month(&parts, number, month_name);
+    }
     if parts.len() != 3 {
         return None;
     }
@@ -412,6 +489,28 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
         return None;
     }
     Some(days_from_civil(y, m, d))
+}
+
+/// A month without a day (`2024-01`, `2024/01`, `01/2024`, `Jan 2024`,
+/// `2024 Jan`): its first day, as days since 1970-01-01. Only years from
+/// 1800 to 2200, so that codes such as `4532-05` stay codes.
+fn parse_month(
+    parts: &[&str],
+    number: impl Fn(&str) -> Option<i64>,
+    month_name: impl Fn(&str) -> Option<i64>,
+) -> Option<i64> {
+    let year = |p: &str| number(p).filter(|y| p.len() == 4 && (1800..=2200).contains(y));
+    let month = |p: &str| number(p).filter(|m| p.len() <= 2 && (1..=12).contains(m));
+    let (y, m) = if let (Some(y), Some(m)) = (year(parts[0]), month(parts[1])) {
+        (y, m)
+    } else if let (Some(m), Some(y)) = (month(parts[0]), year(parts[1])) {
+        (y, m)
+    } else if let (Some(m), Some(y)) = (month_name(parts[0]), year(parts[1])) {
+        (y, m)
+    } else {
+        (year(parts[0])?, month_name(parts[1])?)
+    };
+    Some(days_from_civil(y, m, 1))
 }
 
 /// Days since 1970-01-01 of a date in the proleptic Gregorian calendar.
@@ -469,6 +568,41 @@ mod tests {
         assert_eq!(r.values[0], Some(days_from_civil(2026, 2, 1) as f64));
         let r = read(&["01/02/2026", "01/13/2026"]).unwrap();
         assert_eq!(r.values[0], Some(days_from_civil(2026, 1, 2) as f64));
+    }
+
+    #[test]
+    fn durations_in_parts() {
+        let r = read(&["1h 25m", "2h", "45m", "1 h 5 min", "NA"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![Some(85.0), Some(120.0), Some(45.0), Some(65.0), None]
+        );
+        assert_eq!(r.note, "durations as minutes");
+        assert_eq!(parse_duration("3d 4h"), Some((4560.0, 2)));
+        assert_eq!(parse_duration("2h30m30s"), Some((150.5, 3)));
+        assert_eq!(parse_duration("25m 1h"), None);
+        // One part only in every cell: metres, minutes or hours as a unit.
+        assert_eq!(read(&["45m", "12m"]).unwrap().note, "numbers in m");
+    }
+
+    #[test]
+    fn months_without_a_day() {
+        let first = |y, m| Some(days_from_civil(y, m, 1) as f64);
+        let r = read(&["2024-01", "2024-02", "2024-12"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![first(2024, 1), first(2024, 2), first(2024, 12)]
+        );
+        assert_eq!(r.note, DATES_NOTE);
+        let r = read(&["01/2024", "Feb 2024", "2024 Mar"]).unwrap();
+        assert_eq!(
+            r.values,
+            vec![first(2024, 1), first(2024, 2), first(2024, 3)]
+        );
+        // Codes and numbers stay what they are.
+        assert!(read(&["4532-05", "4533-06"]).is_none_or(|r| !r.timestamp));
+        assert!(read(&["2024.5", "2025.5"]).is_none_or(|r| !r.timestamp));
+        assert!(read(&["2024-13", "2024-14"]).is_none_or(|r| !r.timestamp));
     }
 
     #[test]

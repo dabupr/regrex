@@ -36,13 +36,14 @@ New to Regrex? The [user guide](https://dabupr.github.io/regrex/guide/) ([source
 $ regrex scan examples/data/invoices.csv --ignore invoice
 examples/data/invoices.csv: 60 rows, 7 numeric columns
 Text read as categories: product
+Ignored: invoice
 Regimes: product, quantity, discount_pct.
 
   subtotal = price * quantity                         60/60 rows
              known formula: Line total (price × quantity)
              also: price = subtotal / quantity, quantity = subtotal / price
   net      = 0.01 * subtotal * (100 - discount_pct)   60/60 rows
-  vat      = 0.21 * net                               59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.937 (used 0.1 instead of 0.21)
+  vat      = 0.21 * net                               59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 42 is 29.97, formula gives 62.94 (used 0.1 instead of 0.21)
              known formula: Tax amount with t = 0.21
   total    = net + vat                                59/60 rows   [likely: holds on 98% of 60 rows]   exception: row 17 is 94.3, formula gives 89.3
 ```
@@ -73,7 +74,7 @@ Units in the headers (`time (s)`, `distance [m]`) rule out formulas that mix inc
 
 ## Files it reads
 
-CSV (comma, semicolon, tab or `|`; decimal point or comma), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`), each also gzipped (`data.csv.gz`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. What a report puts around its table is left out and said: title and `#` comment lines above the header, a totals row and notes below the data, and header lines repeated by joined files. A workbook whose formulas have no saved values shows them in column names. In the browser you can also paste cells copied from a spreadsheet.
+CSV (comma, semicolon, tab or `|`, or columns lined up with spaces as `numpy.savetxt` writes them; decimal point or comma; with no header, the columns are `column1`, `column2`...), Excel and OpenDocument (`.xlsx`, `.xls`, `.ods`), JSON (`.json`, `.ndjson`, `.jsonl`, and GeoJSON `.geojson`: a row per feature), Parquet, Arrow (`.arrow`, `.feather`) and SQLite (`.sqlite`, `.db`), each also gzipped (`data.csv.gz`). Cells that are not plain numbers are read too: `true`/`false`, times, dates, numbers with a unit; `-`, `NA` and `null` count as empty. What a report puts around its table is left out and said: title and `#` comment lines above the header, a totals row and notes below the data, and header lines repeated by joined files. A workbook whose formulas have no saved values shows them in column names. In the browser you can also paste cells copied from a spreadsheet.
 
 ## Web app
 

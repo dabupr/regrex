@@ -61,6 +61,18 @@ pub struct AgentReport {
     /// (`Sales` over `Q1` is `Sales Q1`); absent when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_header_line: bool,
+    /// Columns left out on request (`--ignore`, `ignore`); absent when
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_columns: Vec<String>,
+    /// The sheet read in place of the first one, which has fewer than two
+    /// numeric columns;
+    /// absent when the first sheet, or the one asked for, was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_read: Option<String>,
+    /// The sheet or table read, when the file has two or more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
     /// Columns of a workbook with formulas but no saved values (a file
     /// written by a script), and their formulas; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -372,6 +384,9 @@ impl AgentReport {
             header_rows_left_out: loaded.header_rows_left_out,
             lines_below_data: loaded.lines_below_data,
             second_header_line: loaded.second_header_line,
+            ignored_columns: loaded.ignored.clone(),
+            sheet_read: loaded.sheet_read.clone(),
+            sheet: loaded.sheet.clone(),
             formulas_without_values: crate::report::SheetFormula::of(loaded),
             sheets: crate::other_sheets(loaded),
             columns: out_columns,
@@ -394,7 +409,13 @@ impl AgentReport {
                 .map(|o| crate::report::OffsetJson::new(table, o))
                 .filter(|o| requested(&o.column))
                 .collect(),
-            notes: NOTES.to_vec(),
+            notes: {
+                let mut notes = NOTES.to_vec();
+                if table.n_rows() < 4 {
+                    notes.insert(0, FEW_ROWS_NOTE);
+                }
+                notes
+            },
         }
     }
 
@@ -449,11 +470,20 @@ pub(crate) fn agent_columns(
     let requested = |name: &str| columns.is_empty() || columns.iter().any(|c| c == name);
     let mut out_columns = Vec::with_capacity(loaded.header.len());
     for (i, header) in loaded.header.iter().enumerate() {
+        // A column ignored on request is left out of the list.
+        let bare = crate::one_line(regrex_core::units::split_header(header).0);
+        if loaded
+            .ignored
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(header) || n.eq_ignore_ascii_case(&bare))
+        {
+            continue;
+        }
         // Text read as categories is still text for the agent.
         let numeric = table
             .names
             .iter()
-            .position(|n| n == header || regrex_core::units::split_header(header).0 == *n)
+            .position(|n| n == header || bare == *n)
             .filter(|&c| !table.is_category(c));
         out_columns.push(match numeric {
             Some(c) => {
@@ -528,6 +558,9 @@ fn is_zero(n: &usize) -> bool {
 
 /// Added to [`AgentReport::notes`] when a tolerance was given.
 const TOLERANCE_NOTE: &str = "tolerance is set: a row matches when the formula is within that share of its value, not only within the column's rounding. Formulas found this way are approximate laws of measured data; exceptions may be measurement or catalogue errors.";
+
+/// First of [`AgentReport::notes`] when the table has under 4 rows.
+const FEW_ROWS_NOTE: &str = "The table has fewer than 4 rows: no formula is reported on so few, as it could not be told from chance. Give more rows.";
 
 /// [`AgentReport::notes`].
 const NOTES: [&str; 5] = [

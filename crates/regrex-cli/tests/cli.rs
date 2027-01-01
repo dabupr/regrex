@@ -103,7 +103,7 @@ fn scan_text_output_is_readable() {
     assert!(stdout.contains("vat = 0.21 * net"), "{stdout}");
     assert!(stdout.contains("59/60 rows"), "{stdout}");
     assert!(
-        stdout.contains("exception: row 42 is 29.97, formula gives 62.937"),
+        stdout.contains("exception: row 42 is 29.97, formula gives 62.94"),
         "{stdout}"
     );
 }
@@ -396,6 +396,22 @@ fn describe_tells_what_each_column_holds() {
     let d: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
     assert_eq!(d["describe_schema_version"], 1);
     assert_eq!(d["columns"][1]["kind"], "text");
+}
+
+#[test]
+fn describe_a_constant_column_says_one_value() {
+    let dir = std::env::temp_dir().join("regrex-describe-constant");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c.csv");
+    let mut text = String::from("a,b,qty\n");
+    for i in 0..8 {
+        text.push_str(&format!("{i},{},3\n", i * 2));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["describe", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("1 value, 3\n"), "{stdout}");
+    assert!(!stdout.contains("3 to 3"), "{stdout}");
 }
 
 #[test]
@@ -937,6 +953,184 @@ fn fill_repairs_missing_cells_and_flags_wrong_ones() {
 }
 
 #[test]
+fn fill_solves_a_formula_for_an_input_with_empty_cells() {
+    // The scan gives `total = units * price * (1 - discount)` (the
+    // discount of 3 values is an input, #436), which fills the empty
+    // totals.
+    let dir = std::env::temp_dir().join("regrex-fill-solve");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sales.csv");
+    let mut text = String::from("units,price,discount,total\n");
+    let mut expected = Vec::new();
+    for i in 0..40u32 {
+        let units = 1 + (i * 7) % 19;
+        let price = 5.0 + f64::from((i * 37) % 97) * 0.55;
+        let discount = [0.0, 0.05, 0.1][(i % 3) as usize];
+        let total = (f64::from(units) * price * (1.0 - discount) * 100.0).round() / 100.0;
+        if i % 9 == 4 {
+            text.push_str(&format!("{units},{price:.2},{discount},\n"));
+            expected.push(format!("{total:.2}"));
+        } else {
+            text.push_str(&format!("{units},{price:.2},{discount},{total:.2}\n"));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap(), "--flag"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("total = units * price * (1 - discount): 4 filled"),
+        "{stderr}"
+    );
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("total = units * price * (1 - discount)")
+            && scan.contains("also: discount = 1 - total / (units * price)"),
+        "{scan}"
+    );
+    let rows: Vec<Vec<&str>> = stdout.lines().map(|l| l.split(',').collect()).collect();
+    let flag = rows[0].iter().position(|h| *h == "total_regrex").unwrap();
+    let filled: Vec<f64> = rows[1..]
+        .iter()
+        .filter(|r| r[flag] == "filled")
+        .map(|r| r[3].parse().unwrap())
+        .collect();
+    assert_eq!(filled.len(), expected.len());
+    // A total at half a cent may round either way and still give the
+    // discount back.
+    for (got, want) in filled.iter().zip(&expected) {
+        let want: f64 = want.parse().unwrap();
+        assert!((got - want).abs() < 0.011, "{got} vs {want}");
+    }
+}
+
+#[test]
+fn fit_writes_a_sixtieth_as_a_division() {
+    let dir = std::env::temp_dir().join("regrex-fit-sixtieth");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trips.csv");
+    let mut text = String::from("speed,time,distance\n");
+    for i in 0..50u32 {
+        let (v, t) = (20 + (i * 37) % 100, 5 + (i * 53) % 170);
+        let d = f64::from(v * t) / 60.0;
+        text.push_str(&format!("{v},{t},{d:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fit", path.to_str().unwrap(), "--target", "distance"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("distance = speed * time / 60"), "{stdout}");
+}
+
+#[test]
+fn fit_writes_round_constants_and_divisions() {
+    // bmi rounded to 0.1 fits 10003 * weight * height^(-2); the report
+    // writes 10000 * weight / height^2, and leaves out the label counter.
+    let dir = std::env::temp_dir().join("regrex-fit-bmi");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bmi.csv");
+    let mut text = String::from("name,weight,height,bmi\n");
+    for i in 0..50u32 {
+        let (w, h) = (45.0 + f64::from((i * 37) % 65), 150 + (i * 53) % 50);
+        let b = w / (f64::from(h) / 100.0).powi(2);
+        text.push_str(&format!("p{i},{w},{h},{b:.1}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fit", path.to_str().unwrap(), "--target", "bmi"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("bmi = 10000 * weight / height^2"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("bmi from weight, height "), "{stdout}");
+}
+
+#[test]
+fn no_near_miss_restates_a_formula_found() {
+    // `m2 = m3 * ratio23` holds (ratio23 rounded to 4 decimals); `m3 = (m2 +
+    // 0.001) / ratio23`, the same relation worse, is no near miss.
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/ratio_near_miss.csv", "--json"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let found: Vec<&str> = report["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["formula"].as_str().unwrap())
+        .collect();
+    assert!(found.contains(&"m3 * ratio23"), "{found:?}");
+    let misses = report["near_misses"].as_array().map_or(0, Vec::len);
+    assert_eq!(misses, 0, "{}", report["near_misses"]);
+}
+
+#[test]
+fn a_formula_with_a_yes_no_column_is_said_per_case() {
+    let dir = std::env::temp_dir().join("regrex-when-otherwise");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("members.csv");
+    let mut text = String::from("id,member,price,final\n");
+    for i in 0..60u32 {
+        let member = i % 3 == 0;
+        let price = f64::from(10 + (i * 37) % 97);
+        let final_price = if member { price * 0.9 } else { price };
+        let flag = if member { "TRUE" } else { "FALSE" };
+        text.push_str(&format!("{i},{flag},{price:.2},{final_price:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--json"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let when = report["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|d| d.get("when"))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(when["column"], "member");
+    assert_eq!(when["formula"], "0.9 * price");
+    assert_eq!(when["otherwise"], "price");
+}
+
+#[test]
+fn fill_writes_a_csv_like_the_file() {
+    let dir = std::env::temp_dir().join("regrex-fill-style");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("es.csv");
+    let mut text = String::from("Unidades;Precio;Importe\n");
+    for i in 1..=30u32 {
+        let units = 100 + i * 37;
+        let price = f64::from(i) * 1.25 + 0.5;
+        let total = f64::from(units) * price;
+        let total = format!("{total:.2}").replace('.', ",");
+        let total = if total.len() > 6 {
+            format!(
+                "{}.{}",
+                &total[..total.len() - 6],
+                &total[total.len() - 6..]
+            )
+        } else {
+            total
+        };
+        let total = if i == 12 { String::new() } else { total };
+        text.push_str(&format!(
+            "{units};{};{total}\n",
+            format!("{price:.2}").replace('.', ",")
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let out = dir.join("es.xlsx");
+    let (ok, _, stderr) = regrex(&["fill", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("writes a CSV file, not .xlsx: name the output"),
+        "{stderr}"
+    );
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    // Row 12: 544 units at 15,50.
+    assert!(stdout.contains("544;15,50;8.432,00\n"), "{stdout}");
+}
+
+#[test]
 fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
     // `net (EUR)` is the column `net`; `?` and `NA` stand for missing cells.
     let path = std::env::temp_dir().join(format!("regrex-units-fill-{}.csv", std::process::id()));
@@ -1152,7 +1346,10 @@ fn describe_a_table_with_no_numbers() {
     let csv = "name,city\nAnna,Girona\nJoan,Vic\n";
     let (ok, stdout, stderr) = regrex_with_input(&["describe", "-"], csv.as_bytes());
     assert!(ok, "{stderr}");
-    assert!(stdout.starts_with("-: 2 rows, 2 columns"), "{stdout}");
+    assert!(
+        stdout.starts_with("standard input: 2 rows, 2 columns"),
+        "{stdout}"
+    );
     // A scan still says there is nothing to search.
     let (ok, _, stderr) = regrex_with_input(&["scan", "-"], csv.as_bytes());
     assert!(!ok);
@@ -1282,4 +1479,99 @@ fn two_files_get_a_hint_to_read_one_at_a_time() {
     assert!(stderr.contains("reads one file at a time"), "{stderr}");
     assert!(stderr.contains("regrex describe"), "{stderr}");
     assert!(stderr.contains("--with"), "{stderr}");
+}
+
+#[test]
+fn ignored_columns_are_said_to_be_ignored_and_nothing_else() {
+    let mut csv = String::from("order_id,qty,price,total,paid\n");
+    for i in 0..30 {
+        let (q, p) = (1 + i % 7, 2.5 + f64::from(i));
+        let paid = if i % 3 == 0 { "no" } else { "yes" };
+        csv.push_str(&format!("A-{i:03},{q},{p},{},{paid}\n", f64::from(q) * p));
+    }
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["scan", "-", "--ignore", "order_id,paid"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("3 numeric columns"), "{stdout}");
+    assert!(stdout.contains("Ignored: order_id, paid"), "{stdout}");
+    for other in ["categories", "Skipped", "Read as numbers"] {
+        assert!(!stdout.contains(other), "{other}: {stdout}");
+    }
+    let (ok, stdout, _) = regrex_with_input(
+        &["scan", "-", "--ignore", "order_id,paid", "--json"],
+        csv.as_bytes(),
+    );
+    assert!(ok);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["ignored_columns"],
+        serde_json::json!(["order_id", "paid"])
+    );
+}
+
+#[test]
+fn likely_wrong_commands_get_the_right_one() {
+    let dir = std::env::temp_dir().join(format!("regrex-hint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.csv");
+    std::fs::write(&file, "price,qty,total\n1,2,2\n2,3,6\n3,4,12\n").unwrap();
+    let f = file.to_str().unwrap();
+    for (args, expected) in [
+        (
+            vec!["check", f, "total = price * qty"],
+            format!("regrex check {f} --formula \"total = price * qty\""),
+        ),
+        (
+            vec!["fit", f, "total = price * qty"],
+            format!("regrex check {f} --formula \"total = price * qty\""),
+        ),
+        (
+            vec!["fit", f, "total"],
+            format!("regrex fit {f} --target total"),
+        ),
+        (
+            vec!["export", f, "--to", "sql"],
+            format!("regrex scan {f} --export sql"),
+        ),
+    ] {
+        let (ok, _, stderr) = regrex(&args);
+        assert!(!ok);
+        assert!(stderr.contains(&expected), "{args:?}: {stderr}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_text_column_can_be_ignored_and_a_typo_is_told() {
+    let csv = "name,price,qty,total\nA,1.5,2,3\nB,2,4,8\nC,3,3,9\nD,4,5,20\n";
+    let (ok, stdout, stderr) =
+        regrex_with_input(&["describe", "-", "--ignore", "Name"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("Ignored: Name"), "{stdout}");
+    let (ok, _, stderr) = regrex_with_input(&["describe", "-", "--ignore", "nme"], csv.as_bytes());
+    assert!(!ok);
+    assert!(stderr.contains("did you mean \"name\"?"), "{stderr}");
+    assert!(
+        stderr.contains("(columns: name, price, qty, total)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn too_few_rows_are_said_to_be_too_few() {
+    let csv = "a,b,c\n1,2,3\n2,3,5\n3,5,8\n";
+    let (ok, stdout, stderr) = regrex_with_input(&["scan", "-"], csv.as_bytes());
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("3 rows"), "{stdout}");
+    assert!(stdout.contains("at least 4 rows"), "{stdout}");
+    let (ok, stdout, _) = regrex_with_input(&["scan", "-"], "a,b\n1,2\n".as_bytes());
+    assert!(ok);
+    assert!(stdout.contains(": 1 row, 2 numeric columns"), "{stdout}");
+    let (ok, stdout, _) = regrex_with_input(&["scan", "-", "--agent"], csv.as_bytes());
+    assert!(ok);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(report["notes"][0]
+        .as_str()
+        .unwrap()
+        .contains("fewer than 4 rows"));
 }
