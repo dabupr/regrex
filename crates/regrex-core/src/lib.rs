@@ -45,6 +45,7 @@ pub(crate) mod error;
 pub mod expr;
 pub(crate) mod fit;
 pub(crate) mod linear;
+pub mod offsets;
 pub mod parse;
 pub mod placeholders;
 pub mod profile;
@@ -72,13 +73,16 @@ pub use expr::{BinaryOp, Expr, UnaryOp};
 pub use profile::{profile, ColumnProfile, Profile, Role};
 pub use progress::{Explanation, NearMiss, Rejection, ScanEvent};
 pub use progressive::{confirm, sample_rows, scan_quick, sub_table, QuickScan};
-pub use relations::same_relations;
+pub use relations::{same_relations, solved_for_their_columns};
 pub use scan::{
     check_formula, diagnose_exception, explain_column, explain_column_detailed,
     explain_column_detailed_in, explain_column_in, explain_column_with_copies, find_copies,
-    fit_shape, infer_decimals, inputs_tried, inputs_tried_all, scan, scan_detailed, Depth,
-    DerivedColumn, ScanConfig, ScanResult, Table,
+    fit_shape, infer_decimals, inputs_tried, inputs_tried_all, scan, scan_detailed,
+    unrelated_columns, unrelated_in_wide_table, Depth, DerivedColumn, ScanConfig, ScanResult,
+    Table,
 };
-pub use search::{robust_power_law, search, spans_orders_of_magnitude, Candidate, SearchConfig};
+pub use search::{
+    robust_power_law, search, search_on_sample, spans_orders_of_magnitude, Candidate, SearchConfig,
+};
 pub use stages::{scan_in_stages, stages_to, StageUpdate};
 pub use stop::Stop;

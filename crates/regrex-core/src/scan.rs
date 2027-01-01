@@ -1055,15 +1055,33 @@ pub fn find_copies(table: &Table, config: &ScanConfig) -> Vec<Option<DerivedColu
         if distinct_values(&table.columns[j], 3) < 3 || table.is_category(j) {
             continue;
         }
-        *slot = originals
-            .iter()
-            .find_map(|&i| copy_relation(table, i, j, config));
+        // The first original the column copies, as found one after the
+        // other; on a wide table, the originals are tried on all cores.
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+            *slot = originals
+                .par_iter()
+                .with_min_len(COPY_ORIGINALS_PER_TASK)
+                .find_map_first(|&i| copy_relation(table, i, j, config));
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            *slot = originals
+                .iter()
+                .find_map(|&i| copy_relation(table, i, j, config));
+        }
         if slot.is_none() {
             originals.push(j);
         }
     }
     out
 }
+
+/// Originals [`find_copies`] tries on one core at a time: a few
+/// microseconds each, too little to share out one by one.
+#[cfg(feature = "parallel")]
+const COPY_ORIGINALS_PER_TASK: usize = 32;
 
 /// `y = a * x + b` with `a` in [`COPY_SCALES`], when it holds in enough rows.
 fn copy_relation(table: &Table, x: usize, y: usize, config: &ScanConfig) -> Option<DerivedColumn> {
@@ -1343,6 +1361,11 @@ fn explain_column_inner(
     // or not in a way a formula can show; any formula would be a fluke.
     // Categories hold arbitrary numbers for their labels.
     if distinct_values(y_all, 3) < 3 || table.is_category(target) {
+        return None;
+    }
+    // On a very wide table, a column no other column follows is left out
+    // before the search, which would take a second or more for each (#414).
+    if unrelated_in_wide_table(table, target) {
         return None;
     }
     let candidates_cols = select_inputs(table, target, config.max_inputs, skip);
@@ -2078,11 +2101,12 @@ fn matches_by_chance(
     let y = &table.columns[target];
     let tolerance = row_tolerance(table, target, config);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     let predicted: Vec<f64> = sample
         .iter()
         .map(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             formula.eval_row(&row_values, &[])
         })
@@ -2548,11 +2572,14 @@ fn robust_constants(
     let n_params = shape.num_params();
     let y_all = &table.columns[target];
     let opts = crate::fit::FitOptions::default();
+    // Only the columns the shape reads are copied for a subset.
+    let read = formula_inputs(shape);
     let fit_on = |subset: &[usize]| -> Option<Vec<f64>> {
-        let columns: Vec<Vec<f64>> = table
-            .columns
-            .iter()
-            .map(|c| subset.iter().map(|&r| c[r]).collect())
+        let columns: Vec<Vec<f64>> = (0..table.columns.len())
+            .map(|c| match read.binary_search(&c) {
+                Ok(_) => subset.iter().map(|&r| table.columns[c][r]).collect(),
+                Err(_) => Vec::new(),
+            })
             .collect();
         let y: Vec<f64> = subset.iter().map(|&r| y_all[r]).collect();
         crate::fit::fit_params(shape, &columns, &y, &opts).map(|(p, _)| p)
@@ -3417,11 +3444,12 @@ pub(crate) fn matching_rows(
     }
     let (inputs, scaled) = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     rows.iter()
         .copied()
         .filter(|&r| {
-            for (c, v) in row_values.iter_mut().enumerate() {
-                *v = table.columns[c][r];
+            for &c in &read {
+                row_values[c] = table.columns[c][r];
             }
             let pred = formula.eval_row(&row_values, &[]);
             // An exact check (no tolerance) takes no rounding of the inputs.
@@ -3455,13 +3483,14 @@ fn count_matching(
     }
     let (inputs, scaled) = input_rounding(formula, table);
     let mut row_values = vec![0.0; table.columns.len()];
+    let read = formula_inputs(formula);
     let mut matched = 0;
     for (i, &r) in rows.iter().enumerate() {
         if matched + (rows.len() - i) < need {
             return None;
         }
-        for (c, v) in row_values.iter_mut().enumerate() {
-            *v = table.columns[c][r];
+        for &c in &read {
+            row_values[c] = table.columns[c][r];
         }
         let pred = formula.eval_row(&row_values, &[]);
         let allowed = match tolerance(r) {
@@ -3712,21 +3741,55 @@ fn predictions_in_blocks(
     collect_vars(formula, &mut vars);
     vars.sort_unstable();
     vars.dedup();
-    let mut columns = vec![Vec::new(); table.columns.len()];
-    let mut predicted = vec![0.0; COMPILED_BLOCK];
-    for block in rows.chunks(COMPILED_BLOCK) {
+    // The values of the formula on `block`, into `out`, with `columns` as
+    // room for the copies of the columns it reads.
+    let evaluate = |block: &[usize], columns: &mut Vec<Vec<f64>>, out: &mut [f64]| {
+        columns.resize(table.columns.len(), Vec::new());
         for &c in &vars {
             let column = &table.columns[c];
             columns[c].clear();
             columns[c].extend(block.iter().map(|&r| column[r]));
         }
+        program.eval_from(columns, &[], 0, out);
+    };
+    // On many rows, the blocks of a stretch of rows are worked out on all
+    // cores, then handed to `each` in order, so it can still stop early.
+    #[cfg(feature = "parallel")]
+    if rows.len() >= 2 * PARALLEL_STRETCH {
+        use rayon::prelude::*;
+        let mut predicted = vec![0.0; PARALLEL_STRETCH];
+        for stretch in rows.chunks(PARALLEL_STRETCH) {
+            let out = &mut predicted[..stretch.len()];
+            out.par_chunks_mut(COMPILED_BLOCK)
+                .zip(stretch.par_chunks(COMPILED_BLOCK))
+                .for_each_init(Vec::new, |columns, (out, block)| {
+                    evaluate(block, columns, out)
+                });
+            for (block, out) in stretch
+                .chunks(COMPILED_BLOCK)
+                .zip(out.chunks(COMPILED_BLOCK))
+            {
+                if !each(block, out) {
+                    return;
+                }
+            }
+        }
+        return;
+    }
+    let mut columns = Vec::new();
+    let mut predicted = vec![0.0; COMPILED_BLOCK];
+    for block in rows.chunks(COMPILED_BLOCK) {
         let out = &mut predicted[..block.len()];
-        program.eval_from(&columns, &[], 0, out);
+        evaluate(block, &mut columns, out);
         if !each(block, out) {
             return;
         }
     }
 }
+
+/// Rows of a stretch that [`predictions_in_blocks`] works out on all cores.
+#[cfg(feature = "parallel")]
+const PARALLEL_STRETCH: usize = 32 * COMPILED_BLOCK;
 
 /// Rows above which [`robust_constants`] compares its fits on a spread of
 /// [`SCORE_SAMPLE_ROWS`] rows.
@@ -3861,7 +3924,7 @@ fn ratio_pair(table: &Table, target: usize, ranked: &[usize]) -> Option<(usize, 
                     let d = if share { xa[r] + xb[r] } else { xb[r] };
                     *v = if d != 0.0 { xa[r] / d } else { f64::NAN };
                 }
-                let score = correlation(&ratio, y, |v| v).abs();
+                let score = correlation(&ratio, y).abs();
                 if score.is_finite()
                     && score >= RATIO_SCORE
                     && best.is_none_or(|(s, _, _)| score > s)
@@ -3886,6 +3949,10 @@ const CATEGORY_DISCOUNT: f64 = 0.9;
 /// to be added as an extra input.
 const SECOND_FACTOR_SCORE: f64 = 0.98;
 
+/// Rows from which [`ranked_inputs`] scores the columns side by side.
+#[cfg(feature = "parallel")]
+const PARALLEL_SCORE_ROWS: usize = 100_000;
+
 /// The columns that may be inputs of `target`, best first.
 ///
 /// Each column is scored by how well it predicts the target: the best
@@ -3896,20 +3963,39 @@ const SECOND_FACTOR_SCORE: f64 = 0.98;
 fn ranked_inputs(table: &Table, target: usize, skip: &[bool]) -> Vec<usize> {
     let y = &table.columns[target];
     let present = y.iter().filter(|v| v.is_finite()).count();
-    let mut scored: Vec<(f64, usize)> = (0..table.columns.len())
-        .filter(|&c| c != target && !skip.get(c).copied().unwrap_or(false))
-        .filter(|&c| !is_constant(&table.columns[c]) && !table.is_category(c))
+    let forms = TargetForms::new(y);
+    let score = |c: usize| -> Option<(f64, usize)> {
+        let x = &table.columns[c];
+        if c == target
+            || skip.get(c).copied().unwrap_or(false)
+            || is_constant(x)
+            || table.is_category(c)
+        {
+            return None;
+        }
         // Only rows where every input is present are searched, so a column
         // missing in many of the target's rows would leave too few of them.
-        .filter(|&c| {
-            let x = &table.columns[c];
-            let both = (0..y.len())
-                .filter(|&r| y[r].is_finite() && x[r].is_finite())
-                .count();
-            both * 10 >= present * 8
-        })
-        .map(|c| (input_score(&table.columns[c], y), c))
-        .collect();
+        let both = x
+            .iter()
+            .zip(y)
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+            .count();
+        (both * 10 >= present * 8).then(|| (input_score_of(x, &forms), c))
+    };
+    // Each column on a core of its own on long columns, where scoring one
+    // takes a while.
+    #[cfg(feature = "parallel")]
+    let mut scored: Vec<(f64, usize)> = if y.len() >= PARALLEL_SCORE_ROWS {
+        use rayon::prelude::*;
+        (0..table.columns.len())
+            .into_par_iter()
+            .filter_map(score)
+            .collect()
+    } else {
+        (0..table.columns.len()).filter_map(score).collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let mut scored: Vec<(f64, usize)> = (0..table.columns.len()).filter_map(score).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut ranked: Vec<usize> = Vec::with_capacity(scored.len());
     for (_, c) in scored {
@@ -3947,10 +4033,8 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
         .map(|&c| {
             let x = &table.columns[c];
             let score = [
-                correlation(x, &ratio, |v| v).abs(),
-                residual
-                    .as_ref()
-                    .map_or(0.0, |r| correlation(x, r, |v| v).abs()),
+                correlation(x, &ratio).abs(),
+                residual.as_ref().map_or(0.0, |r| correlation(x, r).abs()),
             ]
             .into_iter()
             .filter(|v| v.is_finite())
@@ -4019,8 +4103,8 @@ fn second_pair(
                     };
                 }
                 let score = [
-                    correlation(&combined, &residual, |v| v).abs(),
-                    correlation(&combined, &ratio, |v| v).abs(),
+                    correlation(&combined, &residual).abs(),
+                    correlation(&combined, &ratio).abs(),
                 ]
                 .into_iter()
                 .filter(|v| v.is_finite())
@@ -4036,10 +4120,34 @@ fn second_pair(
 
 /// How well column `x` predicts `y`, from 0 to 1.
 fn input_score(x: &[f64], y: &[f64]) -> f64 {
+    input_score_of(x, &TargetForms::new(y))
+}
+
+/// A target as inputs are ranked against it: as it is, its logarithm and
+/// its square root, worked out once for all the columns scored.
+pub(crate) struct TargetForms<'a> {
+    y: &'a [f64],
+    ln: Vec<f64>,
+    sqrt: Vec<f64>,
+}
+
+impl<'a> TargetForms<'a> {
+    pub(crate) fn new(y: &'a [f64]) -> TargetForms<'a> {
+        TargetForms {
+            y,
+            ln: y.iter().map(|v| v.abs().ln()).collect(),
+            sqrt: y.iter().map(|v| v.abs().sqrt()).collect(),
+        }
+    }
+}
+
+/// [`input_score`] of `x` against a target's [`TargetForms`].
+pub(crate) fn input_score_of(x: &[f64], target: &TargetForms) -> f64 {
+    let y = target.y;
     let mut s = [
-        correlation(x, y, |v| v),
-        correlation(x, y, |v| v.abs().ln()),
-        correlation(x, y, |v| v.abs().sqrt()),
+        correlation(x, y),
+        correlation(x, &target.ln),
+        correlation(x, &target.sqrt),
     ]
     .into_iter()
     .map(f64::abs)
@@ -4145,21 +4253,164 @@ fn is_constant(x: &[f64]) -> bool {
 }
 
 /// Pearson correlation between `x` and `f(y)` over rows where both are finite.
-fn correlation(x: &[f64], y: &[f64], f: impl Fn(f64) -> f64) -> f64 {
-    let pairs: Vec<(f64, f64)> = x
-        .iter()
-        .zip(y)
-        .map(|(a, b)| (*a, f(*b)))
-        .filter(|(a, b)| a.is_finite() && b.is_finite())
-        .collect();
-    let n = pairs.len() as f64;
-    if n < 3.0 {
+/// Columns of the other columns from which a table is wide enough for
+/// [`unrelated_in_wide_table`] to leave columns out.
+pub const WIDE_TABLE_COLUMNS: usize = 200;
+
+/// Whether `target` of a table with at least [`WIDE_TABLE_COLUMNS`] other
+/// numeric columns follows none of them: its correlation with each (as the
+/// search ranks inputs, or with the distance of the input from its mean,
+/// for `x^2`) stays near what that many unrelated columns give by chance.
+/// Such a column is not searched, and the report lists it (#414). A sum of
+/// many columns follows each of them too little to be found this way, so
+/// on a table this wide it is left out as well.
+pub fn unrelated_in_wide_table(table: &Table, target: usize) -> bool {
+    WideScreen::new(table).is_some_and(|w| w.unrelated(table, target))
+}
+
+/// [`unrelated_in_wide_table`] for every column: whether each is left out.
+pub fn unrelated_columns(table: &Table) -> Vec<bool> {
+    let n = table.columns.len();
+    let Some(wide) = WideScreen::new(table) else {
+        return vec![false; n];
+    };
+    let one = |t: usize| wide.unrelated(table, t);
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(one).collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        (0..n).map(one).collect()
+    }
+}
+
+/// What [`unrelated_in_wide_table`] needs of every column, worked out once.
+struct WideScreen {
+    /// The numeric columns that aren't constant.
+    others: Vec<usize>,
+    /// Each column's distance from its mean (for `x^2`), by column.
+    distance: Vec<Vec<f64>>,
+    /// Whether a column has few enough values to be compared by group.
+    few: Vec<bool>,
+}
+
+impl WideScreen {
+    /// `None` when the table isn't wide enough to leave columns out.
+    fn new(table: &Table) -> Option<WideScreen> {
+        let others: Vec<usize> = (0..table.columns.len())
+            .filter(|&c| !table.is_category(c) && !is_constant(&table.columns[c]))
+            .collect();
+        // The target itself is among them: a table this wide has one more.
+        if others.len() <= WIDE_TABLE_COLUMNS {
+            return None;
+        }
+        let mut distance = vec![Vec::new(); table.columns.len()];
+        let mut few = vec![false; table.columns.len()];
+        for &c in &others {
+            let x = &table.columns[c];
+            let (sum, count) = x
+                .iter()
+                .filter(|v| v.is_finite())
+                .fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+            let mean = sum / count.max(1) as f64;
+            distance[c] = x.iter().map(|v| (v - mean).abs()).collect();
+            few[c] = distinct_values(x, MAX_INPUT_CATEGORIES + 1) <= MAX_INPUT_CATEGORIES;
+        }
+        Some(WideScreen {
+            others,
+            distance,
+            few,
+        })
+    }
+
+    fn unrelated(&self, table: &Table, target: usize) -> bool {
+        let y = &table.columns[target];
+        let others = self.others.iter().filter(|&&c| c != target);
+        if self.others.len() - usize::from(self.others.contains(&target)) < WIDE_TABLE_COLUMNS
+            || distinct_values(y, 3) < 3
+            || table.is_category(target)
+        {
+            return false;
+        }
+        let n = y.iter().filter(|v| v.is_finite()).count().max(2) as f64;
+        // The largest of that many correlations of unrelated columns is
+        // about sqrt(2 ln k / n); half as much again, and at least 0.3, is a
+        // relation.
+        let k = (self.others.len() - 1) as f64;
+        let needed = (1.5 * (2.0 * k.ln() / n).sqrt()).max(0.3);
+        // The target as the search ranks inputs against it: as it is, its
+        // logarithm and its square root.
+        let transformed: [Vec<f64>; 3] = [
+            y.clone(),
+            y.iter().map(|v| v.abs().ln()).collect(),
+            y.iter().map(|v| v.abs().sqrt()).collect(),
+        ];
+        let high = |x: &[f64]| transformed.iter().any(|t| pearson(x, t).abs() >= needed);
+        let follows = |c: usize| {
+            let x = &table.columns[c];
+            high(x)
+                || high(&self.distance[c])
+                || self.few[c] && CATEGORY_DISCOUNT * correlation_ratio(x, y) >= needed
+        };
+        !others.copied().any(follows)
+    }
+}
+
+/// The correlation of `x` and `y` on the rows where both are finite; 0 on
+/// fewer than 3.
+fn pearson(x: &[f64], y: &[f64]) -> f64 {
+    let (mut n, mut sx, mut sy) = (0usize, 0.0, 0.0);
+    for (a, b) in x.iter().zip(y) {
+        if a.is_finite() && b.is_finite() {
+            n += 1;
+            sx += a;
+            sy += b;
+        }
+    }
+    if n < 3 {
         return 0.0;
     }
-    let mx = pairs.iter().map(|p| p.0).sum::<f64>() / n;
-    let my = pairs.iter().map(|p| p.1).sum::<f64>() / n;
+    let (mx, my) = (sx / n as f64, sy / n as f64);
     let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
-    for (a, b) in &pairs {
+    for (a, b) in x.iter().zip(y) {
+        if a.is_finite() && b.is_finite() {
+            sxy += (a - mx) * (b - my);
+            sxx += (a - mx) * (a - mx);
+            syy += (b - my) * (b - my);
+        }
+    }
+    let r = sxy / (sxx * syy).sqrt();
+    if r.is_finite() {
+        r
+    } else {
+        0.0
+    }
+}
+
+/// The correlation of `x` and `y` on the rows where both are finite (NaN
+/// when either is constant there), 0 on fewer than 3 rows.
+fn correlation(x: &[f64], y: &[f64]) -> f64 {
+    // Summed in row order from -0.0, as `Iterator::sum` does, without
+    // copying the pairs.
+    let both = || {
+        x.iter()
+            .zip(y)
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+    };
+    let (mut n, mut sx, mut sy) = (0usize, -0.0, -0.0);
+    for (a, b) in both() {
+        n += 1;
+        sx += a;
+        sy += b;
+    }
+    if n < 3 {
+        return 0.0;
+    }
+    let (mx, my) = (sx / n as f64, sy / n as f64);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (a, b) in both() {
         sxy += (a - mx) * (b - my);
         sxx += (a - mx) * (a - mx);
         syy += (b - my) * (b - my);
@@ -4488,6 +4739,17 @@ fn remap_vars(e: &Expr, map: &[usize]) -> Expr {
     }
 }
 
+/// The columns `e` reads, each once: the cells of a row to copy before
+/// evaluating it there (on a table of a thousand columns, the others would
+/// take most of the time).
+pub(crate) fn formula_inputs(e: &Expr) -> Vec<usize> {
+    let mut vars = Vec::new();
+    collect_vars(e, &mut vars);
+    vars.sort_unstable();
+    vars.dedup();
+    vars
+}
+
 pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
     match e {
         Expr::Var(i) => out.push(*i),
@@ -4503,6 +4765,48 @@ pub(crate) fn collect_vars(e: &Expr, out: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `columns` random whole numbers from 1 to 99 on 200 rows, then
+    /// `total = c3 + c7`.
+    fn wide_table(columns: usize) -> Table {
+        let mut seed = 4u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (1 + seed % 99) as f64
+        };
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); columns];
+        for _ in 0..200 {
+            for c in &mut cols {
+                c.push(next());
+            }
+        }
+        let total: Vec<f64> = (0..200).map(|r| cols[3][r] + cols[7][r]).collect();
+        cols.push(total);
+        let mut names: Vec<String> = (0..columns).map(|i| format!("c{i}")).collect();
+        names.push("total".into());
+        Table {
+            names,
+            columns: cols,
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn a_very_wide_table_leaves_out_the_columns_no_other_follows() {
+        // #414: 300 random columns and a sum of two of them.
+        let wide = wide_table(300);
+        let total = 300;
+        assert!(!unrelated_in_wide_table(&wide, total));
+        assert!(!unrelated_in_wide_table(&wide, 3));
+        assert!(unrelated_in_wide_table(&wide, 0));
+        let found = scan(&wide, &ScanConfig::with_depth(Depth::Fast));
+        assert!(found.iter().any(|d| d.target == total && d.matched == 200));
+        // Below 200 other columns, nothing is left out.
+        let narrow = wide_table(150);
+        assert!((0..=150).all(|c| !unrelated_in_wide_table(&narrow, c)));
+    }
 
     #[test]
     fn depths_are_named_and_set_the_search() {
@@ -5404,7 +5708,7 @@ mod tests {
             .map(|v| [5.0, -3.0, 9.0, 0.0][*v as usize])
             .collect();
         assert!((correlation_ratio(&x, &y) - 1.0).abs() < 1e-12);
-        assert!(correlation(&x, &y, |v| v).abs() < 0.5);
+        assert!(correlation(&x, &y).abs() < 0.5);
         // One row per category says nothing.
         let ids: Vec<f64> = (0..40).map(f64::from).collect();
         assert_eq!(correlation_ratio(&ids, &y), 0.0);

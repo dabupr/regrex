@@ -363,7 +363,32 @@ fn cholesky(a: &mut [f64], n: usize) -> Option<()> {
         let diag = s.sqrt();
         a[j * n + j] = diag;
         // Below the diagonal: a[i][j] = (a[i][j] - Σ a[i][k] a[j][k]) / a[j][j].
-        for i in j + 1..n {
+        // Four rows at a time: each sum still adds its terms in order, so
+        // the result is the same, but the four run side by side.
+        let mut i = j + 1;
+        while i + 4 <= n {
+            let (r0, r1, r2, r3) = (
+                &a[i * n..i * n + j],
+                &a[(i + 1) * n..(i + 1) * n + j],
+                &a[(i + 2) * n..(i + 2) * n + j],
+                &a[(i + 3) * n..(i + 3) * n + j],
+            );
+            // From -0.0, as `Iterator::sum` starts.
+            let (mut d0, mut d1, mut d2, mut d3) = (-0.0, -0.0, -0.0, -0.0);
+            for k in 0..j {
+                let y = rj[k];
+                d0 += r0[k] * y;
+                d1 += r1[k] * y;
+                d2 += r2[k] * y;
+                d3 += r3[k] * y;
+            }
+            for (o, d) in [d0, d1, d2, d3].into_iter().enumerate() {
+                let at = (i + o) * n + j;
+                a[at] = (a[at] - d) / diag;
+            }
+            i += 4;
+        }
+        for i in i..n {
             let row_i = &mut a[i * n..i * n + n];
             let dot: f64 = row_i[..j].iter().zip(&rj).map(|(x, y)| x * y).sum();
             row_i[j] = (row_i[j] - dot) / diag;

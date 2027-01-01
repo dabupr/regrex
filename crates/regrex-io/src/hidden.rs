@@ -61,6 +61,24 @@ fn enough(found: usize, present: usize) -> bool {
     found as f64 >= MIN_SHARE * present as f64
 }
 
+/// Whether at least `share` of `present` cells can still be read by `reads`,
+/// told without reading them all: it stops as soon as too many fail. A
+/// column of two million labels rules out every hidden number this way
+/// after a fifth of its cells.
+fn can_reach(cells: &[&str], share: f64, present: usize, reads: impl Fn(&str) -> bool) -> bool {
+    let need = share * present as f64;
+    let mut failed = 0;
+    for s in cells {
+        if !reads(s) {
+            failed += 1;
+            if ((cells.len() - failed) as f64) < need {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// At least `min` different values.
 fn varies(values: &[Option<f64>], min: usize) -> bool {
     let mut seen: Vec<f64> = values.iter().flatten().copied().collect();
@@ -105,6 +123,9 @@ fn wkt_points(name: &str, cells: &[&str], present: usize) -> Option<Vec<Hidden>>
             .collect::<Option<_>>()?;
         (2..=3).contains(&coords.len()).then_some(coords)
     };
+    if !can_reach(cells, MIN_SHARE, present, |s| parse(s).is_some()) {
+        return None;
+    }
     let parsed: Vec<Option<Vec<(f64, u32)>>> = cells.iter().map(|s| parse(s)).collect();
     let found = parsed.iter().flatten().count();
     if found == 0 || !enough(found, present) {
@@ -144,6 +165,9 @@ fn prefixed(name: &str, cells: &[&str], present: usize) -> Option<Hidden> {
         }
         Some((prefix.to_string(), num.parse().ok()?))
     };
+    if !can_reach(cells, MIN_SHARE, present, |s| split(s).is_some()) {
+        return None;
+    }
     let parsed: Vec<Option<(String, f64)>> = cells.iter().map(|s| split(s)).collect();
     // The most common prefix.
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -194,6 +218,9 @@ fn fraction(name: &str, cells: &[&str], present: usize, comma_decimal: bool) -> 
         let (a, d) = (number(a, comma_decimal)?, number(d, comma_decimal)?);
         (d != 0.0).then_some(a / d)
     };
+    if !can_reach(cells, MIN_PART, present, |s| find(s).is_some()) {
+        return None;
+    }
     let values: Vec<Option<f64>> = cells.iter().map(|s| find(s)).collect();
     let found = values.iter().flatten().count();
     let share = found as f64 >= MIN_PART * present as f64;
@@ -224,6 +251,9 @@ fn list_length(name: &str, cells: &[&str], present: &[&str]) -> Option<Hidden> {
             1
         }
     };
+    if !can_reach(present, MIN_LISTS, present.len(), |s| items(s) > 1) {
+        return None;
+    }
     let lists = present.iter().filter(|s| items(s) > 1).count();
     if (lists as f64) < MIN_LISTS * present.len() as f64 {
         return None;
