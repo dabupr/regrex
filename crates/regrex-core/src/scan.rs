@@ -563,19 +563,21 @@ pub fn explain_column_in(
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
     let explain = |config: &ScanConfig| {
         let go_on = || !config.search.stop.is_stopped();
-        explain_column_skipping(table, target, config, &skip)
-            .or_else(|| {
-                go_on()
-                    .then(|| crate::steps::explain_by_steps(table, target, config, profile, &skip))
-                    .flatten()
-            })
-            .or_else(|| {
-                go_on()
-                    .then(|| {
-                        crate::regime::explain_by_regime(table, target, config, profile, &skip)
-                    })
-                    .flatten()
-            })
+        let found = explain_column_skipping(table, target, config, &skip);
+        // A formula of the row's own columns that leaves many rows to
+        // another one may be a link to the rows before (a record so far).
+        let steps = || crate::steps::explain_by_steps(table, target, config, profile, &skip);
+        let found = match found {
+            Some(d) if !explained_well(Some(&d)) && go_on() => {
+                Some(steps().filter(|s| explained_well(Some(s))).unwrap_or(d))
+            }
+            found => found,
+        };
+        found.or_else(|| go_on().then(steps).flatten()).or_else(|| {
+            go_on()
+                .then(|| crate::regime::explain_by_regime(table, target, config, profile, &skip))
+                .flatten()
+        })
     };
     let found = explain(config);
     match config.deeper() {
@@ -685,6 +687,18 @@ pub fn explain_column_detailed_in(
     };
     let explain = |config: &ScanConfig| {
         let mut e = explain_column_events(table, target, config, &skip, &quiet);
+        // A formula of the row's own columns that leaves many rows to
+        // another one may be a link to the rows before (a record so far).
+        if e.found.as_ref().is_some_and(|d| !explained_well(Some(d)))
+            && !config.search.stop.is_stopped()
+        {
+            if let Some(s) = crate::steps::explain_by_steps(table, target, config, profile, &skip)
+                .filter(|s| explained_well(Some(s)))
+            {
+                e.found = Some(s);
+                e.near_misses.clear();
+            }
+        }
         if e.found.is_none() && !config.search.stop.is_stopped() {
             e.found = crate::steps::explain_by_steps(table, target, config, profile, &skip)
                 .or_else(|| {

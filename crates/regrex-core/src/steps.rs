@@ -76,6 +76,7 @@ pub(crate) fn explain_by_steps_in(
     distance(table, target, &candidates, &steps, config)
         .or_else(|| running_total(table, target, &candidates, &steps, config))
         .or_else(|| change(table, target, &candidates, &steps, config))
+        .or_else(|| window(table, target, &candidates, order, config))
         .or_else(|| {
             (target != order.column)
                 .then(|| slope(table, target, &candidates, order, config))
@@ -389,6 +390,17 @@ fn running_total(
         if 2 * telling < rows.len() {
             continue;
         }
+        // Steps the column added must vary by more than the tolerance: a
+        // row number grows by 1 a row, which any column between 0 and 2
+        // "adds" within the rounding (`id = previous id + height_m`, #429).
+        let (lo, hi) = rows
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| {
+                (lo.min(x[r]), hi.max(x[r]))
+            });
+        if hi - lo <= 2.0 * tol {
+            continue;
+        }
         if best.as_ref().is_none_or(|b| rows.len() > b.1.len()) {
             best = Some((c, rows, checked));
         }
@@ -479,6 +491,159 @@ fn change(
     Some(derived(
         target,
         (CHANGES[k].0)(&table.names[c]),
+        vec![c],
+        rows,
+        failed,
+    ))
+}
+
+/// Share of the rows a window or record must explain beyond those where
+/// the target holds its commonest value.
+const USUAL_MARGIN: f64 = 0.05;
+
+/// Longest window of rows tried by [`window`].
+const MAX_WINDOW: usize = 12;
+
+/// What [`window`] takes over the rows before: the mean or the sum of the
+/// last `k` values (a moving average), or the largest or smallest value so
+/// far (a record).
+#[derive(Clone, Copy, PartialEq)]
+enum Window {
+    Mean(usize),
+    Sum(usize),
+    Max,
+    Min,
+}
+
+impl Window {
+    fn text(self, x: &str) -> String {
+        match self {
+            Window::Mean(k) => format!("mean of {x} over the last {k} rows"),
+            Window::Sum(k) => format!("sum of {x} over the last {k} rows"),
+            Window::Max => format!("largest {x} so far"),
+            Window::Min => format!("smallest {x} so far"),
+        }
+    }
+}
+
+/// `target` is a moving average or moving sum of another column over the
+/// last `k` rows of the order, or its largest or smallest value so far
+/// (#428). Rows without a full window (the first `k - 1` of a group) are
+/// not checked.
+fn window(
+    table: &Table,
+    target: usize,
+    candidates: &[usize],
+    order: &Order,
+    config: &ScanConfig,
+) -> Option<DerivedColumn> {
+    let t = &table.columns[target];
+    let sorted = &order.sorted;
+    let kinds: Vec<Window> = (2..=MAX_WINDOW)
+        .map(Window::Mean)
+        .chain((2..=MAX_WINDOW).map(Window::Sum))
+        .chain([Window::Max, Window::Min])
+        .collect();
+    let mut best: Option<(usize, Window, Vec<usize>, Vec<usize>)> = None;
+    for &c in candidates {
+        let x = &table.columns[c];
+        let (rt, rc) = (rounding(table, target), rounding(table, c));
+        let window_rows = |kind: Window, upto: usize| {
+            let (mut rows, mut failed) = (Vec::new(), Vec::new());
+            let (mut record, mut start) = (f64::NAN, 0);
+            for (i, &r) in sorted[..upto].iter().enumerate() {
+                if i > 0 && order.group_of[sorted[i - 1]] != order.group_of[r] {
+                    start = i;
+                    record = f64::NAN;
+                }
+                let value = match kind {
+                    Window::Mean(k) | Window::Sum(k) => {
+                        if i + 1 < start + k {
+                            continue;
+                        }
+                        let s: f64 = sorted[i + 1 - k..=i].iter().map(|&q| x[q]).sum();
+                        let k = k as f64;
+                        if let Window::Mean(_) = kind {
+                            (s / k, rt + rc)
+                        } else {
+                            (s, rt + rc * k)
+                        }
+                    }
+                    Window::Max | Window::Min => {
+                        if x[r].is_finite() {
+                            record = match kind {
+                                Window::Max => record.max(x[r]),
+                                _ => record.min(x[r]),
+                            };
+                        }
+                        (record, rt + rc)
+                    }
+                };
+                let (v, tol) = value;
+                if !v.is_finite() || !t[r].is_finite() {
+                    continue;
+                }
+                if (t[r] - v).abs() <= tol.max(1e-9 * v.abs()) {
+                    rows.push(r);
+                } else {
+                    failed.push(r);
+                }
+            }
+            (rows, failed)
+        };
+        for &kind in &kinds {
+            // The first rows first: most kinds fail there already.
+            let (rows, failed) = window_rows(kind, SAMPLE_STEPS.min(sorted.len()));
+            let checked = rows.len() + failed.len();
+            if checked >= MIN_STRETCH
+                && (rows.len() as f64) < (config.min_match - 0.05) * checked as f64
+            {
+                continue;
+            }
+            let (rows, failed) = if sorted.len() > SAMPLE_STEPS {
+                window_rows(kind, sorted.len())
+            } else {
+                (rows, failed)
+            };
+            let checked = rows.len() + failed.len();
+            if checked < MIN_STRETCH || (rows.len() as f64) < config.min_match * checked as f64 {
+                continue;
+            }
+            // The target must not just copy the column: a record that is
+            // the value itself on most rows, or a window on a constant.
+            let same = rows
+                .iter()
+                .filter(|&&r| (t[r] - x[r]).abs() <= rt + rc)
+                .count();
+            if 2 * same > rows.len() {
+                continue;
+            }
+            // Nor hold mostly where the target keeps its usual value: a
+            // column of zeros is the smallest of anything that starts at
+            // zero.
+            let mut values: Vec<f64> = rows.iter().chain(&failed).map(|&r| t[r]).collect();
+            values.sort_by(f64::total_cmp);
+            let (mut usual, mut run) = (0, 0);
+            for i in 0..values.len() {
+                run = if i > 0 && values[i] == values[i - 1] {
+                    run + 1
+                } else {
+                    1
+                };
+                usual = usual.max(run);
+            }
+            if (rows.len() as f64) < usual as f64 + USUAL_MARGIN * checked as f64 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| rows.len() > b.2.len()) {
+                best = Some((c, kind, rows, failed));
+            }
+        }
+    }
+    let (c, kind, rows, failed) = best?;
+    Some(derived(
+        target,
+        kind.text(&table.names[c]),
         vec![c],
         rows,
         failed,
@@ -949,6 +1114,59 @@ mod tests {
         );
         assert_eq!(d.matched, d.checked);
         assert!(explain(&t, "revenue").is_none());
+    }
+
+    fn lcg(seed: &mut u64, n: u64) -> f64 {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*seed >> 33) % n) as f64
+    }
+
+    #[test]
+    fn a_moving_average_and_a_record() {
+        // ma3 = mean of the last 3 sales, best = largest score so far (#428).
+        let mut seed = 3u64;
+        let sales: Vec<f64> = (0..60).map(|_| 50.0 + lcg(&mut seed, 101)).collect();
+        let ma3: Vec<f64> = (0..60)
+            .map(|i| {
+                if i < 2 {
+                    f64::NAN
+                } else {
+                    round((sales[i - 2] + sales[i - 1] + sales[i]) / 3.0, 2)
+                }
+            })
+            .collect();
+        let mut best = f64::NEG_INFINITY;
+        let record: Vec<f64> = sales
+            .iter()
+            .map(|&s| {
+                best = best.max(s);
+                best
+            })
+            .collect();
+        let week: Vec<f64> = (1..=60).map(f64::from).collect();
+        let t = table(
+            &["week", "sales", "ma3", "best"],
+            vec![week, sales, ma3, record],
+            vec![Some(0), Some(0), Some(2), Some(0)],
+        );
+        let d = explain(&t, "ma3").expect("a moving average");
+        assert_eq!(d.formula_text, "mean of sales over the last 3 rows");
+        assert_eq!(d.matched, d.checked);
+        let d = explain(&t, "best").expect("a record");
+        assert_eq!(d.formula_text, "largest sales so far");
+        assert_eq!(d.matched, d.checked);
+    }
+
+    #[test]
+    fn a_row_number_is_no_running_total() {
+        // id grows by 1 a row; height stays within 1 of that (#429).
+        let mut seed = 7u64;
+        let id: Vec<f64> = (1..=80).map(f64::from).collect();
+        let height: Vec<f64> = (0..80).map(|_| 1.5 + lcg(&mut seed, 51) / 100.0).collect();
+        let t = table(&["id", "height"], vec![id, height], vec![Some(0), Some(2)]);
+        assert!(explain(&t, "id").is_none());
     }
 
     #[test]
