@@ -293,6 +293,7 @@ fn unary(u: UnaryOp, v: &mut [f64]) {
         UnaryOp::Sin => each!(x => x.sin()),
         UnaryOp::Cos => each!(x => x.cos()),
         UnaryOp::Abs => each!(x => x.abs()),
+        UnaryOp::Year | UnaryOp::Month | UnaryOp::Day => each!(x => u.apply(*x)),
     }
 }
 

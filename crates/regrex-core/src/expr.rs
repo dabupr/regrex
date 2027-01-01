@@ -23,6 +23,37 @@ pub enum UnaryOp {
     /// `abs(x)`. Not in [`UnaryOp::ALL`]: the scan only tries it around a
     /// difference of two inputs, as in `gap = abs(a - b)`.
     Abs,
+    /// `year(x)`: the calendar year of the date `x` days after 1970-01-01
+    /// (proleptic Gregorian calendar). Not in [`UnaryOp::ALL`]: the scan
+    /// only tries it on a column of dates, as in `year = year(date)`.
+    Year,
+    /// `month(x)`: the month (1 to 12) of the date `x` days after
+    /// 1970-01-01. See [`UnaryOp::Year`].
+    Month,
+    /// `day(x)`: the day of the month (1 to 31) of the date `x` days after
+    /// 1970-01-01. See [`UnaryOp::Year`].
+    Day,
+}
+
+/// The year, month and day of the date `days` after 1970-01-01, in the
+/// proleptic Gregorian calendar (H. Hinnant's `civil_from_days`).
+pub(crate) fn civil_from_days(days: f64) -> (f64, f64, f64) {
+    if !days.is_finite() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let z = days.floor() + 719_468.0;
+    let era = (z / 146_097.0).floor();
+    let doe = z - era * 146_097.0;
+    let yoe = ((doe - (doe / 1460.0).floor() + (doe / 36_524.0).floor()
+        - (doe / 146_096.0).floor())
+        / 365.0)
+        .floor();
+    let doy = doe - (365.0 * yoe + (yoe / 4.0).floor() - (yoe / 100.0).floor());
+    let mp = ((5.0 * doy + 2.0) / 153.0).floor();
+    let day = doy - ((153.0 * mp + 2.0) / 5.0).floor() + 1.0;
+    let month = if mp < 10.0 { mp + 3.0 } else { mp - 9.0 };
+    let year = yoe + era * 400.0 + if month <= 2.0 { 1.0 } else { 0.0 };
+    (year, month, day)
 }
 
 impl UnaryOp {
@@ -49,6 +80,9 @@ impl UnaryOp {
             UnaryOp::Sin => x.sin(),
             UnaryOp::Cos => x.cos(),
             UnaryOp::Abs => x.abs(),
+            UnaryOp::Year => civil_from_days(x).0,
+            UnaryOp::Month => civil_from_days(x).1,
+            UnaryOp::Day => civil_from_days(x).2,
         }
     }
 
@@ -63,6 +97,9 @@ impl UnaryOp {
             UnaryOp::Sin => "sin",
             UnaryOp::Cos => "cos",
             UnaryOp::Abs => "abs",
+            UnaryOp::Year => "year",
+            UnaryOp::Month => "month",
+            UnaryOp::Day => "day",
         }
     }
 }

@@ -299,6 +299,9 @@ impl Parser<'_> {
                         "sin" => UnaryOp::Sin,
                         "cos" => UnaryOp::Cos,
                         "abs" => UnaryOp::Abs,
+                        "year" => UnaryOp::Year,
+                        "month" => UnaryOp::Month,
+                        "day" => UnaryOp::Day,
                         "floor" => {
                             self.pos += 1;
                             let arg = self.expr()?;

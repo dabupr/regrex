@@ -31,7 +31,7 @@ impl Rng {
     }
 }
 
-const UNARY: [UnaryOp; 8] = [
+const UNARY: [UnaryOp; 11] = [
     UnaryOp::Neg,
     UnaryOp::Square,
     UnaryOp::Sqrt,
@@ -40,6 +40,9 @@ const UNARY: [UnaryOp; 8] = [
     UnaryOp::Sin,
     UnaryOp::Cos,
     UnaryOp::Abs,
+    UnaryOp::Year,
+    UnaryOp::Month,
+    UnaryOp::Day,
 ];
 
 const BINARY: [BinaryOp; 7] = [

@@ -560,6 +560,9 @@ pub fn explain_column_in(
     if let Some(copy) = copies.get(target).and_then(Option::as_ref) {
         return Some(copy.clone());
     }
+    if let Some(part) = calendar_part(table, target, config) {
+        return Some(part);
+    }
     let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
     let explain = |config: &ScanConfig| {
         let go_on = || !config.search.stop.is_stopped();
@@ -673,6 +676,17 @@ pub fn explain_column_detailed_in(
         });
         return Explanation {
             found: Some(copy.clone()),
+            near_misses: Vec::new(),
+        };
+    }
+    if let Some(part) = calendar_part(table, target, config) {
+        on_event(ScanEvent::Done {
+            target,
+            found: true,
+            near_misses: 0,
+        });
+        return Explanation {
+            found: Some(part),
             near_misses: Vec::new(),
         };
     }
@@ -911,6 +925,52 @@ pub fn find_copies(table: &Table, config: &ScanConfig) -> Vec<Option<DerivedColu
         }
     }
     out
+}
+
+/// Dates with times are read as minutes since 1970, dates alone as days:
+/// a column of dates with values this large holds minutes.
+const MINUTES_FROM: f64 = 1e6;
+
+/// `target` is the year, month or day of a column of dates on nearly every
+/// row (`year = year(date)`, #383). No formula of the usual operators gives
+/// the calendar year: `1970 + date / 365.25` is off around New Year.
+fn calendar_part(table: &Table, target: usize, config: &ScanConfig) -> Option<DerivedColumn> {
+    let y = &table.columns[target];
+    if table.is_timestamp(target)
+        || table.is_category(target)
+        || table.decimals.get(target).copied().flatten() != Some(0)
+        || distinct_values(y, 2) < 2
+    {
+        return None;
+    }
+    let mut best: Option<(Expr, Vec<usize>, Vec<usize>)> = None;
+    for c in (0..table.columns.len()).filter(|&c| c != target && table.is_timestamp(c)) {
+        let x = &table.columns[c];
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| x[r].is_finite() && y[r].is_finite())
+            .collect();
+        if rows.len() < MIN_UNUSUAL_ROWS {
+            continue;
+        }
+        let largest = rows.iter().fold(0.0f64, |m, &r| m.max(x[r].abs()));
+        let days = if largest >= MINUTES_FROM {
+            Expr::binary(BinaryOp::Div, Expr::Var(c), Expr::Const(1440.0))
+        } else {
+            Expr::Var(c)
+        };
+        for op in [UnaryOp::Year, UnaryOp::Month, UnaryOp::Day] {
+            let formula = Expr::unary(op, days.clone());
+            let zero = |_: usize| 0.0;
+            let matched = matching_rows(&formula, table, &rows, y, &zero);
+            if (matched.len() as f64) >= config.min_match * rows.len() as f64
+                && best.as_ref().is_none_or(|b| matched.len() > b.1.len())
+            {
+                best = Some((formula, matched, rows.clone()));
+            }
+        }
+    }
+    let (formula, matched, rows) = best?;
+    Some(derived(table, target, formula, &rows, &matched))
 }
 
 /// `y = a * x + b` with `a` in [`COPY_SCALES`], when it holds in enough rows.
@@ -5192,6 +5252,43 @@ mod tests {
         let vat = found.iter().find(|d| d.target == 1).expect("vat");
         assert!(vat.formula_text.starts_with("0.21 * net"), "{texts:?}");
         assert!(texts.contains(&"net + vat"), "{texts:?}");
+    }
+
+    #[test]
+    fn the_year_of_a_date_is_found() {
+        // `year` is the calendar year of `date` (days since 1970), which
+        // `1970 + date / 365.25` misses around New Year (#383); `month` is
+        // its month, and `start` holds minutes.
+        let days: Vec<f64> = (0..400).map(|i| 5000.0 + f64::from(i) * 37.3).collect();
+        let days: Vec<f64> = days.iter().map(|d| d.floor()).collect();
+        let (mut year, mut month) = (vec![], vec![]);
+        for &d in &days {
+            let (y, m, _) = crate::expr::civil_from_days(d);
+            year.push(y);
+            month.push(m);
+        }
+        let minutes: Vec<f64> = days.iter().map(|d| d * 1440.0 + 600.0).collect();
+        let table = Table {
+            names: ["date", "start", "year", "month"]
+                .map(String::from)
+                .to_vec(),
+            columns: vec![days, minutes, year, month],
+            decimals: vec![Some(0); 4],
+            timestamps: vec![true, true, false, false],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+        };
+        assert_eq!(text(2).as_deref(), Some("year(date)"), "{found:?}");
+        assert_eq!(text(3).as_deref(), Some("month(date)"), "{found:?}");
+        assert_eq!(crate::expr::civil_from_days(0.0), (1970.0, 1.0, 1.0));
+        assert_eq!(crate::expr::civil_from_days(-1.0), (1969.0, 12.0, 31.0));
+        assert_eq!(crate::expr::civil_from_days(11016.0), (2000.0, 2.0, 29.0));
     }
 
     #[test]
