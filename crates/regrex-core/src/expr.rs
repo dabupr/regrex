@@ -435,6 +435,13 @@ fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: Option<&[String]>) ->
             write!(f, " - ")?;
             write_operand(f, &nb, names, 2)
         }
+        // `a - (-100)` as `a + 100`, `a - -2 * b` as `a + 2 * b`.
+        Expr::Binary(BinaryOp::Sub, a, b) if negated_leading(b).is_some() => {
+            let nb = negated_leading(b).expect("checked");
+            write_operand(f, a, names, 1)?;
+            write!(f, " + ")?;
+            write_operand(f, &nb, names, 1)
+        }
         Expr::Binary(BinaryOp::Add, a, b) if negated_leading(a).is_some() => {
             let na = negated_leading(a).expect("checked");
             write_operand(f, b, names, 1)?;

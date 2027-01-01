@@ -862,6 +862,61 @@ fn solve_for_the_result(
         *d = derived(table, x, solved, &rows, &matched);
     }
     found.sort_by_key(|d| d.target);
+    solve_for_the_left_out(table, config, found);
+}
+
+/// A formula that leaves out a column of another one's relation and only
+/// holds within its rounding (`people = 1.15 * bill / each` for a whole
+/// number, where the tip is 10, 15 or 20 %) gives way to that relation
+/// solved for it: `people = bill * (tip_pct + 100) / (100 * each)`.
+fn solve_for_the_left_out(table: &Table, config: &ScanConfig, found: &mut [DerivedColumn]) {
+    let plain = |d: &DerivedColumn| {
+        !d.copy && !d.steps && d.regime.is_none() && d.other.is_none() && d.within.is_none()
+    };
+    let targets: Vec<usize> = found.iter().map(|d| d.target).collect();
+    for i in 0..found.len() {
+        let d = &found[i];
+        if !plain(d) || d.formula.num_params() > 0 {
+            continue;
+        }
+        let t = d.target;
+        let y = &table.columns[t];
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| !d.exceptions.contains(&r) && y[r].is_finite())
+            .collect();
+        // Already exact, up to floating point: nothing left out.
+        let hair = |r: usize| 1e-9 * y[r].abs().max(1.0);
+        if matching_rows(&d.formula, table, &rows, y, &hair).len() == rows.len() {
+            continue;
+        }
+        let replacement = found.iter().filter(|e| {
+            e.target != t
+                && plain(e)
+                && explained_well(Some(e))
+                && e.inputs.contains(&t)
+                && d.inputs.iter().all(|c| e.inputs.contains(c) || *c == e.target)
+                // It reads a column the formula left out (the tip), a
+                // given one, not just a column computed from the same ones
+                // (`vat = gross - net` for `vat = 0.21 * net`).
+                && e.inputs.iter().any(|c| *c != t && !d.inputs.contains(c) && !targets.contains(c))
+        });
+        let mut best: Option<DerivedColumn> = None;
+        for e in replacement {
+            let Some(solved) = crate::solve::solve_for(&e.formula, e.target, t) else {
+                continue;
+            };
+            let all: Vec<usize> = (0..table.n_rows()).filter(|&r| y[r].is_finite()).collect();
+            let tolerance = row_tolerance(table, t, config);
+            let matched = matching_rows(&solved, table, &all, y, &tolerance);
+            if matched.len() >= d.matched && best.as_ref().is_none_or(|b| matched.len() > b.matched)
+            {
+                best = Some(derived(table, t, solved, &all, &matched));
+            }
+        }
+        if let Some(b) = best {
+            found[i] = b;
+        }
+    }
 }
 
 /// Leaves out a formula for a whole-number column that only holds once
@@ -5928,6 +5983,42 @@ mod tests {
         let found = scan(&table, &ScanConfig::default());
         let d = found.iter().find(|d| d.target == 2).expect("m");
         assert_eq!(d.formula_text, "(seconds mod 3600) div 60");
+    }
+
+    #[test]
+    fn a_formula_that_leaves_out_the_tip_gives_way() {
+        // each = round(bill * (1 + tip / 100) / people, 2), people 1 to 8:
+        // `people = 1.15 * bill / each` stays within 0.5 of the people but
+        // leaves out the tip; the relation is stated in full.
+        let mut seed = 21u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..60 {
+            let bill = (2000 + next(28000)) as f64 / 100.0;
+            let tip = [10.0, 15.0, 20.0][next(3) as usize];
+            let people = 1.0 + next(8) as f64;
+            let each = (bill * (1.0 + tip / 100.0) / people * 100.0).round() / 100.0;
+            for (c, v) in columns.iter_mut().zip([bill, tip, people, each]) {
+                c.push(v);
+            }
+        }
+        let table = Table {
+            names: ["bill", "tip_pct", "people", "each"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(2), Some(0), Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        for d in found.iter().filter(|d| d.target == 2) {
+            assert!(d.inputs.contains(&1), "{}", d.formula_text);
+        }
     }
 
     #[test]

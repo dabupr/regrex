@@ -70,6 +70,10 @@ fn tidy(e: &Expr) -> Expr {
             (a, Expr::Const(k)) if k != 0.0 && crate::expr::constant_complexity(1.0 / k) == 1 => {
                 tidy(&Expr::binary(BinaryOp::Mul, Expr::Const(1.0 / k), a))
             }
+            // `p / (a / b)` as `p * b / a`.
+            (p, Expr::Binary(BinaryOp::Div, a, b)) => {
+                Expr::binary(BinaryOp::Div, Expr::binary(BinaryOp::Mul, p, *b), *a)
+            }
             (a, b) => Expr::binary(BinaryOp::Div, a, b),
         },
         Expr::Binary(BinaryOp::Mul, a, b) => {
