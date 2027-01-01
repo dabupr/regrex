@@ -3500,7 +3500,7 @@ fn ratio_pair(table: &Table, target: usize, ranked: &[usize]) -> Option<(usize, 
                     let d = if share { xa[r] + xb[r] } else { xb[r] };
                     *v = if d != 0.0 { xa[r] / d } else { f64::NAN };
                 }
-                let score = correlation(&ratio, y, |v| v).abs();
+                let score = correlation(&ratio, y).abs();
                 if score.is_finite()
                     && score >= RATIO_SCORE
                     && best.is_none_or(|(s, _, _)| score > s)
@@ -3532,23 +3532,45 @@ const SECOND_FACTOR_SCORE: f64 = 0.98;
 /// columns with few values (flags, codes) the correlation ratio, which also
 /// sees relations that are not straight lines (`speed + 100 * (mode - 1.5)^2`).
 /// Columns equal to a better one are left out: they would only take a slot.
+/// Rows from which [`ranked_inputs`] scores the columns side by side.
+const PARALLEL_SCORE_ROWS: usize = 100_000;
+
 fn ranked_inputs(table: &Table, target: usize, skip: &[bool]) -> Vec<usize> {
     let y = &table.columns[target];
     let present = y.iter().filter(|v| v.is_finite()).count();
-    let mut scored: Vec<(f64, usize)> = (0..table.columns.len())
-        .filter(|&c| c != target && !skip.get(c).copied().unwrap_or(false))
-        .filter(|&c| !is_constant(&table.columns[c]) && !table.is_category(c))
+    let forms = TargetForms::new(y);
+    let score = |c: usize| -> Option<(f64, usize)> {
+        let x = &table.columns[c];
+        if c == target
+            || skip.get(c).copied().unwrap_or(false)
+            || is_constant(x)
+            || table.is_category(c)
+        {
+            return None;
+        }
         // Only rows where every input is present are searched, so a column
         // missing in many of the target's rows would leave too few of them.
-        .filter(|&c| {
-            let x = &table.columns[c];
-            let both = (0..y.len())
-                .filter(|&r| y[r].is_finite() && x[r].is_finite())
-                .count();
-            both * 10 >= present * 8
-        })
-        .map(|c| (input_score(&table.columns[c], y), c))
-        .collect();
+        let both = x
+            .iter()
+            .zip(y)
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+            .count();
+        (both * 10 >= present * 8).then(|| (input_score_of(x, &forms), c))
+    };
+    // Each column on a core of its own on long columns, where scoring one
+    // takes a while.
+    #[cfg(feature = "parallel")]
+    let mut scored: Vec<(f64, usize)> = if y.len() >= PARALLEL_SCORE_ROWS {
+        use rayon::prelude::*;
+        (0..table.columns.len())
+            .into_par_iter()
+            .filter_map(score)
+            .collect()
+    } else {
+        (0..table.columns.len()).filter_map(score).collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let mut scored: Vec<(f64, usize)> = (0..table.columns.len()).filter_map(score).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut ranked: Vec<usize> = Vec::with_capacity(scored.len());
     for (_, c) in scored {
@@ -3586,10 +3608,8 @@ fn second_factor(table: &Table, target: usize, ranked: &[usize], taken: usize) -
         .map(|&c| {
             let x = &table.columns[c];
             let score = [
-                correlation(x, &ratio, |v| v).abs(),
-                residual
-                    .as_ref()
-                    .map_or(0.0, |r| correlation(x, r, |v| v).abs()),
+                correlation(x, &ratio).abs(),
+                residual.as_ref().map_or(0.0, |r| correlation(x, r).abs()),
             ]
             .into_iter()
             .filter(|v| v.is_finite())
@@ -3658,8 +3678,8 @@ fn second_pair(
                     };
                 }
                 let score = [
-                    correlation(&combined, &residual, |v| v).abs(),
-                    correlation(&combined, &ratio, |v| v).abs(),
+                    correlation(&combined, &residual).abs(),
+                    correlation(&combined, &ratio).abs(),
                 ]
                 .into_iter()
                 .filter(|v| v.is_finite())
@@ -3675,10 +3695,34 @@ fn second_pair(
 
 /// How well column `x` predicts `y`, from 0 to 1.
 fn input_score(x: &[f64], y: &[f64]) -> f64 {
+    input_score_of(x, &TargetForms::new(y))
+}
+
+/// A target as inputs are ranked against it: as it is, its logarithm and
+/// its square root, worked out once for all the columns scored.
+pub(crate) struct TargetForms<'a> {
+    y: &'a [f64],
+    ln: Vec<f64>,
+    sqrt: Vec<f64>,
+}
+
+impl<'a> TargetForms<'a> {
+    pub(crate) fn new(y: &'a [f64]) -> TargetForms<'a> {
+        TargetForms {
+            y,
+            ln: y.iter().map(|v| v.abs().ln()).collect(),
+            sqrt: y.iter().map(|v| v.abs().sqrt()).collect(),
+        }
+    }
+}
+
+/// [`input_score`] of `x` against a target's [`TargetForms`].
+pub(crate) fn input_score_of(x: &[f64], target: &TargetForms) -> f64 {
+    let y = target.y;
     let mut s = [
-        correlation(x, y, |v| v),
-        correlation(x, y, |v| v.abs().ln()),
-        correlation(x, y, |v| v.abs().sqrt()),
+        correlation(x, y),
+        correlation(x, &target.ln),
+        correlation(x, &target.sqrt),
     ]
     .into_iter()
     .map(f64::abs)
@@ -3920,21 +3964,28 @@ fn pearson(x: &[f64], y: &[f64]) -> f64 {
     }
 }
 
-fn correlation(x: &[f64], y: &[f64], f: impl Fn(f64) -> f64) -> f64 {
-    let pairs: Vec<(f64, f64)> = x
-        .iter()
-        .zip(y)
-        .map(|(a, b)| (*a, f(*b)))
-        .filter(|(a, b)| a.is_finite() && b.is_finite())
-        .collect();
-    let n = pairs.len() as f64;
-    if n < 3.0 {
+/// The correlation of `x` and `y` on the rows where both are finite (NaN
+/// when either is constant there), 0 on fewer than 3 rows.
+fn correlation(x: &[f64], y: &[f64]) -> f64 {
+    // Summed in row order from -0.0, as `Iterator::sum` does, without
+    // copying the pairs.
+    let both = || {
+        x.iter()
+            .zip(y)
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+    };
+    let (mut n, mut sx, mut sy) = (0usize, -0.0, -0.0);
+    for (a, b) in both() {
+        n += 1;
+        sx += a;
+        sy += b;
+    }
+    if n < 3 {
         return 0.0;
     }
-    let mx = pairs.iter().map(|p| p.0).sum::<f64>() / n;
-    let my = pairs.iter().map(|p| p.1).sum::<f64>() / n;
+    let (mx, my) = (sx / n as f64, sy / n as f64);
     let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
-    for (a, b) in &pairs {
+    for (a, b) in both() {
         sxy += (a - mx) * (b - my);
         sxx += (a - mx) * (a - mx);
         syy += (b - my) * (b - my);
@@ -5208,7 +5259,7 @@ mod tests {
             .map(|v| [5.0, -3.0, 9.0, 0.0][*v as usize])
             .collect();
         assert!((correlation_ratio(&x, &y) - 1.0).abs() < 1e-12);
-        assert!(correlation(&x, &y, |v| v).abs() < 0.5);
+        assert!(correlation(&x, &y).abs() < 0.5);
         // One row per category says nothing.
         let ids: Vec<f64> = (0..40).map(f64::from).collect();
         assert_eq!(correlation_ratio(&ids, &y), 0.0);
