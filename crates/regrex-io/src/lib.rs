@@ -887,7 +887,7 @@ fn excel_duration_text(days: f64) -> String {
 
 /// An ISO 8601 duration, as OpenDocument sheets store `[h]:mm` cells
 /// (`PT26H30M00S`, `P1DT2H`), in days.
-fn iso_duration_days(iso: &str) -> Option<f64> {
+pub(crate) fn iso_duration_days(iso: &str) -> Option<f64> {
     let rest = iso.strip_prefix('P')?;
     let (date, time) = rest.split_once('T').unwrap_or((rest, ""));
     let mut days = 0.0;

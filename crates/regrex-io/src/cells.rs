@@ -230,6 +230,42 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
 
+    // ISO 8601 durations, as web APIs write them (`PT4M13S`, `PT1H2M`).
+    let iso = |s: &str| {
+        s.trim()
+            .strip_prefix('P')
+            .filter(|r| !r.is_empty())
+            .and_then(|_| crate::iso_duration_days(s.trim()))
+    };
+    if reads_enough(&|s| iso(s).is_some()) {
+        let values: Vec<Option<f64>> = cells
+            .iter()
+            .map(|s| {
+                if is_missing(s) {
+                    None
+                } else {
+                    iso(s).map(|d| d * 1440.0)
+                }
+            })
+            .collect();
+        let decimals = if values
+            .iter()
+            .flatten()
+            .all(|v| (v - v.round()).abs() < 1e-9)
+        {
+            0
+        } else {
+            2
+        };
+        return Some(Reading {
+            values,
+            decimals: Some(decimals),
+            unit_text: Some("min".to_string()),
+            note: "durations as minutes".into(),
+            timestamp: false,
+        });
+    }
+
     // Durations in parts: `1h 25m`, `2h`, `45m`, `1 h 20 min`, `3d 4h`,
     // as minutes. Only when some cell has two parts, so that a column of
     // `45m` alone stays metres.
@@ -943,6 +979,9 @@ mod tests {
         assert_eq!(parse_plus_minus("12.3+/-0.05"), Some((12.3, 1)));
         assert_eq!(parse_plus_minus("-4 (± 1)"), Some((-4.0, 0)));
         assert_eq!(parse_plus_minus("12.34"), None);
+        let r = read(&["PT4M13S", "PT1H2M", "PT45S"]).unwrap();
+        assert_eq!(r.note, "durations as minutes");
+        assert_eq!(r.values[1], Some(62.0));
         assert_eq!(parse_mixed("8 1/4"), Some(8.25));
         assert_eq!(parse_mixed("3/8"), Some(0.375));
         assert_eq!(parse_mixed("12"), Some(12.0));
