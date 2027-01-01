@@ -949,6 +949,8 @@ enum Window {
     Sum(usize),
     Max,
     Min,
+    /// The mean of all the values so far (a running average).
+    MeanSoFar,
 }
 
 impl Window {
@@ -958,13 +960,14 @@ impl Window {
             Window::Sum(k) => format!("sum of {x} over the last {k} rows"),
             Window::Max => format!("largest {x} so far"),
             Window::Min => format!("smallest {x} so far"),
+            Window::MeanSoFar => format!("mean of {x} so far"),
         }
     }
 }
 
 /// `target` is a moving average or moving sum of another column over the
-/// last `k` rows of the order, or its largest or smallest value so far
-/// (#428). Rows without a full window (the first `k - 1` of a group) are
+/// last `k` rows of the order, its largest or smallest value so far
+/// (#428), or the mean of its values so far (#576). Rows without a full window (the first `k - 1` of a group) are
 /// not checked.
 fn window(
     table: &Table,
@@ -978,7 +981,7 @@ fn window(
     let kinds: Vec<Window> = (2..=MAX_WINDOW)
         .map(Window::Mean)
         .chain((2..=MAX_WINDOW).map(Window::Sum))
-        .chain([Window::Max, Window::Min])
+        .chain([Window::Max, Window::Min, Window::MeanSoFar])
         .collect();
     let mut best: Option<(usize, Window, Vec<usize>, Vec<usize>)> = None;
     for &c in candidates {
@@ -987,10 +990,12 @@ fn window(
         let window_rows = |kind: Window, upto: usize| {
             let (mut rows, mut failed) = (Vec::new(), Vec::new());
             let (mut record, mut start) = (f64::NAN, 0);
+            let (mut sum, mut count) = (0.0, 0usize);
             for (i, &r) in sorted[..upto].iter().enumerate() {
                 if i > 0 && order.group_of[sorted[i - 1]] != order.group_of[r] {
                     start = i;
                     record = f64::NAN;
+                    (sum, count) = (0.0, 0);
                 }
                 let value = match kind {
                     Window::Mean(k) | Window::Sum(k) => {
@@ -1013,6 +1018,17 @@ fn window(
                             };
                         }
                         (record, rt + rc)
+                    }
+                    Window::MeanSoFar => {
+                        if x[r].is_finite() {
+                            sum += x[r];
+                            count += 1;
+                        }
+                        // The first row is the value itself.
+                        if count < 2 {
+                            continue;
+                        }
+                        (sum / count as f64, rt + rc)
                     }
                 };
                 let (v, tol) = value;
@@ -1747,6 +1763,29 @@ mod tests {
         assert_eq!(d.matched, d.checked);
         let d = explain(&t, "best").expect("a record");
         assert_eq!(d.formula_text, "largest sales so far");
+        assert_eq!(d.matched, d.checked);
+    }
+
+    #[test]
+    fn a_running_average() {
+        // avg = the mean of all sales so far, in cents (#576).
+        let mut seed = 5u64;
+        let sales: Vec<f64> = (0..60).map(|_| 50.0 + lcg(&mut seed, 101)).collect();
+        let mut sum = 0.0;
+        let avg: Vec<f64> = (0..60)
+            .map(|i| {
+                sum += sales[i];
+                round(sum / (i + 1) as f64, 2)
+            })
+            .collect();
+        let week: Vec<f64> = (1..=60).map(f64::from).collect();
+        let t = table(
+            &["week", "sales", "avg"],
+            vec![week, sales, avg],
+            vec![Some(0), Some(0), Some(2)],
+        );
+        let d = explain(&t, "avg").expect("a running average");
+        assert_eq!(d.formula_text, "mean of sales so far");
         assert_eq!(d.matched, d.checked);
     }
 

@@ -1796,8 +1796,13 @@ fn explain_column_inner(
     }
     // On a very wide table, a column no other column follows is left out
     // before the search, which would take a second or more for each (#414).
+    // A row total next to its parts is still looked for (#582).
     if unrelated_in_wide_table(table, target) {
-        return None;
+        let rows: Vec<usize> = (0..table.n_rows())
+            .filter(|&r| y_all[r].is_finite())
+            .collect();
+        let (formula, matched) = sum_of_a_run(table, target, &rows, config, skip, true)?;
+        return Some(derived(table, target, formula, &rows, &matched));
     }
     let candidates_cols = select_inputs(table, target, config.max_inputs, skip);
     if candidates_cols.is_empty() {
@@ -1838,11 +1843,25 @@ fn explain_column_inner(
     let mut from_map = searched.is_none();
     let (mut formula, mut matched) = match searched {
         Some(best) => best,
-        None => linear.clone()?,
+        None => match linear.clone() {
+            Some(map) => map,
+            // Too many parts for the search to see any (#582).
+            None => sum_of_a_run(table, target, &rows, config, skip, false)?,
+        },
     };
-    formula = crate::simplify::merge_like_terms(&formula);
+    formula = crate::simplify::abs_of_root_of_square(&crate::simplify::merge_like_terms(&formula));
     if let Some(sum) = crate::solve::uneven_weighted_sum(&formula) {
         formula = sum;
+    }
+    // A row total that is also a multiple of the average beside it is the
+    // sum of its parts; the average is the total over their count (#582).
+    if formula.vars().len() == 1 {
+        if let Some((run, run_rows)) = sum_of_a_run(table, target, &rows, config, skip, true) {
+            if run_rows.len() >= matched.len() {
+                (formula, matched) = (run, run_rows);
+                from_map = false;
+            }
+        }
     }
     if let Some((map, map_rows)) = linear {
         let error = |f: &Expr| crate::linear::median_error(f, table, &rows, y_all);
@@ -2061,6 +2080,20 @@ fn explain_column_inner(
             }
         }
     }
+    // A total split in proportion to weights (`pay_a = rent * room_a /
+    // (room_a + room_b)`): too long for the search (#585).
+    if short(matched.len()) && !stopped() {
+        if let Some((share, share_rows)) =
+            proportional_share(table, &candidates_cols, target, &rows, config)
+        {
+            if more(share_rows.len(), &share, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &share, &rows, share_rows.len())
+            {
+                formula = share;
+                matched = share_rows;
+            }
+        }
+    }
     // A function of such a sum (`sqrt(u^2 + 2 * G * M / r)`), after
     // `abs`, which is the root of a square (`abs(2 * share - 1)`, not
     // `sqrt(1 + 4 * share^2 - 4 * share)`).
@@ -2145,7 +2178,11 @@ fn explain_column_inner(
         checked: rows.len(),
     });
     let ratio = matched.len() as f64 / rows.len() as f64;
-    let enough = |f: &Expr, m: &[usize]| f.has_vars() && m.len() > f.complexity();
+    // A plain sum of columns, with no constant, holds by chance no more
+    // when it is long: a row total of 31 days on 25 rows (#582).
+    let enough = |f: &Expr, m: &[usize]| {
+        f.has_vars() && (m.len() > f.complexity() || plain_sum(f) && m.len() >= MIN_PLAIN_SUM_ROWS)
+    };
     // Only when that value holds on a fair share of the rows: otherwise it
     // is just the commonest of many values (18 mpg on 6% of the cars), and
     // searching the rest is a second scan of the column for nothing.
@@ -2197,6 +2234,21 @@ fn explain_column_inner(
         &matched,
         &row_tolerance(table, target, config),
     );
+    // A named or short constant may hold on rows the fitted one missed.
+    let matched = {
+        let all = matching_rows(
+            &formula,
+            table,
+            &rows,
+            y_all,
+            &row_tolerance(table, target, config),
+        );
+        if all.len() > matched.len() {
+            all
+        } else {
+            matched
+        }
+    };
     let (formula, matched) = shorter_constants(table, target, formula, &rows, matched, config);
     let formula = named_constants(table, target, formula);
     let mut found = derived(table, target, formula, &rows, &matched);
@@ -4210,6 +4262,9 @@ fn sum_of_columns(
     if table.is_timestamp(target) {
         return None;
     }
+    if let Some(run) = sum_of_a_run(table, target, rows, config, skip, false) {
+        return Some(run);
+    }
     let cols: Vec<usize> = ranked_inputs(table, target, skip)
         .into_iter()
         .filter(|&c| !table.is_timestamp(c))
@@ -4225,7 +4280,7 @@ fn sum_of_columns(
         .filter(|&r| cols.iter().all(|&c| table.columns[c][r].is_finite()))
         .collect();
     let fit = spread(&usable, SUM_FIT_ROWS);
-    if fit.len() < 2 * cols.len() + 10 {
+    if fit.len() < cols.len() + SUM_SPARE_ROWS {
         return None;
     }
     let a: Vec<Vec<f64>> = cols
@@ -4238,7 +4293,7 @@ fn sum_of_columns(
     for (&c, &w) in cols.iter().zip(&weights) {
         let r = w.round();
         if (w - r).abs() > 0.02 || r.abs() > 1.0 {
-            return None;
+            return short_weights(table, target, rows, config, &cols, &weights);
         }
         if r != 0.0 {
             terms.push((c, r));
@@ -4258,6 +4313,140 @@ fn sum_of_columns(
         sum = Expr::binary(op, sum, Expr::Var(c));
     }
     let tolerance = row_tolerance(table, target, config);
+    let m = matching_rows(&sum, table, rows, y, &tolerance);
+    (!m.is_empty()).then_some((sum, m))
+}
+
+/// Most columns of a sum with short weights.
+const SHORT_WEIGHT_TERMS: usize = 6;
+
+/// The fitted `weights` of `cols` written with at most 2 significant
+/// digits, or 0, when each moves by less than 1 %: a weighted mark,
+/// `final = 0.5 * exam + 0.2 * homework + 0.3 * project`, given to one
+/// decimal (#566). The sum must then hold on enough rows.
+fn short_weights(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    cols: &[usize],
+    weights: &[f64],
+) -> Option<(Expr, Vec<usize>)> {
+    let scale = weights.iter().fold(0.0f64, |m, w| m.max(w.abs()));
+    let mut terms: Vec<(usize, f64)> = Vec::new();
+    for (&c, &w) in cols.iter().zip(weights) {
+        if w.abs() <= 0.005 * scale {
+            continue;
+        }
+        let short = (1..=2).find_map(|digits| {
+            let v: f64 = format!("{:.*e}", digits - 1, w).parse().ok()?;
+            ((v - w).abs() <= 0.01 * w.abs()).then_some(v)
+        })?;
+        terms.push((c, short));
+    }
+    // Only positive weights: a part solved from the mark and the other
+    // parts is that same relation turned around.
+    if terms.len() < 2
+        || terms.len() > SHORT_WEIGHT_TERMS
+        || terms.iter().all(|t| t.1 == 1.0)
+        || terms.iter().any(|t| t.1 < 0.0)
+    {
+        return None;
+    }
+    terms.sort_by_key(|t| t.0);
+    let term = |(c, w): (usize, f64)| {
+        if w == 1.0 {
+            Expr::Var(c)
+        } else {
+            Expr::binary(BinaryOp::Mul, Expr::Const(w), Expr::Var(c))
+        }
+    };
+    let sum = terms[1..].iter().fold(term(terms[0]), |acc, &t| {
+        Expr::binary(BinaryOp::Add, acc, term(t))
+    });
+    let sum = crate::solve::weighted_sum(&sum).unwrap_or(sum);
+    let y = &table.columns[target];
+    let m = matching_rows(&sum, table, rows, y, &row_tolerance(table, target, config));
+    ((m.len() as f64) >= config.min_match * rows.len() as f64).then_some((sum, m))
+}
+
+/// Rows beyond one per column that the fit of [`sum_of_columns`] needs;
+/// the sum is then checked on every row.
+const SUM_SPARE_ROWS: usize = 8;
+
+/// Fewest rows on which a long plain sum of columns is accepted.
+const MIN_PLAIN_SUM_ROWS: usize = 12;
+
+/// Whether `e` only adds and subtracts columns.
+fn plain_sum(e: &Expr) -> bool {
+    match e {
+        Expr::Var(_) => true,
+        Expr::Binary(BinaryOp::Add | BinaryOp::Sub, a, b) => plain_sum(a) && plain_sum(b),
+        _ => false,
+    }
+}
+
+/// Longest run of side-by-side columns [`sum_of_a_run`] adds up.
+const MAX_RUN: usize = 64;
+
+/// The target as the plain sum of a run of side-by-side columns, the
+/// longest that holds (`total = jan + feb + ... + dec`): a row total of
+/// more columns than a fit on few rows can weigh (#582). With `adjacent`,
+/// only runs that end or start next to the target.
+#[allow(clippy::needless_range_loop)]
+fn sum_of_a_run(
+    table: &Table,
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+    skip: &[bool],
+    adjacent: bool,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let usable = |c: usize| {
+        c != target
+            && !skip.get(c).copied().unwrap_or(false)
+            && !table.is_category(c)
+            && !table.is_timestamp(c)
+    };
+    let tolerance = row_tolerance(table, target, config);
+    let needed = (config.min_match * rows.len() as f64).ceil() as usize;
+    let mut best: Option<(usize, usize, Vec<usize>)> = None;
+    let n = table.columns.len();
+    for start in 0..n {
+        if !usable(start) {
+            continue;
+        }
+        let mut sums: Vec<f64> = rows.iter().map(|_| 0.0).collect();
+        for end in start..n.min(start + MAX_RUN) {
+            if !usable(end) {
+                break;
+            }
+            let x = &table.columns[end];
+            for (s, &r) in sums.iter_mut().zip(rows) {
+                *s += x[r];
+            }
+            if end < start + 2 || best.as_ref().is_some_and(|b| b.1 - b.0 >= end - start) {
+                continue;
+            }
+            if adjacent && end + 1 != target && start != target + 1 {
+                continue;
+            }
+            let matched: Vec<usize> = rows
+                .iter()
+                .zip(&sums)
+                .filter(|&(&r, &s)| (s - y[r]).abs() <= tolerance(r))
+                .map(|(&r, _)| r)
+                .collect();
+            if matched.len() >= needed.max(1) {
+                best = Some((start, end, matched));
+            }
+        }
+    }
+    let (start, end, _) = best?;
+    let sum = (start + 1..=end).fold(Expr::Var(start), |acc, c| {
+        Expr::binary(BinaryOp::Add, acc, Expr::Var(c))
+    });
     let m = matching_rows(&sum, table, rows, y, &tolerance);
     (!m.is_empty()).then_some((sum, m))
 }
@@ -4434,6 +4623,55 @@ fn longer_plain_of(
 /// `a * b * (k0 + k1 * c)` for three inputs, with short constants: a net
 /// amount from units, a price and a discount in percent (#464). The line
 /// is fitted to `target / (a * b)` on a spread of rows.
+/// Inputs tried by [`proportional_share`].
+const SHARE_INPUTS: usize = 6;
+
+/// `z * x / (x + w)`, the part of total `z` that weight `x` takes next to
+/// weight `w`, on candidates of no fewer rows than the search needs; the
+/// first that holds on enough rows (#585).
+fn proportional_share(
+    table: &Table,
+    candidates: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let inputs: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&c| c != target && !table.is_category(c) && !table.is_timestamp(c))
+        .take(SHARE_INPUTS)
+        .collect();
+    let sample = spread(rows, 20.min(rows.len()));
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for &z in &inputs {
+        for &x in &inputs {
+            for &w in &inputs {
+                if z == x || z == w || x == w {
+                    continue;
+                }
+                let f = Expr::binary(
+                    BinaryOp::Div,
+                    Expr::binary(BinaryOp::Mul, Expr::Var(z), Expr::Var(x)),
+                    Expr::binary(BinaryOp::Add, Expr::Var(x), Expr::Var(w)),
+                );
+                if matching_rows(&f, table, &sample, y, &tolerance).len() * 10 < sample.len() * 9 {
+                    continue;
+                }
+                let m = matching_rows(&f, table, rows, y, &tolerance);
+                if (m.len() as f64) >= config.min_match * rows.len() as f64
+                    && best.as_ref().is_none_or(|b| m.len() > b.1.len())
+                {
+                    best = Some((f, m));
+                }
+            }
+        }
+    }
+    best
+}
+
 pub(crate) fn scaled_product(
     table: &Table,
     cols: &[usize],
@@ -8028,7 +8266,7 @@ mod tests {
         };
         assert_eq!(text(3), Some("0.86 * eur"), "{found:?}");
         // eur is at most usd turned around, one relation with it.
-        assert!(text(1).is_none_or(|t| t == "0.925926 * usd"), "{found:?}");
+        assert!(text(1).is_none_or(|t| t == "usd / 1.08"), "{found:?}");
     }
 
     #[test]
