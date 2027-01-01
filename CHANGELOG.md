@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GeoJSON: `.geojson` files are read, a row per feature with its properties as columns and `longitude` and `latitude` for points ([#474](https://github.com/dabupr/regrex/issues/474)).
 - A header cell with a line break (`"unit⏎price"`, as spreadsheets wrap a name) stays one cell instead of being taken for a title line, and the column is named `unit price`; exports still use the file's own name ([#472](https://github.com/dabupr/regrex/issues/472)).
 - Durations written in parts (`1h 25m`, `2h`, `45m`, `1 h 5 min`, `3d 4h`) are read as minutes, not as free text ([#471](https://github.com/dabupr/regrex/issues/471)).
 - A file's decimal comma is told from numbers with a unit or a currency too (`121,1 g`), and from `0,419`, so `1,335 g/cm³` is no longer read as 1335 ([#469](https://github.com/dabupr/regrex/issues/469)).

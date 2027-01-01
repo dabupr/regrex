@@ -42,6 +42,13 @@ fn from_value(value: Value) -> Result<Rows, LoadError> {
     match value {
         Value::Array(items) => from_array(items),
         Value::Object(mut map) => {
+            // GeoJSON: a row per feature, its properties and, for a point,
+            // its longitude and latitude.
+            if map.get("type").and_then(Value::as_str) == Some("FeatureCollection") {
+                if let Some(Value::Array(features)) = map.remove("features") {
+                    return from_array(features.into_iter().map(feature_row).collect());
+                }
+            }
             // pandas' `to_json(orient="split")`.
             let split_names = match (map.get("columns"), map.get("data")) {
                 (Some(Value::Array(names)), Some(Value::Array(_)))
@@ -111,6 +118,28 @@ fn from_value(value: Value) -> Result<Rows, LoadError> {
             "expected an array of rows, an object of columns or JSON lines",
         )),
     }
+}
+
+/// A GeoJSON feature as a row: its properties, and `longitude` and
+/// `latitude` when it is a point.
+fn feature_row(feature: Value) -> Value {
+    let Value::Object(mut feature) = feature else {
+        return feature;
+    };
+    let mut row = match feature.remove("properties") {
+        Some(Value::Object(p)) => p,
+        _ => serde_json::Map::new(),
+    };
+    if let Some(Value::Object(geometry)) = feature.get("geometry") {
+        let point = geometry.get("type").and_then(Value::as_str) == Some("Point");
+        if let (true, Some(Value::Array(xy))) = (point, geometry.get("coordinates")) {
+            if let (Some(x), Some(y)) = (xy.first(), xy.get(1)) {
+                row.entry("longitude").or_insert_with(|| x.clone());
+                row.entry("latitude").or_insert_with(|| y.clone());
+            }
+        }
+    }
+    Value::Object(row)
 }
 
 /// The arrays of rows (objects or arrays) inside `value`, up to four
@@ -289,6 +318,18 @@ mod tests {
         assert_eq!(data, [vec!["10", "2.1"], vec!["20", "4.2"]]);
         let (header, _) = rows(r#"{"result": {"rows": [{"a": 1}, {"a": 2}, {"a": 3}]}}"#);
         assert_eq!(header, ["a"]);
+    }
+
+    #[test]
+    fn geojson_features_are_rows() {
+        let text = r#"{"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"w": 2, "h": 3},
+             "geometry": {"type": "Point", "coordinates": [2.1, 41.3]}},
+            {"type": "Feature", "properties": {"w": 4, "h": 5}, "geometry": null}]}"#;
+        let (header, data) = rows(text);
+        assert_eq!(header, ["w", "h", "longitude", "latitude"]);
+        assert_eq!(data[0], ["2", "3", "2.1", "41.3"]);
+        assert_eq!(data[1][..2], ["4", "5"]);
     }
 
     #[test]

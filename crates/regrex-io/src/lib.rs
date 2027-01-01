@@ -222,7 +222,7 @@ pub fn is_json(file_name: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(ext.as_str(), "json" | "ndjson" | "jsonl")
+    matches!(ext.as_str(), "json" | "ndjson" | "jsonl" | "geojson")
 }
 
 /// File formats read by the optional cargo features.

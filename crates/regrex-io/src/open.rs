@@ -292,7 +292,7 @@ pub fn check_sheet(path: &Path, sheet: Option<&str>) -> Result<(), String> {
         .to_ascii_lowercase();
     let kind = match ext.as_str() {
         "csv" | "tsv" | "txt" => "a CSV file",
-        "json" | "ndjson" | "jsonl" => "a JSON file",
+        "json" | "ndjson" | "jsonl" | "geojson" => "a JSON file",
         "parquet" | "pq" => "a Parquet file",
         "arrow" | "feather" | "arrows" | "ipc" => "an Arrow file",
         _ => return Ok(()),

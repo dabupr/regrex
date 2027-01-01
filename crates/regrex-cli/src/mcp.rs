@@ -197,9 +197,9 @@ impl Access {
 /// The error for a folder given as a file: the files in it that Regrex can
 /// read, so the caller can pick one.
 fn folder_listing(path: &Path, dir: &Path) -> String {
-    const READABLE: [&str; 17] = [
+    const READABLE: [&str; 18] = [
         "csv", "tsv", "txt", "xlsx", "xlsm", "xls", "xlsb", "ods", "json", "ndjson", "jsonl",
-        "parquet", "arrow", "feather", "sqlite", "sqlite3", "db",
+        "geojson", "parquet", "arrow", "feather", "sqlite", "sqlite3", "db",
     ];
     let mut files: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
