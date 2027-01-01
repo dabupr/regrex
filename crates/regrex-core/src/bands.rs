@@ -171,6 +171,34 @@ fn banded(
             coef[i] = original;
         }
     }
+    // A rise that stops at a cap, `k * x - k * max(x - t, 0)`, is
+    // `min(k * x, k * t)`: a bonus of 5% capped at 500 is
+    // `min(0.05 * sales, 500)` (#596).
+    if breaks.len() == 1 && coef[1] != 0.0 && (coef[1] + coef[2]).abs() <= 1e-12 * coef[1].abs() {
+        let k = coef[1];
+        let cap = Expr::binary(
+            if k > 0.0 {
+                BinaryOp::Min
+            } else {
+                BinaryOp::Max
+            },
+            times(k, Expr::Var(c)),
+            Expr::Const(round_significant(k * breaks[0], 12)),
+        );
+        let capped = if coef[0] == 0.0 {
+            cap
+        } else {
+            Expr::binary(BinaryOp::Add, cap, Expr::Const(coef[0]))
+        };
+        let same = points.iter().all(|&(px, py, t)| {
+            let mut row = vec![0.0; table.columns.len()];
+            row[c] = px;
+            (capped.eval_row(&row, &[]) - py).abs() <= t
+        });
+        if same {
+            return Some(capped);
+        }
+    }
     Some(build(&coef))
 }
 
@@ -252,6 +280,28 @@ mod tests {
             "0.1 * income + 0.1 * max(income - 20000, 0) + 0.15 * max(income - 60000, 0)"
         );
         assert_eq!(m.len(), 80);
+    }
+
+    #[test]
+    fn a_capped_rise_is_a_min() {
+        // 5% of sales, at most 500 (#596).
+        let sales: Vec<f64> = (0..60)
+            .map(|i| f64::from(1000 + (i * 3761) % 19000))
+            .collect();
+        let bonus: Vec<f64> = sales.iter().map(|s| (0.05 * s).min(500.0)).collect();
+        let table = Table {
+            names: vec!["sales".into(), "bonus".into()],
+            columns: vec![sales, bonus],
+            decimals: vec![Some(0), Some(2)],
+            ..Table::default()
+        };
+        let rows: Vec<usize> = (0..60).collect();
+        let (e, m) = bands(&table, &[0], 1, &rows, &ScanConfig::default()).expect("bands");
+        assert_eq!(
+            e.display_with(&table.names).to_string(),
+            "min(0.05 * sales, 500)"
+        );
+        assert_eq!(m.len(), 60);
     }
 
     #[test]
