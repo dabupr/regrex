@@ -131,7 +131,7 @@ impl Loaded {
         self.header.iter().position(|h| h == name).or_else(|| {
             self.header
                 .iter()
-                .position(|h| regrex_core::units::split_header(h).0 == name)
+                .position(|h| one_line(regrex_core::units::split_header(h).0) == name)
         })
     }
 }
@@ -404,7 +404,10 @@ fn finish(
 /// a single cell. 0 otherwise, so the first line is taken as before.
 pub fn header_line(text: &str) -> usize {
     const LOOK: usize = 30;
-    let lines: Vec<&str> = text.lines().take(LOOK + 3).collect();
+    let lines: Vec<&str> = csv_lines(text, LOOK + 3)
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect();
     let fields = |line: &str, d: u8| -> usize {
         if line.trim().is_empty() {
             return 0;
@@ -462,6 +465,30 @@ pub fn header_line(text: &str) -> usize {
     0
 }
 
+/// The first `max` lines of CSV text and where each starts, a quoted cell
+/// that holds a line break (`"unit\nprice"`) kept in its line.
+fn csv_lines(text: &str, max: usize) -> Vec<(usize, &str)> {
+    let mut lines = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (i, b) in text.bytes().enumerate() {
+        if lines.len() >= max {
+            return lines;
+        }
+        match b {
+            b'"' => quoted = !quoted,
+            b'\n' if !quoted => {
+                lines.push((start, text[start..i].trim_end_matches('\r')));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() && lines.len() < max {
+        lines.push((start, text[start..].trim_end_matches('\r')));
+    }
+    lines
+}
+
 /// The delimiter a CSV header line uses: the most frequent of `|`, `;`,
 /// tab and `,` (a comma when none is there).
 fn delimiter_of(line: &str) -> u8 {
@@ -478,15 +505,14 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     // Skip a title, a date or blank lines above the header.
     let skip = header_line(text);
     let text = if skip > 0 {
-        let start = text
-            .match_indices('\n')
-            .nth(skip - 1)
-            .map_or(text.len(), |(i, _)| i + 1);
+        let start = csv_lines(text, skip + 1)
+            .get(skip)
+            .map_or(text.len(), |&(i, _)| i);
         &text[start..]
     } else {
         text
     };
-    let first_line = text.lines().next().unwrap_or("");
+    let first_line = csv_lines(text, 1).first().map_or("", |&(_, l)| l);
     let delimiter = delimiter_of(first_line);
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
@@ -1048,6 +1074,16 @@ fn unique_header(header: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// A name written on two lines in a spreadsheet (`unit⏎price`) as one,
+/// with a space.
+pub(crate) fn one_line(name: String) -> String {
+    if name.contains(['\n', '\r', '\t']) {
+        name.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        name
+    }
+}
+
 fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Loaded {
     let (header, rows, second_header_line) = match with_second_header_line(&header, &rows) {
         Some((header, rows)) => (header, rows, true),
@@ -1118,6 +1154,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         let numeric = parsed.iter().filter(|p| p.is_some()).count();
         // `speed (m/s)` is the column `speed`, in metres per second.
         let (name, mut unit) = regrex_core::units::split_header(header_name);
+        let name = one_line(name);
         let name = if name.is_empty() {
             format!("column{}", c + 1)
         } else {
@@ -1727,6 +1764,20 @@ mod tests {
         let s = regrex_core::units::parse_unit("s").unwrap();
         assert_eq!(loaded.table.units[0], Some(s));
         assert_eq!(loaded.header[0], "time (s)");
+    }
+
+    #[test]
+    fn a_header_cell_with_a_line_break_stays_one_cell() {
+        let mut text = String::from("\"unit\nprice\",qty,total\n");
+        for i in 1..=10 {
+            text.push_str(&format!("{i},2,{}\n", 2 * i));
+        }
+        let (header, rows) = parse_csv(&text).unwrap();
+        assert_eq!(header, ["unit\nprice", "qty", "total"]);
+        assert_eq!(rows.len(), 10);
+        assert_eq!(header_line(&text), 0);
+        let loaded = load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(loaded.table.names[0], "unit price");
     }
 
     #[test]

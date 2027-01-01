@@ -458,7 +458,7 @@ pub(crate) fn agent_columns(
     let mut out_columns = Vec::with_capacity(loaded.header.len());
     for (i, header) in loaded.header.iter().enumerate() {
         // A column ignored on request is left out of the list.
-        let bare = regrex_core::units::split_header(header).0;
+        let bare = crate::one_line(regrex_core::units::split_header(header).0);
         if loaded
             .ignored
             .iter()
@@ -470,7 +470,7 @@ pub(crate) fn agent_columns(
         let numeric = table
             .names
             .iter()
-            .position(|n| n == header || regrex_core::units::split_header(header).0 == *n)
+            .position(|n| n == header || bare == *n)
             .filter(|&c| !table.is_category(c));
         out_columns.push(match numeric {
             Some(c) => {
