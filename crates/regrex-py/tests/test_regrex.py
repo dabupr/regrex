@@ -401,6 +401,16 @@ def test_fit_writes_round_constants():
     assert result["candidates"][0]["formula"] == "10000 * w / h^2"
 
 
+def test_pandas_durations_are_minutes():
+    # A Timedelta column was left out (#513).
+    pd = pytest.importorskip("pandas")
+    qty = [1 + (i * 7) % 19 for i in range(50)]
+    df = pd.DataFrame({"qty": qty, "dur": pd.to_timedelta([95 * q for q in qty], unit="min")})
+    report = regrex.scan(df)
+    assert [(d["column"], d["formula"]) for d in report["derived"]] == [("dur", "95 * qty")]
+    assert {"column": "dur", "read_as": "times as minutes"} in report["converted_columns"]
+
+
 def test_fill_file_fills_gaps_and_lists_the_changes(tmp_path):
     gaps = Path(__file__).resolve().parents[3] / "examples" / "data" / "invoices_gaps.csv"
     report = regrex.scan_file(str(DATA / "invoices.csv"), ignore=["invoice"])

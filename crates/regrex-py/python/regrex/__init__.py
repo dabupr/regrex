@@ -292,6 +292,13 @@ def _values(column: Any) -> "list[float]":
     dtype = getattr(column, "dtype", None)
     if dtype is not None and getattr(dtype, "kind", "O") in "biuf":
         return column.astype("float64").tolist()
+    if dtype is not None and getattr(dtype, "kind", "O") == "m":
+        # Durations (pandas Timedelta, numpy timedelta64) in minutes, as
+        # scan reads `0:15:00` or `1h 25m` in a file.
+        missing = column != column
+        minutes = column.astype("timedelta64[ns]").astype("int64").astype("float64") / 6e10
+        minutes[missing] = float("nan")
+        return minutes.tolist()
     if dtype is not None and getattr(dtype, "kind", "O") == "M":
         # Dates as scan reads them: days since 1970-01-01, or minutes since
         # then when any of them has a time.
@@ -356,7 +363,7 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
             # of objects only when most of its filled cells are numbers, so
             # text columns are left out.
             kind = getattr(getattr(column, "dtype", None), "kind", "O")
-            if kind not in "biufM":
+            if kind not in "biufmM":
                 filled = sum(1 for v in column if not _is_missing(v))
                 numeric = sum(1 for v in values if not math.isnan(v))
                 if not filled or numeric < 0.9 * filled:
@@ -392,6 +399,15 @@ def _cell_text(v: Any) -> str:
         return ""
     if isinstance(v, float):
         return "" if math.isnan(v) else repr(v)
+    total_seconds = getattr(v, "total_seconds", None)
+    if total_seconds is not None and not hasattr(v, "year"):
+        # A duration (pandas Timedelta, datetime.timedelta) as `h:mm:ss`,
+        # hours past 24 included, to the second, which scan reads as
+        # minutes.
+        seconds = total_seconds()
+        sign = "-" if seconds < 0 else ""
+        whole = int(round(abs(seconds)))
+        return f"{sign}{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
     isoformat = getattr(v, "isoformat", None)
     if isoformat is not None:
         return isoformat(sep=" ") if hasattr(v, "hour") else isoformat()
