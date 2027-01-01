@@ -230,6 +230,22 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
         });
     }
 
+    // Angles in degrees, minutes and seconds, as GPS coordinates are written:
+    // `44°55'35"N`, `3° 41′ 2.5″ W`, `44°55.6'`. South and west are negative.
+    if cells.iter().any(|s| s.contains('°')) && reads_enough(&|s| parse_dms(s).is_some()) {
+        return Some(Reading {
+            values: cells
+                .iter()
+                .map(|s| if is_missing(s) { None } else { parse_dms(s) })
+                .collect(),
+            // A second is 0.000278 degrees: no number of decimals says so.
+            decimals: None,
+            unit_text: Some("°".to_string()),
+            note: "degrees, minutes and seconds as degrees".into(),
+            timestamp: false,
+        });
+    }
+
     // ISO 8601 durations, as web APIs write them (`PT4M13S`, `PT1H2M`).
     let iso = |s: &str| {
         s.trim()
@@ -707,6 +723,51 @@ fn strip_meridiem(s: &str) -> (&str, Option<bool>) {
     (s, None)
 }
 
+/// `44°55'35"N`, `3° 41′ 2.5″ W`, `-44°55.6'` or `44.5°`: degrees, with
+/// south and west negative. Minutes and seconds are below 60.
+fn parse_dms(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let (s, hemisphere) = match s.chars().last()? {
+        c @ ('N' | 'S' | 'E' | 'W' | 'n' | 's' | 'e' | 'w') => {
+            (s[..s.len() - 1].trim_end(), Some(c.to_ascii_uppercase()))
+        }
+        _ => (s, None),
+    };
+    let (s, hemisphere) = match (hemisphere, s.chars().next()?) {
+        (None, c @ ('N' | 'S' | 'E' | 'W')) => (s[1..].trim_start(), Some(c)),
+        (h, _) => (s, h),
+    };
+    let (sign, s) = match s.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, s),
+    };
+    let number = |t: &str| -> Option<f64> {
+        let t = t.trim();
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let (degrees, rest) = s.split_once('°')?;
+    let degrees = number(degrees)?;
+    let mut value = degrees;
+    let rest = rest.trim();
+    if !rest.is_empty() {
+        let (minutes, rest) = rest.split_once(['\'', '′'])?;
+        let minutes = number(minutes).filter(|m| *m < 60.0)?;
+        value += minutes / 60.0;
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            let seconds = rest
+                .strip_suffix('"')
+                .or_else(|| rest.strip_suffix('″'))
+                .or_else(|| rest.strip_suffix("''"))?;
+            value += number(seconds).filter(|s| *s < 60.0)? / 3600.0;
+        }
+    }
+    let negative = matches!(hemisphere, Some('S' | 'W'));
+    Some(sign * if negative { -value } else { value })
+}
+
 /// `8 1/4`, `3/8`, `-1 1/2` or a whole number: its value. The fraction is
 /// proper (`3/8`, not `9/8` next to a whole number) and its denominator
 /// at most 64.
@@ -979,6 +1040,14 @@ mod tests {
         assert_eq!(parse_plus_minus("12.3+/-0.05"), Some((12.3, 1)));
         assert_eq!(parse_plus_minus("-4 (± 1)"), Some((-4.0, 0)));
         assert_eq!(parse_plus_minus("12.34"), None);
+        assert_eq!(
+            parse_dms("44°55'35\"N"),
+            Some(44.0 + 55.0 / 60.0 + 35.0 / 3600.0)
+        );
+        assert_eq!(parse_dms("3° 30′ W"), Some(-3.5));
+        assert_eq!(parse_dms("S 12°30'"), Some(-12.5));
+        assert_eq!(parse_dms("44.5°"), Some(44.5));
+        assert_eq!(parse_dms("44°75'"), None);
         let r = read(&["PT4M13S", "PT1H2M", "PT45S"]).unwrap();
         assert_eq!(r.note, "durations as minutes");
         assert_eq!(r.values[1], Some(62.0));
