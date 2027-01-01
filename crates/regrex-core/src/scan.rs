@@ -908,6 +908,39 @@ fn untangle(
     explain: &Explain,
 ) {
     let exact = |d: &DerivedColumn| d.matched == d.checked && d.checked > 0;
+    // A formula that holds on only some rows, of some of the columns of an
+    // exact relation and split (if at all) by one of them, is that relation
+    // with a column left out (`unit_price = 1.111 * total / qty` on 53 of 80
+    // rows, a second formula where qty <= 49, for `total = qty * unit_price
+    // * (1 - discount_rate)`): dropped (#526).
+    let left_out = |d: &DerivedColumn, found: &[DerivedColumn]| {
+        let own = relation_columns(d);
+        let split = d
+            .other
+            .as_ref()
+            .and_then(|o| o.split.as_ref())
+            .map(|s| s.column);
+        !d.copy
+            && !exact(d)
+            && d.regime.is_none()
+            && found.iter().any(|e| {
+                let cols = relation_columns(e);
+                e.target != d.target
+                    && !e.copy
+                    && e.regime.is_none()
+                    && exact(e)
+                    && e.inputs.contains(&d.target)
+                    && cols.len() > own.len()
+                    && own.iter().all(|c| cols.contains(c))
+                    && split.is_none_or(|c| cols.contains(&c))
+            })
+    };
+    let dropped: Vec<usize> = found
+        .iter()
+        .filter(|d| left_out(d, found))
+        .map(|d| d.target)
+        .collect();
+    found.retain(|d| !dropped.contains(&d.target));
     let mut i = 0;
     while i < found.len() {
         if config.search.stop.is_stopped() {
@@ -1107,7 +1140,16 @@ fn break_cycles(
                 skip[c] = found.iter().find(|e| e.target == c).cloned();
             }
         }
-        if let Some(d) = explain(t, &skip).filter(|d| explained_well(Some(d))) {
+        // A formula of its own must be no worse than the one in the cycle:
+        // an exact `gbp = 0.86 * eur` does not give way to a curve of the
+        // row number within 0.01 (#524).
+        let no_worse = |d: &DerivedColumn| {
+            own.is_none_or(|i| {
+                let old = &found[i];
+                d.matched >= old.matched && (d.within.is_none() || old.within.is_some())
+            })
+        };
+        if let Some(d) = explain(t, &skip).filter(|d| explained_well(Some(d)) && no_worse(d)) {
             match own {
                 Some(i) => found[i] = d,
                 None => found.push(d),
@@ -1125,6 +1167,19 @@ fn break_cycles(
             }
             if let Some(d) = explain(u, &skip).filter(|d| d.inputs.contains(&t)) {
                 found.push(d);
+            }
+        }
+        // A column whose inputs are each an exact formula of it alone
+        // (`usd = 1.08 * eur`, `gbp = 0.86 * eur` for `eur = 0.515 * (usd +
+        // gbp)`) is where they come from: it is an input (#524).
+        if let Some(i) = found.iter().position(|d| d.target == t && !d.copy) {
+            let source = found[i].inputs.iter().all(|&c| {
+                found
+                    .iter()
+                    .any(|e| e.target == c && !e.copy && e.matched == e.checked && e.inputs == [t])
+            });
+            if source {
+                found.remove(i);
             }
         }
     }
@@ -4573,7 +4628,7 @@ fn product_of_three(
         .iter()
         .copied()
         .filter(|&c| !table.is_timestamp(c))
-        .map(|c| (correlation(&table.columns[c], &ratio, |v| v).abs(), c))
+        .map(|c| (correlation(&table.columns[c], &ratio).abs(), c))
         .filter(|(s, _)| s.is_finite() && *s >= PRODUCT_OF_THREE_SCORE)
         .max_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)))?
         .1;
@@ -7209,6 +7264,88 @@ mod tests {
         let best = found.iter().find(|d| d.target == 5).expect("best_q");
         assert_eq!(best.formula_text, "max(q1, q2, q3, q4)");
         assert_eq!(best.matched, 60);
+    }
+
+    #[test]
+    fn prices_in_three_currencies_come_from_one() {
+        // usd = 1.08 * eur, gbp = 0.86 * eur: no curve of the row number
+        // for gbp, and eur is the input (#524).
+        let mut seed = 12u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (100 + (seed >> 33) % 99_900) as f64 / 100.0
+        };
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let mut columns = vec![vec![]; 4];
+        for i in 0..60 {
+            let eur = next();
+            for (col, v) in
+                columns
+                    .iter_mut()
+                    .zip([f64::from(i), eur, round2(1.08 * eur), round2(0.86 * eur)])
+            {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["item", "eur", "usd", "gbp"].map(String::from).to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.as_str())
+        };
+        assert_eq!(text(3), Some("0.86 * eur"), "{found:?}");
+        // eur is at most usd turned around, one relation with it.
+        assert!(text(1).is_none_or(|t| t == "0.925926 * usd"), "{found:?}");
+    }
+
+    #[test]
+    fn no_unit_price_from_a_total_with_discounts_by_quantity() {
+        // total = qty * unit_price * (1 - discount_rate): unit_price =
+        // 1.111 * total / qty on some rows is that total turned around
+        // without the discount (#526).
+        let mut seed = 13u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut columns = vec![vec![]; 4];
+        for _ in 0..80 {
+            let qty = (1 + next(120)) as f64;
+            let price = (100 + next(4900)) as f64 / 100.0;
+            let d = if qty < 10.0 {
+                0.0
+            } else if qty < 50.0 {
+                0.05
+            } else {
+                0.1
+            };
+            let total = (qty * price * (1.0 - d) * 100.0).round() / 100.0;
+            for (col, v) in columns.iter_mut().zip([qty, price, d, total]) {
+                col.push(v);
+            }
+        }
+        let table = Table {
+            names: ["qty", "unit_price", "discount_rate", "total"]
+                .map(String::from)
+                .to_vec(),
+            columns,
+            decimals: vec![Some(0), Some(2), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        assert!(!found.iter().any(|d| d.target == 1), "{found:?}");
+        assert!(found.iter().any(|d| d.target == 3 && d.matched == 80));
     }
 
     #[test]

@@ -71,6 +71,18 @@ fn tidy(e: &Expr) -> Expr {
             (a, Expr::Const(k)) if k != 0.0 && crate::expr::constant_complexity(1.0 / k) == 1 => {
                 tidy(&Expr::binary(BinaryOp::Mul, Expr::Const(1.0 / k), a))
             }
+            // `p / (0.01 * b)` as `100 * p / b` (#527).
+            (p, Expr::Binary(BinaryOp::Mul, k, b))
+                if matches!(*k, Expr::Const(k) if k != 0.0
+                    && crate::expr::constant_complexity(1.0 / k) == 1) =>
+            {
+                let Expr::Const(k) = *k else { unreachable!() };
+                Expr::binary(
+                    BinaryOp::Mul,
+                    Expr::Const(1.0 / k),
+                    Expr::binary(BinaryOp::Div, p, *b),
+                )
+            }
             // `p / (a / b)` as `p * b / a`.
             (p, Expr::Binary(BinaryOp::Div, a, b)) => {
                 Expr::binary(BinaryOp::Div, Expr::binary(BinaryOp::Mul, p, *b), *a)
@@ -150,6 +162,12 @@ pub(crate) fn weighted_sum(e: &Expr) -> Option<Expr> {
             Expr::binary(BinaryOp::Mul, Expr::Const(k.abs()), Expr::Var(v))
         }
     };
+    // A term added first: `0.5 * perimeter - length`, not `-length + 0.5 *
+    // perimeter` (#527).
+    if let Some(p) = terms.iter().position(|t| t.1 > 0.0) {
+        let t = terms.remove(p);
+        terms.insert(0, t);
+    }
     let first = &terms[0];
     let mut sum = if first.1 < 0.0 {
         Expr::unary(UnaryOp::Neg, term(first))
@@ -288,5 +306,19 @@ mod tests {
         let shown = g.display_with(&names.map(String::from)).to_string();
         assert_eq!(shown, "0.01 * u * p * (100 - d)");
         assert!(solve_for(&parse_expr("i * i + u", &names).unwrap(), 2, 3).is_none());
+    }
+
+    #[test]
+    fn other_forms_read_plainly() {
+        // tip = 0.01 * bill * pct for pct, perimeter = 2 * (w + l) for w
+        // (#527).
+        let names = ["tip", "bill", "pct", "w", "l", "perimeter"].map(String::from);
+        let text = |f: &str, target: usize, x: usize| {
+            let f = parse_expr(f, &names.each_ref().map(String::as_str)).unwrap();
+            let g = solve_for(&f, target, x).unwrap();
+            g.display_with(&names).to_string()
+        };
+        assert_eq!(text("0.01 * bill * pct", 0, 2), "100 * tip / bill");
+        assert_eq!(text("2 * (w + l)", 5, 3), "0.5 * perimeter - l");
     }
 }
