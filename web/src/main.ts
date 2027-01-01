@@ -668,13 +668,15 @@ async function checkOwnFormula() {
 
 /**
  * A formula written as in a spreadsheet, in the engine's terms: a leading =,
- * × and ÷, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
+ * × and ÷, Python's **, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
  * Regrex finds by itself.
  */
 function fromSpreadsheet(text: string, columns: string[]): string {
   const column = new Set(columns);
   let t = text.trim().replace(/^=/, "").trim();
   t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
+  // Python's power, x ** 2, is x ^ 2.
+  t = t.replace(/\*\*/g, "^");
   // 21% with nothing after it is a percentage; 7 % 3 stays a remainder.
   t = t.replace(/(\d+(?:\.\d+)?)\s*%(?=\s*(?:$|[),+\-*/^]))/g, (_, n: string) => String(Number(n) / 100));
   for (const x of ["x", "X"]) {

@@ -304,3 +304,15 @@ test("a ZIP or gzip file opens the data file inside it", async ({ page }) => {
   await page.locator("#file").setInputFiles(fixture("docs.zip"));
   await expect(page.getByRole("alert")).toContainText("Could not open docs.zip: it holds no data file, only a.pdf, b.docx.");
 });
+
+test("a formula of your own written with Python's ** is read as a power", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 20 }, (_, i) => `${i + 1},${(i + 1) ** 2}`).join("\n");
+  await open(page, "sq.csv", `side,area\n${rows}\n`);
+  await page.locator("#own > summary").click();
+  await page.locator("#own-column").selectOption("area");
+  await page.locator("#own-formula").fill("side ** 2");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("Read as side ^ 2.");
+  await expect(page.locator("#own-result")).toContainText("all 20 rows");
+});
