@@ -32,12 +32,25 @@ pub struct OwnFormula {
 pub fn split_target(text: &str) -> (Option<&str>, &str) {
     match text.split_once('=') {
         // `total == price * qty`, as a programmer writes it.
+        // A name in backticks or quotes, as formulas write `2024`.
         Some((left, right)) if !left.trim().is_empty() => (
-            Some(left.trim()),
+            Some(unquoted(left.trim())),
             right.strip_prefix('=').unwrap_or(right).trim(),
         ),
         _ => (None, text.trim()),
     }
+}
+
+/// `name` without the backticks or double quotes around it.
+fn unquoted(name: &str) -> &str {
+    for q in ['`', '"'] {
+        if let Some(inner) = name.strip_prefix(q).and_then(|n| n.strip_suffix(q)) {
+            if !inner.is_empty() {
+                return inner;
+            }
+        }
+    }
+    name
 }
 
 /// Whether `text` holds `name` as a whole word (not inside a longer name).

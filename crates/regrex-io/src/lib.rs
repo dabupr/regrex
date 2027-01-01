@@ -536,6 +536,20 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
     // and most rows have as many cells as the header.
     let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
     let mut rows = TextRows::with_capacity(lines, lines * header.len(), text.len());
+    // A first line of numbers only is a row, not a header (a file saved
+    // with no names): the columns are `column1`, `column2`... Years
+    // (`2023,2024`) name columns, so they stay names.
+    let is_number =
+        |s: &str| parse_number_with(s, false).is_some() || parse_number_with(s, true).is_some();
+    let is_year =
+        |s: &str| s.len() == 4 && s.parse::<u32>().is_ok_and(|y| (1800..=2200).contains(&y));
+    if !header.is_empty()
+        && header.iter().all(|h| is_number(h.trim()))
+        && !header.iter().all(|h| is_year(h.trim()))
+    {
+        rows.push(header.iter());
+        header = (1..=header.len()).map(|i| format!("column{i}")).collect();
+    }
     let mut record = csv::StringRecord::new();
     loop {
         match reader.read_record(&mut record) {
@@ -1811,6 +1825,18 @@ mod tests {
         let s = regrex_core::units::parse_unit("s").unwrap();
         assert_eq!(loaded.table.units[0], Some(s));
         assert_eq!(loaded.header[0], "time (s)");
+    }
+
+    #[test]
+    fn a_first_line_of_numbers_is_a_row_not_names() {
+        let (header, rows) = parse_csv("1.5,2,3\n2.5,3,4\n").unwrap();
+        assert_eq!(header, ["column1", "column2", "column3"]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.row(0).get(0), Some("1.5"));
+        // Years name the columns.
+        let (header, rows) = parse_csv("2023,2024\n5,6\n").unwrap();
+        assert_eq!(header, ["2023", "2024"]);
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

@@ -665,3 +665,32 @@ def test_evaluate_takes_the_formula_first_too():
         regrex.evaluate(data, 3)
     with pytest.raises(ValueError, match="the columns are a, b"):
         regrex.evaluate(data, "a * c")
+
+
+def test_regressor_refuses_input_as_scikit_learn_does():
+    np = pytest.importorskip("numpy")
+    X = np.column_stack([np.arange(1.0, 21.0), np.arange(2.0, 22.0)])
+    y = X[:, 0] * X[:, 1]
+    with pytest.raises(ValueError, match="not fitted"):
+        regrex.Regressor().predict(X)
+    with pytest.raises(ValueError, match="Reshape your data"):
+        regrex.Regressor().fit(X[:, 0], y)
+    bad = X.copy()
+    bad[3, 1] = np.nan
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        regrex.Regressor().fit(bad, y)
+    with pytest.raises(ValueError, match="requires y"):
+        regrex.Regressor().fit(X, None)
+    model = regrex.Regressor(max_size=3).fit(X, y.reshape(-1, 1))
+    with pytest.raises(ValueError, match="expecting 2 features"):
+        model.predict(X[:, :1].reshape(-1, 1))
+
+
+def test_regressor_reads_a_frame_of_number_labels_as_x0_x1():
+    pd = pytest.importorskip("pandas")
+    np = pytest.importorskip("numpy")
+    X = np.column_stack([np.arange(1.0, 31.0), (np.arange(30) % 7) + 1.0])
+    y = 3 * X[:, 1]
+    frame = regrex.Regressor(max_size=3).fit(pd.DataFrame(X), y)
+    array = regrex.Regressor(max_size=3).fit(X, y)
+    assert frame.formula_ == array.formula_ == "3 * x1"

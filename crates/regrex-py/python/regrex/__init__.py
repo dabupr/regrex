@@ -1176,6 +1176,89 @@ def library(domain: Optional[str] = None) -> "list[LibraryFormula]":
     return json.loads(_native.library_json(domain))
 
 
+def _not_fitted() -> type:
+    """scikit-learn's NotFittedError when it is installed, else a
+    ValueError and AttributeError of the same name."""
+    try:
+        from sklearn.exceptions import NotFittedError
+
+        return NotFittedError
+    except ImportError:
+        return _NotFittedError
+
+
+class _NotFittedError(ValueError, AttributeError):
+    pass
+
+
+def _sparse(X: Any) -> bool:
+    return type(X).__module__.startswith("scipy.sparse") or (
+        hasattr(X, "toarray") and hasattr(X, "nnz")
+    )
+
+
+def _array_2d(X: Any) -> Any:
+    """``X``, an array or a list of rows, as a 2-D array of floats, refused
+    as scikit-learn refuses it: sparse, complex, 1-D, no columns, or with
+    NaN or infinity."""
+    if _sparse(X):
+        raise TypeError("sparse input is not supported: pass a dense array (X.toarray())")
+    try:
+        import numpy as np
+    except ImportError:
+        return X
+    arr = np.asarray(X)
+    if np.iscomplexobj(arr):
+        raise ValueError("Complex data not supported")
+    if arr.ndim == 1:
+        raise ValueError(
+            "Expected 2D array, got 1D array instead. Reshape your data with "
+            "X.reshape(-1, 1) if it has one column, or X.reshape(1, -1) if it is one row."
+        )
+    if arr.ndim != 2:
+        raise ValueError(f"Expected 2D array, got {arr.ndim}D array instead")
+    if arr.shape[1] == 0:
+        raise ValueError(
+            f"0 feature(s) (shape={arr.shape}) while a minimum of 1 is required."
+        )
+    if arr.shape[0] == 0:
+        raise ValueError(
+            f"0 sample(s) (shape={arr.shape}) while a minimum of 1 is required."
+        )
+    try:
+        arr = arr.astype(float)
+    except TypeError as e:
+        raise TypeError(f"X must hold numbers: {e}") from None
+    except ValueError as e:
+        raise ValueError(f"X must hold numbers: {e}") from None
+    if not np.isfinite(arr).all():
+        raise ValueError("Input X contains NaN or infinity.")
+    return arr
+
+
+def _target_1d(y: Any) -> "list[float]":
+    """``y`` as a list of numbers: a column vector ``(n, 1)`` is flattened,
+    as scikit-learn does."""
+    if y is None:
+        raise ValueError("Regressor requires y to be passed, but the target y is None")
+    try:
+        import numpy as np
+    except ImportError:
+        return _values(y)
+    arr = np.asarray(y) if not isinstance(y, (list, tuple)) or y and isinstance(y[0], (list, tuple)) else None
+    if arr is not None and arr.ndim == 1:
+        y = arr
+    if arr is not None and arr.ndim == 2 and arr.shape[1] == 1:
+        warnings.warn(
+            "A column-vector y was passed when a 1d array was expected.",
+            stacklevel=3,
+        )
+        y = arr.ravel()
+    elif arr is not None and arr.ndim == 2:
+        raise ValueError(f"y should be a 1d array, got an array of shape {arr.shape} instead.")
+    return _values(y)
+
+
 class Regressor:
     """A scikit-learn style estimator: ``Regressor().fit(X, y)`` finds the
     best formula for ``y`` from the columns of ``X``, and ``predict(X)``
@@ -1235,8 +1318,13 @@ class Regressor:
 
     @staticmethod
     def _frame(X: Any) -> "dict[str, list[float]]":
+        # A scipy dok matrix is a dict: sparse input is told first.
+        if _sparse(X):
+            raise TypeError("sparse input is not supported: pass a dense array (X.toarray())")
         if isinstance(X, Mapping) or hasattr(X, "columns"):
-            return _columns(X)
+            # Number labels (a frame made from an array) are x0, x1...
+            return _columns(_table(X))
+        X = _array_2d(X)
         rows = X.tolist() if hasattr(X, "tolist") else [list(r) for r in X]
         if rows and not isinstance(rows[0], (list, tuple)):
             rows = [[v] for v in rows]
@@ -1245,9 +1333,10 @@ class Regressor:
 
     def fit(self, X: Any, y: Sequence[float]) -> "Regressor":
         cols = self._frame(X)
+        y = _target_1d(y)
         candidates = search(
             cols,
-            _values(y),
+            y,
             max_size=self.max_size,
             max_params=self.max_params,
             max_results=self.max_results,
@@ -1262,7 +1351,7 @@ class Regressor:
 
     def predict(self, X: Any) -> "list[float]":
         if not hasattr(self, "formula_"):
-            raise ValueError("call fit before predict")
+            raise _not_fitted()("this Regressor is not fitted yet: call fit before predict")
         cols = self._frame(X)
         named = isinstance(X, Mapping) or hasattr(X, "columns")
         # A bare array has its columns in the order of fit, as scikit-learn
@@ -1270,6 +1359,12 @@ class Regressor:
         if not named and len(cols) == self.n_features_in_:
             cols = dict(zip(self.feature_names_in_, cols.values()))
         missing = [n for n in self.feature_names_in_ if n not in cols]
+        if not named and len(cols) != self.n_features_in_:
+            raise ValueError(
+                f"X has {len(cols)} features, but Regressor is expecting "
+                f"{self.n_features_in_} features as input: the formula was fitted on "
+                f"{self.n_features_in_}: {', '.join(self.feature_names_in_)}"
+            )
         if missing and not named:
             raise ValueError(
                 f"X has {len(cols)} columns, but the formula was fitted on "

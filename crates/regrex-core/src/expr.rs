@@ -447,6 +447,17 @@ fn write_operand(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>, min: u8)
 fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, names: &Ctx<'_>) -> fmt::Result {
     match e {
         Expr::Var(i) => match names.names.and_then(|n| n.get(*i)) {
+            // A name that would read as a number or an operator (`2024`,
+            // `%change`) is written in backticks, as the parser reads it.
+            Some(name)
+                if name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_alphabetic() && c != '_')
+                    && !name.contains('`') =>
+            {
+                write!(f, "`{name}`")
+            }
             Some(name) => write!(f, "{name}"),
             None => write!(f, "x{i}"),
         },
@@ -599,6 +610,16 @@ pub fn format_number_digits(c: f64, digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_reads_as_a_number_is_in_backticks() {
+        let names = vec!["2023".to_string(), "2024".to_string(), "total".to_string()];
+        let e = Expr::binary(BinaryOp::Add, Expr::Var(0), Expr::Var(1));
+        assert_eq!(e.display_with(&names).to_string(), "`2023` + `2024`");
+        let back = crate::parse::parse_expr("`2023` + `2024`", &["2023", "2024", "total"]).unwrap();
+        assert_eq!(back, e);
+        assert_eq!(Expr::Var(2).display_with(&names).to_string(), "total");
+    }
 
     #[test]
     fn exponents_without_padding_zeros() {

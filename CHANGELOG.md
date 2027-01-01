@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python `Regressor` passes scikit-learn's estimator checks: a DataFrame with number labels reads them as `x0`, `x1` (the column `4` read as the number 4); sparse, complex, 1-D, empty and NaN inputs are refused with scikit-learn's messages; `NotFittedError`; the number of features is checked in `predict`; a column-vector `y` is flattened ([#496](https://github.com/dabupr/regrex/issues/496)).
+- A CSV whose first line is numbers only (no header, as `numpy.savetxt` writes it) keeps that line as a row, with columns `column1`, `column2`...; a column name that starts with a digit or a symbol is written in backticks in formulas (`` `2023` + `2024` ``), which reads back ([#497](https://github.com/dabupr/regrex/issues/497)).
 - A constant that is one over a count of units (1/60, 1/24, 1/365, 1/3600...) is snapped to it when the formula still holds, and written as a division: `distance = speed * time / 60`, not `0.0166667 * speed * time` ([#493](https://github.com/dabupr/regrex/issues/493)).
 - MCP `check_units` says when the dimension matches but the units differ in size (`d = v * t` with km, km/h and min: `scale` 1/60, and what to multiply by), or when the formula adds km and m; `units` may be given as text, `"m: kg, v: m/s"` ([#492](https://github.com/dabupr/regrex/issues/492)).
 - Python `evaluate(formula, data)` works too, and an unknown name in the formula lists the columns ([#491](https://github.com/dabupr/regrex/issues/491)).
