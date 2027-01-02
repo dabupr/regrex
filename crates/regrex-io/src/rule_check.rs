@@ -71,8 +71,52 @@ enum Atom {
     In(Operand, Vec<String>, bool),
 }
 
+/// What a branch gives: a label, or a formula's values (`0.9 * price when
+/// member = 1, else price`, as a scan writes a formula per case).
+struct Label {
+    text: String,
+    values: Option<Vec<f64>>,
+}
+
+impl Label {
+    fn new(table: &Table, column: usize, text: &str, inputs: &mut Vec<usize>) -> Self {
+        let text = text.trim().to_string();
+        // A column of text labels takes labels, even one named like a
+        // column.
+        if table.labels.get(column).is_some_and(Option::is_some) {
+            return Label { text, values: None };
+        }
+        let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+        let values = parse_expr(&text, &names).ok().and_then(|e| {
+            let vars = e.vars();
+            if vars.is_empty() {
+                return None;
+            }
+            for c in vars {
+                if !inputs.contains(&c) {
+                    inputs.push(c);
+                }
+            }
+            Some(e.eval(&table.columns, &[], table.n_rows()))
+        });
+        Label { text, values }
+    }
+
+    /// The label on row `r`: its text, and its number when it is a formula
+    /// (`None` where the formula has no value).
+    fn at(&self, r: usize) -> Option<Said<'_>> {
+        match &self.values {
+            Some(v) => v[r].is_finite().then_some((self.text.as_str(), Some(v[r]))),
+            None => Some((self.text.as_str(), None)),
+        }
+    }
+}
+
+/// A label said on a row, with its number when it is a formula.
+type Said<'a> = (&'a str, Option<f64>);
+
 struct Branch {
-    label: String,
+    label: Label,
     all: Vec<Atom>,
 }
 
@@ -81,7 +125,7 @@ struct Parsed<'a> {
     column: usize,
     body: &'a str,
     branches: Vec<Branch>,
-    otherwise: Option<String>,
+    otherwise: Option<Label>,
     inputs: Vec<usize>,
 }
 
@@ -97,11 +141,11 @@ impl<'a> Parsed<'a> {
                 return Err(format!("the rule is for {a}, not for {b}"));
             }
         }
+        let mut inputs: Vec<usize> = Vec::new();
         let (list, otherwise) = match body.rsplit_once(", else ") {
-            Some((b, e)) => (b, Some(e.trim().to_string())),
+            Some((b, e)) => (b, Some(e)),
             None => (body, None),
         };
-        let mut inputs: Vec<usize> = Vec::new();
         let branches: Vec<Branch> = list
             .split("; ")
             .map(|b| {
@@ -114,12 +158,11 @@ impl<'a> Parsed<'a> {
                     .split(" and ")
                     .map(|a| atom(table, a.trim(), &mut inputs))
                     .collect::<Result<Vec<_>, String>>()?;
-                Ok(Branch {
-                    label: label.trim().to_string(),
-                    all,
-                })
+                let label = Label::new(table, column, label, &mut inputs);
+                Ok(Branch { label, all })
             })
             .collect::<Result<_, String>>()?;
+        let otherwise = otherwise.map(|e| Label::new(table, column, e, &mut inputs));
         Ok(Parsed {
             column,
             body: body.trim(),
@@ -130,14 +173,14 @@ impl<'a> Parsed<'a> {
     }
 
     /// The label the rule gives row `r`, if it gives one.
-    fn said(&self, table: &Table, r: usize) -> Option<&str> {
+    fn said(&self, table: &Table, r: usize) -> Option<Said<'_>> {
         // A branch that reads a missing value does not hold, as in a
         // scan: `child when age < 16; otherwise …` goes on to the next
         // branch without the age. Only the `else` needs every value.
         let mut unknown = false;
         for b in &self.branches {
             match holds_all(table, &b.all, r) {
-                Some(true) => return Some(&b.label),
+                Some(true) => return b.label.at(r),
                 Some(false) => {}
                 None => unknown = true,
             }
@@ -146,7 +189,7 @@ impl<'a> Parsed<'a> {
             return None;
         }
         // With no `else` and no branch that holds, the rule says nothing.
-        self.otherwise.as_deref()
+        self.otherwise.as_ref()?.at(r)
     }
 }
 
@@ -163,7 +206,7 @@ pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<Rul
             continue;
         };
         checked += 1;
-        if same(&actual, said) {
+        if same(table, rule.column, &actual, said) {
             matched += 1;
         } else {
             wrong.push(r);
@@ -204,8 +247,16 @@ pub fn labels(table: &Table, column: &str, text: &str) -> Result<Vec<RowLabel>, 
     Ok((0..table.n_rows())
         .map(|r| {
             let said = rule.said(table, r);
-            let follows = value(table, rule.column, r).and_then(|v| said.map(|s| same(&v, s)));
-            (said.map(str::to_string), follows)
+            let follows = value(table, rule.column, r)
+                .and_then(|v| said.map(|s| same(table, rule.column, &v, s)));
+            let text = said.map(|(text, number)| match number {
+                Some(x) => match table.decimals.get(rule.column).copied().flatten() {
+                    Some(d) => format!("{x:.*}", d as usize),
+                    None => regrex_core::expr::format_number(x),
+                },
+                None => text.to_string(),
+            });
+            (text, follows)
         })
         .collect())
 }
@@ -386,9 +437,22 @@ fn number(v: &Value) -> Option<f64> {
     }
 }
 
-/// Whether a value is the label `said`: the same text, or the same number
-/// (`1` and `1.0`, `true` and `1`).
-fn same(v: &Value, said: &str) -> bool {
+/// Whether a value of column `c` is the label `said`: the same text, or the
+/// same number (`1` and `1.0`, `true` and `1`), or a formula's value within
+/// the column's rounding.
+fn same(table: &Table, c: usize, v: &Value, (said, number): Said) -> bool {
+    if let Some(y) = number {
+        let Some(x) = self::number(v) else {
+            return false;
+        };
+        let half = table
+            .decimals
+            .get(c)
+            .copied()
+            .flatten()
+            .map_or(0.0, |d| 0.5 / 10f64.powi(d as i32));
+        return (x - y).abs() <= half * (1.0 + 1e-9) + 1e-9 * y.abs().max(1.0);
+    }
     let truth = |s: &str| match s.to_ascii_lowercase().as_str() {
         "true" | "yes" => Some(1.0),
         "false" | "no" => Some(0.0),
@@ -506,6 +570,31 @@ mod tests {
         assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
         let r = check_rule(&t, None, "late = yes when 3 <= n < 4 and due = 10, else no").unwrap();
         assert_eq!((r.matched_rows, r.checked_rows), (3, 5));
+    }
+
+    #[test]
+    fn checks_a_formula_per_case() {
+        // `that is: 0.9 * price when member = 1, else price`, as a scan
+        // writes a formula with a flag, within the column's cents.
+        let t = Table {
+            names: ["member", "price", "paid"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            columns: vec![
+                vec![1.0, 0.0, 1.0, 0.0],
+                vec![34.72, 5.44, 10.0, 8.0],
+                vec![31.25, 5.44, 9.0, 7.5],
+            ],
+            decimals: vec![Some(0), Some(2), Some(2)],
+            units: Vec::new(),
+            timestamps: Vec::new(),
+            labels: vec![None; 3],
+        };
+        let r = check_rule(&t, None, "paid = 0.9 * price when member = 1, else price").unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (3, 4));
+        assert_eq!(r.wrong_rows, [4]);
+        assert_eq!(r.inputs, ["member", "price"]);
     }
 
     #[test]
