@@ -645,3 +645,17 @@ test("text tables saved as .dat, .tab or .psv are read", async ({ page }) => {
     await page.getByRole("button", { name: "Open another file" }).click();
   }
 });
+
+test("month names in Catalan put a stock sheet in order", async ({ page }) => {
+  await page.goto("./");
+  const months = ["gener", "febrer", "març", "abril", "maig", "juny", "juliol", "agost", "setembre", "octubre", "novembre", "desembre"];
+  let stock = 120;
+  const rows = months.map((m, i) => {
+    const [inn, out] = [20 + ((i * 17) % 60), 10 + ((i * 23) % 70)];
+    const row = `${m} 2026;${stock};${inn};${out};${stock + inn - out}`;
+    stock += inn - out;
+    return row;
+  });
+  await open(page, "estoc.csv", `Mes;Estoc inicial;Entrades;Sortides;Estoc final\n${rows.join("\n")}\n`);
+  await expect(page.locator("#data")).toContainText("In order of Mes");
+});
