@@ -73,6 +73,103 @@ pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec
     let mut out = export_on(loaded, &loaded.table, derived, target);
     let rules = crate::report::RuleJson::all(&loaded.table);
     out.extend(export_rules(loaded, &loaded.table, &rules, target));
+    out.extend(export_lookups(loaded, target));
+    out
+}
+
+/// Values a lookup may have to be written out (`CASE … END` with one
+/// branch per value).
+const MAX_LOOKUP: usize = 60;
+
+/// Writes each text column set by another (`region = set by country`) as
+/// the lookup the rows give: `CASE "country" WHEN 'ES' THEN 'EU' … END`,
+/// `df["country"].map({...})`, `SWITCH(B2, "ES", "EU", …)` (#636).
+pub fn export_lookups(loaded: &Loaded, target: Target) -> Vec<Exported> {
+    let literal = |t: &str| match target {
+        Target::Sql => sql_string(t),
+        Target::Python => py_string(t),
+        Target::Excel => excel_string(t),
+    };
+    let mut out = Vec::new();
+    for relation in crate::text_relations(loaded) {
+        let Some(key) = relation.formula.strip_prefix("set by ") else {
+            continue;
+        };
+        if relation.matched != relation.checked || relation.checked == 0 {
+            continue;
+        }
+        let (Some(at), Some(by)) = (
+            loaded.header_position(&relation.column),
+            loaded.header_position(key),
+        ) else {
+            continue;
+        };
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for r in 0..loaded.rows.len() {
+            let (k, v) = (
+                loaded.rows.cell(r, by).trim(),
+                loaded.rows.cell(r, at).trim(),
+            );
+            if crate::cells::is_missing(k) || crate::cells::is_missing(v) {
+                continue;
+            }
+            if !pairs.iter().any(|(a, _)| a == k) {
+                pairs.push((k.to_string(), v.to_string()));
+            }
+        }
+        pairs.sort();
+        let column = relation.column.clone();
+        if pairs.len() > MAX_LOOKUP {
+            out.push(Exported {
+                column,
+                code: None,
+                note: Some(format!(
+                    "not exportable: set by {key} through {} values, more than {MAX_LOOKUP} to write out",
+                    pairs.len()
+                )),
+            });
+            continue;
+        }
+        let header = &loaded.header[by];
+        let code = match target {
+            Target::Sql => {
+                let mut s = format!("CASE {}", sql_name(header));
+                for (k, v) in &pairs {
+                    s.push_str(&format!(" WHEN {} THEN {}", literal(k), literal(v)));
+                }
+                s.push_str(" END");
+                s
+            }
+            Target::Python => {
+                let items: Vec<String> = pairs
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", literal(k), literal(v)))
+                    .collect();
+                format!(
+                    "df[{}].astype(str).str.strip().map({{{}}})",
+                    py_string(header),
+                    items.join(", ")
+                )
+            }
+            Target::Excel => {
+                let w = Writer {
+                    loaded,
+                    table: &loaded.table,
+                    target,
+                };
+                let items: Vec<String> = pairs
+                    .iter()
+                    .map(|(k, v)| format!("{}, {}", literal(k), literal(v)))
+                    .collect();
+                format!("SWITCH({}, {}, NA())", w.column_cell(by), items.join(", "))
+            }
+        };
+        out.push(Exported {
+            column,
+            code: Some(code),
+            note: None,
+        });
+    }
     out
 }
 
@@ -1359,6 +1456,56 @@ mod tests {
             sheet: None,
             formulas_without_values: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_text_column_set_by_another_is_a_lookup() {
+        // region = set by country (#636).
+        let codes = [
+            ("AR", "SA"),
+            ("BR", "SA"),
+            ("CL", "SA"),
+            ("CN", "AS"),
+            ("DE", "EU"),
+            ("ES", "EU"),
+            ("FR", "EU"),
+            ("IN", "AS"),
+            ("IT", "EU"),
+            ("JP", "AS"),
+            ("KR", "AS"),
+        ];
+        let mut text = String::from("country,amount,region\n");
+        for i in 0..200usize {
+            let (c, r) = codes[i * 7 % codes.len()];
+            text.push_str(&format!("{c},{},{r}\n", 10 + i % 90));
+        }
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        let sql = export_lookups(&loaded, Target::Sql);
+        assert_eq!(sql.len(), 1, "{sql:?}");
+        let code = sql[0].code.as_deref().unwrap();
+        assert!(
+            code.starts_with("CASE \"country\" WHEN 'AR' THEN 'SA' WHEN 'BR'"),
+            "{code}"
+        );
+        assert!(code.ends_with("WHEN 'KR' THEN 'AS' END"), "{code}");
+        let py = export_lookups(&loaded, Target::Python);
+        assert!(
+            py[0]
+                .code
+                .as_deref()
+                .unwrap()
+                .contains(".map({\"AR\": \"SA\""),
+            "{py:?}"
+        );
+        let xl = export_lookups(&loaded, Target::Excel);
+        assert!(
+            xl[0]
+                .code
+                .as_deref()
+                .unwrap()
+                .starts_with("SWITCH(A2, \"AR\", \"SA\""),
+            "{xl:?}"
+        );
     }
 
     #[test]
