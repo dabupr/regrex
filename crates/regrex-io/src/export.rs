@@ -674,18 +674,34 @@ impl Writer<'_> {
                 "{name} holds dates, which each database counts in its own way"
             )),
             Target::Python => {
-                let iso = (0..self.loaded.rows.len())
-                    .map(|r| self.loaded.rows.cell(r, position).trim())
-                    .filter(|c| !crate::cells::is_missing(c))
-                    .all(iso_date);
-                if !iso {
+                let cells = || {
+                    (0..self.loaded.rows.len())
+                        .map(|r| self.loaded.rows.cell(r, position).trim())
+                        .filter(|c| !crate::cells::is_missing(c))
+                };
+                // `15/03/2026 08:30`, read day first as Regrex reads it
+                // unless a cell can only be month first (`03/15/2026`).
+                let dayfirst = if cells().all(iso_date) {
+                    ""
+                } else if cells().all(|c| numeric_date(c).is_some()) {
+                    let (mut day, mut month) = (false, false);
+                    for (a, b) in cells().filter_map(numeric_date) {
+                        day |= a > 12;
+                        month |= b > 12;
+                    }
+                    if month && !day {
+                        ", dayfirst=False"
+                    } else {
+                        ", dayfirst=True"
+                    }
+                } else {
                     return Some(Err(format!(
                         "{name} holds dates that are not written as 2024-03-01, which pandas may read in another order"
                     )));
-                }
+                };
                 let unit = if minutes { "minutes" } else { "days" };
                 Ok(format!(
-                    "((pd.to_datetime(df[{}]) - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta({unit}=1))",
+                    "((pd.to_datetime(df[{}]{dayfirst}) - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta({unit}=1))",
                     py_string(header)
                 ))
             }
@@ -1086,6 +1102,28 @@ fn first_row(exported: &[Exported]) -> usize {
 
 /// Whether `cell` is a date written as `2024-03-01`, maybe with a time
 /// (`2024-03-01 07:02`, `2024-03-01T07:02:05`).
+/// The first two numbers of a date written `15/03/2026` or `15.03.2026`
+/// (with a time `08:30` or `08:30:15` after it, or none): `(15, 3)`.
+fn numeric_date(cell: &str) -> Option<(u32, u32)> {
+    let (date, time) = cell.split_once(' ').unwrap_or((cell, ""));
+    let sep = if date.contains('/') { '/' } else { '.' };
+    let parts: Vec<&str> = date.split(sep).collect();
+    let digits = |p: &str, n: std::ops::RangeInclusive<usize>| {
+        n.contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())
+    };
+    let [a, b, y] = parts[..] else {
+        return None;
+    };
+    if !digits(a, 1..=2) || !digits(b, 1..=2) || !digits(y, 4..=4) {
+        return None;
+    }
+    let clock = time.is_empty()
+        || time.split(':').count() <= 3 && time.split(':').all(|p| digits(p, 1..=2));
+    clock
+        .then(|| Some((a.parse().ok()?, b.parse().ok()?)))
+        .flatten()
+}
+
 fn iso_date(cell: &str) -> bool {
     let b = cell.as_bytes();
     let digits =
@@ -1407,6 +1445,32 @@ mod tests {
         // A pandas note, not the one for Excel cells.
         assert_eq!(python.note.as_deref(), Some("a time (pandas Timedelta)"));
         assert!(code(Target::Sql).code.is_none());
+    }
+
+    #[test]
+    fn dates_written_day_first_are_read_by_pandas_day_first() {
+        let csv = b"start;hours;end\n01/03/2026 10:45;2;01/03/2026 12:45\n02/03/2026 08:15;3;02/03/2026 11:15\n13/03/2026 09:00;1;13/03/2026 10:00\n";
+        let l = crate::load_bytes("h.csv", csv, None).unwrap();
+        let d = derived_on(&l, "start + 60 * hours");
+        let code = export(&l, std::slice::from_ref(&d), Target::Python)[0]
+            .code
+            .clone()
+            .unwrap();
+        assert!(
+            code.contains("pd.to_datetime(df[\"start\"], dayfirst=True)"),
+            "{code}"
+        );
+        // Month first only when a cell can't be day first.
+        let csv = b"start;hours;end\n03/01/2026;2;03/03/2026\n03/15/2026;3;03/18/2026\n04/02/2026;1;04/03/2026\n";
+        let l = crate::load_bytes("h.csv", csv, None).unwrap();
+        let d = derived_on(&l, "start + hours");
+        let code = export(&l, std::slice::from_ref(&d), Target::Python)[0]
+            .code
+            .clone()
+            .unwrap();
+        assert!(code.contains("dayfirst=False"), "{code}");
+        assert_eq!(numeric_date("15.03.2026"), Some((15, 3)));
+        assert_eq!(numeric_date("15/03/26"), None);
     }
 
     #[test]
