@@ -652,14 +652,17 @@ pub fn report_of(loaded: &Loaded, formulas: &[String]) -> Result<serde_json::Val
         // `0.21 * net, truncated to 2 decimals`: the rounding as a saved
         // report keeps it; a margin (`, within 0.01`) is left out (#660).
         let (plain, margin) = crate::own_formula::without_scan_suffix(formula);
+        // The formula as parsed, so `df['net'] * 0.21` or `round(…, 2)` is
+        // read as `check` reads it (#683).
+        let parsed = own.shape.display_with(&table.names).to_string();
         let item = match formula
             .strip_prefix(plain)
             .map(|r| r.trim_start_matches(',').trim())
         {
             Some(r) if !r.is_empty() && margin.is_none() => {
-                serde_json::json!({ "column": column, "formula": formula, "rounding": r })
+                serde_json::json!({ "column": column, "formula": format!("{parsed}, {r}"), "rounding": r })
             }
-            _ => serde_json::json!({ "column": column, "formula": plain }),
+            _ => serde_json::json!({ "column": column, "formula": parsed }),
         };
         let one = serde_json::json!({ "derived": [item.clone()] });
         if crate::recheck::saved_derived(loaded, &one).map_or(true, |d| d.is_empty()) {

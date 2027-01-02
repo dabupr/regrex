@@ -2444,5 +2444,28 @@ fn exported_sql_and_python_check_back() {
         assert!(ok, "{line}: {stderr}");
         assert!(stdout.contains("60/60 rows"), "{line}: {stdout}");
     }
+    // And fills from it.
+    let gaps = dir.join("gaps.csv");
+    // Row 5 with no vat.
+    let with_gap: String = csv
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut cells: Vec<&str> = l.split(',').collect();
+            if i == 5 {
+                cells[1] = "";
+            }
+            cells.join(",") + "\n"
+        })
+        .collect();
+    std::fs::write(&gaps, &with_gap).unwrap();
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        gaps.to_str().unwrap(),
+        "--formula",
+        "df['vat'] = round(df['net'] * 0.21, 2)",
+    ]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.lines().nth(5), csv.lines().nth(5), "{stderr}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
