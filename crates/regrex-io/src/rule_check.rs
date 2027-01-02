@@ -32,6 +32,9 @@ fn normalized(text: &str) -> String {
         .replace('≠', "!=")
         .replace(" && ", " and ")
         .replace(",else ", ", else ");
+    if let Some(rule) = call_as_rule(&text) {
+        return rule;
+    }
     if text.contains(" when ") || !text.contains(" if ") {
         return text;
     }
@@ -67,6 +70,69 @@ fn normalized(text: &str) -> String {
         None if joined.is_empty() => text,
         None => format!("{joined}, else {last}"),
     }
+}
+
+/// `IF(cond, a, b)` as a spreadsheet writes it, or `np.where(cond, a, b)`,
+/// nested in `b` too, as `a when cond, else b` (#674). `None` for other
+/// text.
+fn call_as_rule(text: &str) -> Option<String> {
+    let (named, body) = match split_rule(text) {
+        (Some(name), body) => (format!("{name} = "), body),
+        (None, body) => (String::new(), body),
+    };
+    let mut cases = Vec::new();
+    let mut rest = body.trim().trim_start_matches('=').trim().to_string();
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(open) = ["if(", "np.where(", "numpy.where(", "where("]
+            .iter()
+            .find_map(|f| lower.starts_with(f).then_some(f.len()))
+        else {
+            break;
+        };
+        if !rest.ends_with(')') {
+            return None;
+        }
+        let args = top_level_args(&rest[open..rest.len() - 1])?;
+        let [cond, yes, no] = args.as_slice() else {
+            return None;
+        };
+        // `=` in a spreadsheet's condition is a comparison, as it is in a rule.
+        cases.push(format!("{} when {}", yes.trim(), cond.trim()));
+        rest = no.trim().to_string();
+    }
+    if cases.is_empty() {
+        return None;
+    }
+    Some(format!("{named}{}, else {rest}", cases.join("; ")))
+}
+
+/// The comma-separated arguments of a call, `None` when the parentheses or
+/// quotes do not balance.
+fn top_level_args(text: &str) -> Option<Vec<String>> {
+    let (mut depth, mut quote, mut out, mut current) = (0i32, None, Vec::new(), String::new());
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth -= 1,
+            (None, ',') if depth == 0 => {
+                out.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+        current.push(c);
+    }
+    (depth == 0 && quote.is_none()).then(|| {
+        out.push(current);
+        out
+    })
 }
 
 /// A formula per category as a scan writes it, `by segment: staff: 0;
@@ -798,6 +864,13 @@ mod tests {
             normalized("late = 'no' if n in {4, 5} else 'yes' if n >= 3 else 'no'"),
             "late = 'no' when n in {4, 5}; 'yes' when n >= 3, else 'no'"
         );
+        // A spreadsheet's IF and NumPy's where (#674).
+        assert_eq!(
+            normalized("late = IF(delivered > due, \"yes\", IF(n = 3, 'x', \"no\"))"),
+            "late = \"yes\" when delivered > due; 'x' when n = 3, else \"no\""
+        );
+        let r = check_rule(&t, None, "late = np.where(delivered > due, 'yes', 'no')").unwrap();
+        assert_eq!(r.wrong_rows, [5]);
         // A formula with no `if` is left as it is.
         assert!(!is_rule("late = 0.5 * n"));
     }
