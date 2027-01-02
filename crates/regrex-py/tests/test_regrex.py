@@ -737,6 +737,8 @@ def test_check_takes_the_column_in_the_formula():
     assert regrex.check(data, "vat = 0.21 * net")["matched_rows"] == 4
     with pytest.raises(ValueError, match="names no column"):
         regrex.check(data, "0.21 * net")
+    # As pandas code writes it (#683).
+    assert regrex.check(data, "df['vat'] = round(df['net'] * 0.21, 2)")["matched_rows"] == 4
 
 
 def test_units_in_the_column_names_of_a_table_are_read_as_in_a_file():

@@ -1252,20 +1252,21 @@ def check(
         target = None if formula is None else column
         return json.loads(_native.check_rule_rows_json(header, rows, target, text))
     data = _table(data)
+    target: Optional[str] = column
     if formula is None:
-        column, sep, formula = column.partition("=")
-        if not sep:
+        if "=" not in column:
             raise ValueError(
                 f"{column.strip()!r} names no column: write the formula as "
                 '"vat = 0.21 * net", or give the column and the formula apart'
             )
-        column = column.strip()
+        # The formula names its column, as `df['vat'] = …` may (#683).
+        target, formula = None, column
     cols = _columns(data)
     names = list(cols)
     decimal_list = [decimals.get(n) for n in names] if decimals else None
     out = json.loads(
         _native.check_json(
-            names, [cols[n] for n in names], column, formula, decimal_list, tolerance
+            names, [cols[n] for n in names], target, formula, decimal_list, tolerance
         )
     )
     for message in out.get("warnings", []):

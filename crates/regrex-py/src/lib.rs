@@ -218,13 +218,14 @@ fn check_json(
     py: Python<'_>,
     names: Vec<String>,
     columns: Vec<Vec<f64>>,
-    target: String,
+    target: Option<String>,
     formula: String,
     decimals: Option<Vec<Option<u32>>>,
     tolerance: Option<f64>,
 ) -> PyResult<String> {
     let table = table_from(names, columns, None, decimals)?;
-    let own = regrex_io::own_formula::parse_own_formula(&table.names, Some(&target), &formula)
+    // No target: the formula names it, `df['vat'] = …` too (#683).
+    let own = regrex_io::own_formula::parse_own_formula(&table.names, target.as_deref(), &formula)
         .map_err(value_error)?;
     let config = scan_config(&Options {
         tolerance,

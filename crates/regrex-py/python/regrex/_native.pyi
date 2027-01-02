@@ -85,7 +85,7 @@ def describe_file_json(
 def check_json(
     names: Sequence[str],
     columns: Sequence[Sequence[float]],
-    target: str,
+    target: Optional[str],
     formula: str,
     decimals: Optional[Sequence[Optional[int]]] = None,
     tolerance: Optional[float] = None,
