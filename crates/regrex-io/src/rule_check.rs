@@ -72,6 +72,44 @@ fn normalized(text: &str) -> String {
     }
 }
 
+/// The parts of a condition joined by `or` (or `||`), outside parentheses
+/// and quotes.
+fn or_parts(cond: &str) -> Result<Vec<&str>, String> {
+    let cond = cond.trim();
+    let b = cond.as_bytes();
+    let (mut depth, mut quote, mut start, mut parts) = (0i32, None, 0, Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"') => quote = Some(c),
+            (None, b'(' | b'{' | b'[') => depth += 1,
+            (None, b')' | b'}' | b']') => depth -= 1,
+            _ => {}
+        }
+        if quote.is_none() {
+            for sep in [" or ", " || "] {
+                if cond[i..].starts_with(sep) {
+                    if depth != 0 {
+                        return Err(format!(
+                            "`{cond}`: write `or` outside parentheses, as `a and b or c`"
+                        ));
+                    }
+                    parts.push(&cond[start..i]);
+                    start = i + sep.len();
+                    i = start - 1;
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    parts.push(&cond[start..]);
+    Ok(parts)
+}
+
 /// `IF(cond, a, b)` as a spreadsheet writes it, or `np.where(cond, a, b)`,
 /// nested in `b` too, as `a when cond, else b` (#674). `None` for other
 /// text.
@@ -316,26 +354,28 @@ impl Parsed {
             }
             None => (body, None),
         };
-        let branches: Vec<Branch> = list
-            .split("; ")
-            .map(|b| {
-                let b = b.trim();
-                let b = b.strip_prefix("otherwise ").unwrap_or(b);
-                let (label, cond) = b
-                    .split_once(" when ")
-                    .or_else(|| b.strip_suffix(" when").map(|l| (l, "")))
-                    .ok_or_else(|| format!("`{b}` has no `when`: write `label when condition`"))?;
-                if cond.trim().is_empty() {
-                    return Err(format!("`{b}` has no condition after `when`"));
-                }
-                let all = cond
+        let mut branches: Vec<Branch> = Vec::new();
+        for b in list.split("; ") {
+            let b = b.trim();
+            let b = b.strip_prefix("otherwise ").unwrap_or(b);
+            let (label, cond) = b
+                .split_once(" when ")
+                .or_else(|| b.strip_suffix(" when").map(|l| (l, "")))
+                .ok_or_else(|| format!("`{b}` has no `when`: write `label when condition`"))?;
+            if cond.trim().is_empty() {
+                return Err(format!("`{b}` has no condition after `when`"));
+            }
+            // `a or b` gives the label as `label when a; label when b` does,
+            // with `and` binding tighter (#675).
+            for any in or_parts(cond)? {
+                let all = any
                     .split(" and ")
                     .map(|a| atom(table, a.trim(), strict, &mut inputs))
                     .collect::<Result<Vec<_>, String>>()?;
                 let label = Label::new(table, column, label, &mut inputs);
-                Ok(Branch { label, all })
-            })
-            .collect::<Result<_, String>>()?;
+                branches.push(Branch { label, all });
+            }
+        }
         let otherwise = otherwise.map(|e| Label::new(table, column, e, &mut inputs));
         Ok(Parsed {
             column,
@@ -871,6 +911,22 @@ mod tests {
         );
         let r = check_rule(&t, None, "late = np.where(delivered > due, 'yes', 'no')").unwrap();
         assert_eq!(r.wrong_rows, [5]);
+        // `or`, with `and` binding tighter (#675).
+        let r = check_rule(
+            &t,
+            None,
+            "late = yes when delivered > due or n = 7, else no",
+        )
+        .unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
+        let r = check_rule(
+            &t,
+            None,
+            "late = yes when n = 3 and due = 10 || n >= 6, else no",
+        )
+        .unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
+        assert!(check_rule(&t, None, "late = yes when (n = 3 or n = 4), else no").is_err());
         // A formula with no `if` is left as it is.
         assert!(!is_rule("late = 0.5 * n"));
     }
