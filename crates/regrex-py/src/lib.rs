@@ -523,12 +523,14 @@ fn render(
     serde_json::to_string_pretty(&value).map_err(value_error)
 }
 
-/// fill_file(path, report, sheet, ignore, overwrite, min_confidence) -> JSON
+/// fill_file(path, report, sheet, ignore, overwrite, min_confidence, formulas) -> JSON
 ///
 /// Fills the empty cells of the computed columns of a file from their
-/// formula (found by a scan, or those of a saved report).
+/// formula (found by a scan, those of a saved report, or the formulas and
+/// rules given).
 #[pyfunction]
-#[pyo3(signature = (path, report=None, sheet=None, ignore=Vec::new(), overwrite=false, min_confidence="likely".to_string()))]
+#[pyo3(signature = (path, report=None, sheet=None, ignore=Vec::new(), overwrite=false, min_confidence="likely".to_string(), formulas=Vec::new()))]
+#[allow(clippy::too_many_arguments)]
 fn fill_file_json(
     py: Python<'_>,
     path: std::path::PathBuf,
@@ -537,16 +539,24 @@ fn fill_file_json(
     ignore: Vec<String>,
     overwrite: bool,
     min_confidence: String,
+    formulas: Vec<String>,
 ) -> PyResult<String> {
     let opened = open_file(&path, sheet.as_deref(), None, &ignore)?;
-    fill_loaded(py, &opened.loaded, report, overwrite, min_confidence)
+    fill_loaded(
+        py,
+        &opened.loaded,
+        report,
+        overwrite,
+        min_confidence,
+        &formulas,
+    )
 }
 
-/// fill_rows(header, rows, report, overwrite, min_confidence) -> JSON
+/// fill_rows(header, rows, report, overwrite, min_confidence, formulas) -> JSON
 ///
 /// Like fill_file, for a table given as text cells (a data frame).
 #[pyfunction]
-#[pyo3(signature = (header, rows, report=None, overwrite=false, min_confidence="likely".to_string()))]
+#[pyo3(signature = (header, rows, report=None, overwrite=false, min_confidence="likely".to_string(), formulas=Vec::new()))]
 fn fill_rows_json(
     py: Python<'_>,
     header: Vec<String>,
@@ -554,9 +564,10 @@ fn fill_rows_json(
     report: Option<String>,
     overwrite: bool,
     min_confidence: String,
+    formulas: Vec<String>,
 ) -> PyResult<String> {
     let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
-    fill_loaded(py, &loaded, report, overwrite, min_confidence)
+    fill_loaded(py, &loaded, report, overwrite, min_confidence, &formulas)
 }
 
 fn fill_loaded(
@@ -565,6 +576,7 @@ fn fill_loaded(
     report: Option<String>,
     overwrite: bool,
     min_confidence: String,
+    formulas: &[String],
 ) -> PyResult<String> {
     use regrex_core::confidence::Confidence;
     let min_confidence = match min_confidence.as_str() {
@@ -577,9 +589,15 @@ fn fill_loaded(
             )))
         }
     };
-    let saved: Option<serde_json::Value> = report
-        .map(|r| serde_json::from_str(&r).map_err(value_error))
-        .transpose()?;
+    let saved: Option<serde_json::Value> = if formulas.is_empty() {
+        report
+            .map(|r| serde_json::from_str(&r).map_err(value_error))
+            .transpose()?
+    } else if report.is_some() {
+        return Err(value_error("give formulas or a report, not both"));
+    } else {
+        Some(regrex_io::fill::report_of(loaded, formulas).map_err(value_error)?)
+    };
     let derived = match &saved {
         Some(saved) => regrex_io::recheck::saved_derived(loaded, saved).map_err(value_error)?,
         None => {

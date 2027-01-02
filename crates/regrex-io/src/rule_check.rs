@@ -784,7 +784,10 @@ mod tests {
         // A value the column never says is a mistake, but not in a rule
         // saved from another file.
         let e = check_rule(&t, None, "n = 3 when late = maybe, else 4").unwrap_err();
-        assert!(e.starts_with("late never says maybe. Its values: no, yes"), "{e}");
+        assert!(
+            e.starts_with("late never says maybe. Its values: no, yes"),
+            "{e}"
+        );
         assert!(recheck_rule(&t, "n", "3 when late = maybe, else 4").is_ok());
         // Rules written wrong say what is wrong.
         for (bad, says) in [

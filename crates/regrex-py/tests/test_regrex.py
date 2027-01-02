@@ -462,6 +462,25 @@ def test_fill_gives_a_category_from_its_rule():
     assert out["data"]["late"][5] is (done[5] > due[5])
 
 
+def test_fill_from_formulas_given():
+    # #643: fill from the formula and the rule given, not from a scan.
+    due = [(i * 7) % 29 + 1 for i in range(60)]
+    done = [d + (i * 3) % 11 - 5 for i, d in enumerate(due)]
+    late = ["yes" if e > d else "no" for d, e in zip(due, done)]
+    net = [10 + i for i in range(60)]
+    vat = [round(0.21 * n, 2) for n in net]
+    late[3] = None
+    vat[8] = None
+    out = regrex.fill(
+        {"net": net, "vat": vat, "due": due, "delivered": done, "late": late},
+        formulas=["vat = 0.21 * net", "late = yes when delivered > due, else no"],
+    )
+    assert out["data"]["late"][3] == ("yes" if done[3] > due[3] else "no")
+    assert out["data"]["vat"][8] == round(0.21 * net[8], 2)
+    with pytest.raises(ValueError, match="too few to fill from"):
+        regrex.fill({"net": net, "vat": vat}, formulas="vat = 0.5 * net")
+
+
 def test_fill_gives_a_text_column_set_by_another():
     # region from the other rows of its country (#634).
     codes = ["ES", "FR", "DE", "IT", "US", "CA", "MX", "JP", "CN", "IN", "BR", "AR", "CL"]

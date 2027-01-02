@@ -155,7 +155,8 @@ enum Command {
     /// Fill the empty cells of the columns computed from others with their
     /// formula, rounded the way the column is written, and find the cells
     /// that break it. Flags and categories set by a rule (`grade = A when
-    /// total >= 90; …`) are filled from it too. Writes the file as CSV (to `--output`, or to stdout
+    /// total >= 90; …`) are filled from it too. The formulas come from a
+    /// scan, a saved report (`--report`) or `--formula`. Writes the file as CSV (to `--output`, or to stdout
     /// with the summary on stderr); with `--json`, prints the summary as
     /// JSON instead of the file.
     Fill {
@@ -163,8 +164,13 @@ enum Command {
         file: FileArgs,
         /// Use the formulas of this saved report (`regrex scan --json` or
         /// `--agent`) instead of scanning (`-` reads it from standard input).
-        #[arg(long, value_name = "REPORT")]
+        #[arg(long, value_name = "REPORT", conflicts_with = "formula")]
         report: Option<PathBuf>,
+        /// Fill from this formula or rule instead of scanning, as
+        /// `vat = 0.21 * net` or `late = yes when delivered > due, else no`
+        /// (repeat for several).
+        #[arg(long, value_name = "FORMULA")]
+        formula: Vec<String>,
         /// Where to write the repaired CSV (`.csv`, or `.tsv` for tabs). A file
         /// with decimal commas is written with `;` between cells.
         #[arg(long, short, value_name = "FILE")]
@@ -1048,6 +1054,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Fill {
             file,
             report,
+            formula,
             output,
             flag,
             overwrite,
@@ -1073,7 +1080,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             let opened = load(&file)?;
             let loaded = &opened.loaded;
-            let saved = report.as_ref().map(|path| read_report(path)).transpose()?;
+            let saved = match (&report, formula.is_empty()) {
+                (Some(path), _) => Some(read_report(path)?),
+                (None, false) => Some(regrex_io::fill::report_of(loaded, &formula)?),
+                (None, true) => None,
+            };
             let derived = match &saved {
                 Some(saved) => regrex_io::recheck::saved_derived(loaded, saved)?,
                 None => scan_columns(loaded, &[], &ScanConfig::default(), &|_| {})?.derived,

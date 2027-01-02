@@ -1520,6 +1520,53 @@ fn fill_and_export_with_units_in_the_header_and_marked_gaps() {
 }
 
 #[test]
+fn fill_from_formulas_and_rules_given() {
+    // A column with a gap, filled from the formula and the rule given
+    // instead of a scan (#643).
+    let dir = std::env::temp_dir().join(format!("regrex-fill-given-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let mut csv = String::from("net,vat,due,delivered,late\n");
+    for i in 0..60 {
+        let net = 10 + i * 7;
+        let (due, done) = (i % 17 + 1, i % 17 + 1 + (i % 5) - 2);
+        let vat = if i == 4 {
+            String::new()
+        } else {
+            format!("{:.2}", 0.21 * f64::from(net))
+        };
+        let late = match i {
+            6 => "",
+            _ if done > due => "yes",
+            _ => "no",
+        };
+        csv.push_str(&format!("{net},{vat},{due},{done},{late}\n"));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        file,
+        "--formula",
+        "vat = 0.21 * net",
+        "--formula",
+        "late = yes when delivered > due, else no",
+    ]);
+    assert!(ok, "{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[5], "38,7.98,5,7,yes", "{stdout}");
+    let done = 7 + (6 % 5) - 2;
+    assert_eq!(lines[7], format!("52,10.92,7,{done},no"), "{stdout}");
+    assert!(stderr.contains("vat = 0.21 * net: 1 filled"), "{stderr}");
+    // A formula that does not hold, or with a constant to fit, is refused.
+    let (ok, _, stderr) = regrex(&["fill", file, "--formula", "vat = 0.3 * net"]);
+    assert!(!ok && stderr.contains("too few to fill from"), "{stderr}");
+    let (ok, _, stderr) = regrex(&["fill", file, "--formula", "vat = rate * net"]);
+    assert!(!ok && stderr.contains("rate is no column"), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn fill_uses_a_saved_report_and_refuses_two_files() {
     let (path, original) = damaged_invoices("report");
     let report = path.with_file_name("report.json");

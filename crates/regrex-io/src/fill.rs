@@ -573,6 +573,51 @@ pub fn fill_lookups(filled: &mut Filled, loaded: &Loaded, options: FillOptions) 
     }
 }
 
+/// A report, in the shape [`crate::recheck::saved_derived`] and
+/// [`rules_to_fill`] read, of formulas and rules the caller gives
+/// (`vat = 0.21 * net`, `late = yes when delivered > due, else no`), so that
+/// `fill --formula` fills from them instead of from a scan. Fails on a
+/// formula with constants to fit, and on one that holds on too few rows to
+/// fill from.
+pub fn report_of(loaded: &Loaded, formulas: &[String]) -> Result<serde_json::Value, String> {
+    let table = &loaded.table;
+    let (mut derived, mut rules) = (Vec::new(), Vec::new());
+    for text in formulas {
+        if crate::rule_check::is_rule(text) {
+            let r = crate::rule_check::check_rule(table, None, text)?;
+            if 2 * r.matched_rows < r.checked_rows {
+                return Err(format!(
+                    "`{text}` holds on {} of {} rows, too few to fill from (see `regrex check --formula`)",
+                    r.matched_rows, r.checked_rows
+                ));
+            }
+            rules.push(serde_json::json!({
+                "column": r.column, "rule": r.rule, "wrong_count": r.wrong_count,
+            }));
+            continue;
+        }
+        let own = crate::own_formula::parse_own_formula(&table.names, None, text)?;
+        if let Some(c) = own.constants.first() {
+            let column = crate::own_formula::likely_column(c, &table.names)
+                .map(|column| format!(", or {column} misspelled"))
+                .unwrap_or_default();
+            return Err(format!(
+                "`{text}`: {c} is no column{column}. A constant to fit has to be given as a number; `regrex check --formula` finds it"
+            ));
+        }
+        let column = &table.names[own.target];
+        let formula = crate::own_formula::split_target(text).1;
+        let one = serde_json::json!({ "derived": [{ "column": column, "formula": formula }] });
+        if crate::recheck::saved_derived(loaded, &one).map_or(true, |d| d.is_empty()) {
+            return Err(format!(
+                "`{text}` holds on fewer than half the rows of {column}, too few to fill from (see `regrex check --formula`)"
+            ));
+        }
+        derived.push(serde_json::json!({ "column": column, "formula": formula }));
+    }
+    Ok(serde_json::json!({ "derived": derived, "rules": rules }))
+}
+
 /// The rules of a saved report (its `rules`, as `(column, rule)`), or,
 /// with none, those found in `loaded`: what [`fill_rules`] fills from.
 /// A scan keeps a rule only when it breaks on at most 1% of the rows (cells

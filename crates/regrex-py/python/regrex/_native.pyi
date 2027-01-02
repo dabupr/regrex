@@ -38,6 +38,7 @@ def fill_rows_json(
     report: Optional[str] = None,
     overwrite: bool = False,
     min_confidence: str = "likely",
+    formulas: Sequence[str] = ...,
 ) -> str: ...
 def scan_file_json(
     path: str,
@@ -73,6 +74,7 @@ def fill_file_json(
     ignore: Sequence[str] = ...,
     overwrite: bool = False,
     min_confidence: str = "likely",
+    formulas: Sequence[str] = ...,
 ) -> str: ...
 def describe_file_json(
     path: str, sheet: Optional[str] = None, with_path: Optional[str] = None

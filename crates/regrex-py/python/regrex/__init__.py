@@ -31,7 +31,7 @@ import json
 import math
 import os
 import warnings
-from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict
+from typing import Any, Dict, List, Mapping, Optional, Sequence, TypedDict, Union
 
 from . import _native
 
@@ -948,15 +948,20 @@ def fill_file(
     ignore: Sequence[str] = (),
     overwrite: bool = False,
     min_confidence: str = "likely",
+    formulas: Union[str, Sequence[str]] = (),
 ) -> Dict[str, Any]:
     """Fills the empty cells of the columns of the file at ``path`` that are
     computed from others, from their formula, written the way the column
     writes its values (its decimals, or a rounding rule such as truncated
     to cents), and finds the cells that break it, as ``regrex fill``.
 
-    The formulas come from a scan of the file, or from ``report``: what
+    The formulas come from a scan of the file, from ``report``: what
     :func:`scan` or :func:`scan_file` returned (or the JSON of
-    ``regrex scan --json`` / ``--agent``), or the path of such a file.
+    ``regrex scan --json`` / ``--agent``), or the path of such a file, or
+    from ``formulas``: those you give, each with its column, such as
+    ``["vat = 0.21 * net", "late = yes when delivered > due, else no"]``.
+    A formula that holds on fewer than half the rows, or that has
+    constants to fit, raises ``ValueError``.
     ``overwrite=True`` also replaces the cells that break a formula when the
     row tells which cell is wrong. Only formulas at least
     ``min_confidence`` (``"sure"``, ``"likely"`` or ``"doubtful"``) change
@@ -977,7 +982,8 @@ def fill_file(
     elif report is not None:
         text = json.dumps(report)
     out = _native.fill_file_json(
-        _path(path), text, sheet, _names(ignore), overwrite, min_confidence
+        _path(path), text, sheet, _names(ignore), overwrite, min_confidence,
+        _formulas(formulas),
     )
     return json.loads(out)
 
@@ -988,6 +994,7 @@ def fill(
     report: Any = None,
     overwrite: bool = False,
     min_confidence: str = "likely",
+    formulas: Union[str, Sequence[str]] = (),
 ) -> Dict[str, Any]:
     """Like :func:`fill_file`, for a DataFrame, a mapping of column name to
     values or a list of records: the same ``columns``, ``changes`` and
@@ -999,6 +1006,7 @@ def fill(
 
     >>> out = regrex.fill(df)          # doctest: +SKIP
     >>> repaired = out["data"]         # doctest: +SKIP
+    >>> out = regrex.fill(df, formulas="vat = 0.21 * net")  # doctest: +SKIP
     """
     original = data
     data = _table(data)
@@ -1009,11 +1017,22 @@ def fill(
     elif report is not None:
         text = json.dumps(report)
     header, rows = _all_text(data)
-    result = json.loads(_native.fill_rows_json(header, rows, text, overwrite, min_confidence))
+    result = json.loads(
+        _native.fill_rows_json(
+            header, rows, text, overwrite, min_confidence, _formulas(formulas)
+        )
+    )
     repaired = _repaired(original, data, result)
     if repaired is not None:
         result["data"] = repaired
     return result
+
+
+def _formulas(formulas: Union[str, Sequence[str]]) -> List[str]:
+    """One formula, or a list of them (a formula's commas are its own)."""
+    if isinstance(formulas, str):
+        return [formulas]
+    return [str(f) for f in formulas]
 
 
 def _cell(text: str, like: Any) -> Any:

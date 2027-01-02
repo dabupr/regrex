@@ -640,7 +640,7 @@ fn tools() -> Value {
         {
             "name": "fill_table",
             "title": "Fill the gaps of computed columns",
-            "description": "Fills the empty cells of the columns computed from others with their formula, written the way the column writes its values (decimals, or a rounding rule such as truncated to cents), and finds the cells that break it, as regrex fill. Flags and categories set by a rule that holds on every row (grade = A when total >= 90; ...) are filled from the rule too, after the formulas. Writes no file: returns columns (for each formula: filled, breaks with breaks_rows, replaced, ambiguous, or skipped with the reason) and changes (row from 1, column, status filled or replaced, before, after), so the caller can apply them. Only formulas at least min_confidence change cells. Formulas come from a scan, or from a saved report (report or report_path) to skip it.",
+            "description": "Fills the empty cells of the columns computed from others with their formula, written the way the column writes its values (decimals, or a rounding rule such as truncated to cents), and finds the cells that break it, as regrex fill. Flags and categories set by a rule that holds on every row (grade = A when total >= 90; ...) are filled from the rule too, after the formulas. Writes no file: returns columns (for each formula: filled, breaks with breaks_rows, replaced, ambiguous, or skipped with the reason) and changes (row from 1, column, status filled or replaced, before, after), so the caller can apply them. Only formulas at least min_confidence change cells. Formulas come from a scan, from a saved report (report or report_path) to skip it, or from the formulas and rules you give (formulas).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -649,6 +649,7 @@ fn tools() -> Value {
                     "ignore": file["ignore"].clone(),
                     "report": { "anyOf": [{ "type": "object" }, { "type": "string" }], "description": "Optional saved report whose formulas are used instead of scanning: the JSON a scan_dataset call returned (format report or agent), or the path of a saved report." },
                     "report_path": { "type": "string", "description": "Instead of report, the path of a saved report (regrex scan --json or --agent)." },
+                    "formulas": { "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "string" }], "description": "Instead of a scan or a report, the formulas and rules to fill from, each with its column: [\"vat = 0.21 * net\", \"late = yes when delivered > due, else no\"]. Fails on one that holds on fewer than half the rows, or that has constants to fit." },
                     "overwrite": { "type": "boolean", "description": "Also replace the cells that break a formula, when the row tells which cell is wrong (default false: they are only listed)." },
                     "min_confidence": { "type": "string", "enum": ["sure", "likely", "doubtful"], "description": "The least confidence a formula needs to change cells (default likely)." },
                     "max_changes": { "type": "integer", "minimum": 1, "description": "At most this many changed cells in changes (default 500); changes_total counts them all." },
@@ -976,7 +977,22 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             }
             let (_, opened) = load(args, access)?;
             let loaded = &opened.loaded;
+            let formulas: Vec<String> = match args.get("formulas") {
+                None | Some(Value::Null) => Vec::new(),
+                // One formula: its commas are its own (`, else no`).
+                Some(Value::String(one)) => vec![one.clone()],
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| "formulas must be a list of strings".to_string())?,
+                Some(_) => return Err("formulas must be a list of strings".to_string().into()),
+            };
+            if !formulas.is_empty() && (report.is_some() || report_path.is_some()) {
+                return Err("give formulas or a report, not both".to_string().into());
+            }
             let saved: Option<Value> = match (report, report_path) {
+                _ if !formulas.is_empty() => Some(regrex_io::fill::report_of(loaded, &formulas)?),
                 (Some(saved), _) => Some(saved.clone()),
                 (None, Some(saved)) => {
                     let saved = access.check(Path::new(&saved))?;
@@ -1955,6 +1971,18 @@ mod tests {
         );
         // The file is left as it was.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
+        // The formula to fill from may be given (#643); one string is one
+        // formula, commas and all.
+        let r = call(
+            "fill_table",
+            json!({ "path": path.to_str().unwrap(), "formulas": "vat = 0.21 * net" }),
+        );
+        assert_eq!(r["structuredContent"]["changes_total"], 1, "{r}");
+        let r = call(
+            "fill_table",
+            json!({ "path": path.to_str().unwrap(), "formulas": ["vat = 0.5 * net"] }),
+        );
+        assert_eq!(r["isError"], true, "{r}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
