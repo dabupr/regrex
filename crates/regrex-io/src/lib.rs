@@ -648,8 +648,19 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
         header = (1..=header.len()).map(|i| format!("column{i}")).collect();
     }
     let mut record = csv::StringRecord::new();
+    // `="00123"`, as exports write a code so that Excel keeps its zeros: the
+    // text in the quotes.
+    let formula_text =
+        |c: &str| -> bool { c.starts_with("=\"") && c.ends_with('"') && c.len() >= 3 };
     loop {
         match reader.read_record(&mut record) {
+            Ok(true) if record.iter().any(formula_text) => rows.push(record.iter().map(|c| {
+                if formula_text(c) {
+                    &c[2..c.len() - 1]
+                } else {
+                    c
+                }
+            })),
             Ok(true) => rows.push(record.iter()),
             Ok(false) => break,
             Err(e) => return Err(err(format!("invalid CSV: {e}"))),
@@ -1886,6 +1897,9 @@ mod tests {
 
     #[test]
     fn decimal_comma_is_detected_for_the_whole_file() {
+        // `="00123"` keeps a code's zeros in Excel: the text inside.
+        let (_, rows) = parse_csv("ref,qty\n=\"00123\",2\n=\"00124\",4\n").unwrap();
+        assert_eq!(rows.row(0).iter().collect::<Vec<_>>(), ["00123", "2"]);
         // Excel's `sep=;` line names the delimiter and is no row.
         let (header, rows) = parse_csv("sep=;\r\nqty;price\r\n2;3,5\r\n4;1,25\r\n").unwrap();
         assert_eq!(header, ["qty", "price"]);
