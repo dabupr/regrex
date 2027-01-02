@@ -480,11 +480,34 @@ fn unquote_report(args: &mut Value) {
     }
 }
 
+/// `column` read as `target` by the tools that take a target, as the
+/// Python functions and most agents name it (#690).
+fn column_as_target(tool: &str, args: &mut Value) {
+    let takes = |name: &str| {
+        tools().as_array().and_then(|ts| {
+            ts.iter()
+                .find(|t| t["name"] == tool)
+                .and_then(|t| t["inputSchema"]["properties"].get(name))
+                .map(|_| ())
+        })
+    };
+    let Some(object) = args.as_object_mut() else {
+        return;
+    };
+    if object.contains_key("target") || takes("target").is_none() || takes("column").is_some() {
+        return;
+    }
+    if let Some(column) = object.remove("column") {
+        object.insert("target".to_string(), column);
+    }
+}
+
 /// The response to a `tools/call` request.
 fn tool_response(id: Value, params: &Value, access: &Access, call: &Call) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
     unquote_report(&mut args);
+    column_as_target(name, &mut args);
     match unknown_argument(name, &args).map_or_else(|| call_tool(name, &args, access, call), Err) {
         Ok(result) => success(
             id,
@@ -1985,6 +2008,25 @@ mod tests {
         assert_eq!(out["exception_rows"].as_array().unwrap().len(), 100, "{r}");
         assert_eq!(out["exception_rows_shown"], "the first 100 of 300", "{r}");
         assert_eq!(out["off_by"][0]["rows"], 300, "{r}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn check_formula_takes_column_as_the_target() {
+        // As the Python `check(df, column, formula)` names it (#690).
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-column-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        let mut csv = String::from("a,b\n");
+        for i in 1..=20 {
+            csv.push_str(&format!("{i},{}\n", 2 * i));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let r = call(
+            "check_formula",
+            json!({ "path": path.to_str().unwrap(), "column": "b", "formula": "2 * a" }),
+        );
+        assert_eq!(r["structuredContent"]["match_ratio"], 1.0, "{r}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
