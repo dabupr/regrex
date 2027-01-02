@@ -632,3 +632,16 @@ test("own formula: a condition (IF, >) gets a message on what to do instead", as
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.locator("#own-error")).toContainText("Conditions (IF, < and >) can't be checked here");
 });
+
+test("text tables saved as .dat, .tab or .psv are read", async ({ page }) => {
+  await page.goto("./");
+  for (const [name, text] of [
+    ["run.dat", "t   x    y\n1   2.5  3\n2   3.5  4\n3   4.5  5\n"],
+    ["run.tab", "t\tx\ty\n1\t2.5\t3\n2\t3.5\t4\n3\t4.5\t5\n"],
+    ["run.psv", "t|x|y\n1|2.5|3\n2|3.5|4\n3|4.5|5\n"],
+  ]) {
+    await open(page, name, text);
+    await expect(page.locator("#file-summary")).toContainText("3 rows, 3 numeric columns");
+    await page.getByRole("button", { name: "Open another file" }).click();
+  }
+});
