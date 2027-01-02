@@ -272,7 +272,10 @@ fn fit_refuses_a_category_and_leaves_categories_out_of_the_inputs() {
     let (ok, _, stderr) = regrex(&["fit", "tests/invoices.csv", "-t", "product"]);
     assert!(!ok);
     assert!(stderr.contains("product is text read as"), "{stderr}");
-    assert!(stderr.contains("no rule on other columns sets it"), "{stderr}");
+    assert!(
+        stderr.contains("no rule on other columns sets it"),
+        "{stderr}"
+    );
 
     let (ok, stdout, stderr) = regrex(&[
         "fit",

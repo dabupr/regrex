@@ -920,6 +920,27 @@ impl Writer<'_> {
         };
         let atom = |a: &Atom| -> Code {
             match a {
+                // Dates compared with dates, all written as 2024-03-01,
+                // need no count of days: `"paid" > "due"` (#617).
+                Atom::Compare(parts, cmps)
+                    if parts.len() == 2
+                        && parts.iter().all(
+                            |p| matches!(p, Operand::Column(c) if self.iso_dates(*c).is_some()),
+                        ) =>
+                {
+                    let codes: Vec<String> = parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            Operand::Column(c) => self.iso_dates(*c),
+                            _ => None,
+                        })
+                        .collect();
+                    let s = format!("{} {} {}", codes[0], op(cmps[0]), codes[1]);
+                    Ok(match self.target {
+                        Target::Python => format!("({s})"),
+                        _ => s,
+                    })
+                }
                 Atom::Compare(parts, cmps) => {
                     let text = parts
                         .iter()
@@ -990,6 +1011,30 @@ impl Writer<'_> {
             None => self.missing(),
         };
         Ok(self.cases(&cases, &otherwise))
+    }
+
+    /// Column `c` as dates that compare as such, when it holds dates
+    /// (no times) all written as 2024-03-01: the column itself in SQL and
+    /// Excel, `pd.to_datetime` in Python.
+    fn iso_dates(&self, c: usize) -> Option<String> {
+        let name = &self.table.names[c];
+        if self.converted(name) != Some(crate::cells::DATES_NOTE) {
+            return None;
+        }
+        let position = self.loaded.header_position(name)?;
+        let iso = (0..self.loaded.rows.len())
+            .map(|r| self.loaded.rows.cell(r, position).trim())
+            .filter(|c| !crate::cells::is_missing(c))
+            .all(iso_date);
+        if !iso {
+            return None;
+        }
+        let header = &self.loaded.header[position];
+        Some(match self.target {
+            Target::Sql => sql_name(header),
+            Target::Python => format!("pd.to_datetime(df[{}])", py_string(header)),
+            Target::Excel => self.column_cell(position),
+        })
     }
 
     fn missing(&self) -> String {
