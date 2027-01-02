@@ -110,7 +110,12 @@ fn saved_formulas(report: &Value) -> Result<Vec<Saved>, String> {
                 _ => None,
             }
         });
-        let as_rule = item.get("regime").and_then(regime_rule);
+        // The agent format keeps only the text, `by segment: staff: 0; …`,
+        // which reads as the rule too (#660).
+        let as_rule = item
+            .get("regime")
+            .and_then(regime_rule)
+            .or_else(|| crate::rule_check::is_rule(&formula).then(|| formula.clone()));
         let unsupported = if as_rule.is_some() {
             None
         } else if item.get("regime").is_some_and(|v| !v.is_null()) {
@@ -710,5 +715,11 @@ mod tests {
             },
         );
         assert_eq!(filled.rows[25][2], "3.0", "{:?}", filled.rows[25]);
+        // The agent format has the text only (#660).
+        let agent = serde_json::json!({
+            "found": [{ "column": "fee", "formula": "by segment: staff: 0; retail: 0.1 * amount" }],
+        });
+        let r = recheck("t.csv", &loaded, &agent, "saved.json").unwrap();
+        assert_eq!(r.checks[0].rule.as_ref().unwrap().wrong_rows, [25]);
     }
 }
