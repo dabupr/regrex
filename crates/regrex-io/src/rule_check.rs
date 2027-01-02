@@ -17,7 +17,37 @@ use crate::report::{RuleJson, RuleMiss};
 /// formula: it has `label when condition`.
 pub fn is_rule(text: &str) -> bool {
     let body = split_rule(text).1;
-    body.contains(" when ") || body.trim_end().ends_with(" when")
+    body.contains(" when ") || body.trim_end().ends_with(" when") || regime_as_rule(body).is_some()
+}
+
+/// A formula per category as a scan writes it, `by segment: staff: 0;
+/// retail: 0.1 * amount`, as the rule it is: `0 when segment = staff; 0.1 *
+/// amount when segment = retail` (#660). `None` for other text, and for a
+/// piece with constants fitted per run of rows.
+fn regime_as_rule(body: &str) -> Option<String> {
+    let (column, pieces) = body.trim().strip_prefix("by ")?.split_once(':')?;
+    let column = column.trim();
+    if column.is_empty() || column.contains(['(', ')', '*', '+']) {
+        return None;
+    }
+    let mut branches = Vec::new();
+    for piece in pieces.split(';') {
+        let (value, formula) = piece.trim().split_once(": ")?;
+        let (value, formula) = (value.trim(), formula.trim());
+        if value.is_empty() || formula.is_empty() || formula.contains("per run") {
+            return None;
+        }
+        let value = if value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-.".contains(c))
+        {
+            value.to_string()
+        } else {
+            format!("'{value}'")
+        };
+        branches.push(format!("{formula} when {column} = {value}"));
+    }
+    Some(branches.join("; "))
 }
 
 /// `late = yes when …` as `(Some("late"), "yes when …")`: the column is
@@ -155,6 +185,8 @@ impl Parsed {
             .replace(" && ", " and ")
             .replace(",else ", ", else ");
         let (named, body) = split_rule(&text);
+        let regime = regime_as_rule(body);
+        let body = regime.as_deref().unwrap_or(body);
         let name = named
             .or(target)
             .ok_or("give the column the rule sets: `late = yes when delivered > due, else no`")?;
@@ -771,6 +803,11 @@ mod tests {
         assert!(check_rule(&t, None, "late = yes when n, else no")
             .unwrap_err()
             .contains("not a condition"));
+        // A formula per category as a scan writes it (#660).
+        let r = check_rule(&t, None, "n = by late: no: 3; yes: due - 7").unwrap();
+        assert_eq!(r.rule, "3 when late = no; due - 7 when late = yes");
+        assert!(is_rule("n = by late: no: 3; yes: 4"));
+        assert!(!is_rule("n = by + 3"));
         // Quoted values, and sets as SQL and Python write them.
         for rule in [
             "n = 3 when late = 'no', else 4",

@@ -27,6 +27,27 @@ pub struct OwnFormula {
     pub warnings: Vec<String>,
 }
 
+/// `text` without the rounding or margin a scan writes after a formula
+/// (`, rounded to 2 decimals`, `, truncated to cents`, `, in steps of
+/// 0.05`, `, within 0.01`), and the margin when there was one.
+fn without_scan_suffix(text: &str) -> (&str, Option<&str>) {
+    let Some((formula, last)) = text.rsplit_once(',') else {
+        return (text, None);
+    };
+    let last = last.trim();
+    if let Some(m) = last.strip_prefix("within ") {
+        return (formula.trim_end(), Some(m.trim()));
+    }
+    let rounding = ["rounded ", "truncated ", "in steps of "]
+        .iter()
+        .any(|w| last.starts_with(w));
+    if rounding {
+        (formula.trim_end(), None)
+    } else {
+        (text, None)
+    }
+}
+
 /// Splits `column = formula` into the column and the formula. `None` for
 /// the column when the text has no `=` at the top.
 pub fn split_target(text: &str) -> (Option<&str>, &str) {
@@ -145,6 +166,9 @@ pub fn parse_own_formula(
     target: Option<&str>,
     text: &str,
 ) -> Result<OwnFormula, String> {
+    // `…, truncated to 2 decimals` or `…, within 0.01`, as a scan writes a
+    // formula (#660): the rounding is found again from the column.
+    let (text, margin) = without_scan_suffix(text);
     let text = &without_header_units(text, names);
     let (left, formula) = split_target(text);
     let target_name = match (target, left) {
@@ -193,6 +217,11 @@ pub fn parse_own_formula(
     // Names written in another case than their column: parsed as extra
     // variables, then mapped to the column.
     let mut warnings = Vec::new();
+    if let Some(m) = margin {
+        warnings.push(format!(
+            "`within {m}` is left out: rows are checked within the column's rounding (or --tolerance, a share of the value)"
+        ));
+    }
     let mut aliases: Vec<(String, usize)> = Vec::new();
     for name in &first {
         if let Some(c) = find_column(names, name) {
@@ -386,6 +415,18 @@ pub fn check_own_formula(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_formula_as_a_scan_writes_it_reads() {
+        // #661: the rounding or margin after a formula is left out.
+        let names: Vec<String> = ["net", "vat"].iter().map(|s| s.to_string()).collect();
+        let own =
+            parse_own_formula(&names, None, "vat = 0.21 * net, truncated to 2 decimals").unwrap();
+        assert!(own.warnings.is_empty());
+        let own = parse_own_formula(&names, None, "vat = 0.21 * net, within 0.01").unwrap();
+        assert!(own.warnings[0].starts_with("`within 0.01` is left out"));
+        assert!(parse_own_formula(&names, None, "vat = max(net, 0)").is_ok());
+    }
 
     #[test]
     fn units_after_names_are_left_out() {
