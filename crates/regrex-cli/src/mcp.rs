@@ -949,11 +949,12 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 }
                 return Ok(value);
             }
-            let own = regrex_io::own_formula::parse_own_formula(
+            let mut own = regrex_io::own_formula::parse_own_formula(
                 &table.names,
                 target.as_deref(),
                 &formula,
             )?;
+            regrex_io::own_formula::warn_about_percent(loaded, &mut own);
             let tolerance = number(args, "tolerance")?;
             let config =
                 crate::scan_config(regrex_core::Depth::Normal, 0.9, None, tolerance, None)?;

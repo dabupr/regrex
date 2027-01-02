@@ -2469,3 +2469,32 @@ fn exported_sql_and_python_check_back() {
     assert_eq!(stdout.lines().nth(5), csv.lines().nth(5), "{stderr}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn check_warns_about_dividing_a_percent_column_by_100() {
+    // `10%` is read as 0.1 already (#688).
+    let dir = std::env::temp_dir().join(format!("regrex-percent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sales.csv");
+    let mut csv = String::from("price,discount,net\n");
+    for i in 0..30 {
+        let (p, d) = (f64::from(10 + i * 3), [0.0, 5.0, 10.0][i as usize % 3]);
+        csv.push_str(&format!("{p},{d}%,{:.2}\n", p * (1.0 - d / 100.0)));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        file,
+        "--formula",
+        "net = price * (1 - discount / 100)",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("discount is written with % and read as a share"),
+        "{stdout}"
+    );
+    let (_, stdout, _) = regrex(&["check", file, "--formula", "net = price * (1 - discount)"]);
+    assert!(!stdout.contains("Warning"), "{stdout}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

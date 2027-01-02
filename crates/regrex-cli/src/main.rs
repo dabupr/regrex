@@ -1020,11 +1020,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            let own = regrex_io::own_formula::parse_own_formula(
+            let mut own = regrex_io::own_formula::parse_own_formula(
                 &loaded.table.names,
                 target.as_deref(),
                 &formula,
             )?;
+            regrex_io::own_formula::warn_about_percent(loaded, &mut own);
             let config = scan_config(Depth::Normal, 0.9, None, tolerance, None)?;
             let (found, value) =
                 regrex_io::own_formula::check_own_formula(&loaded.table, &own, &config)?;

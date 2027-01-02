@@ -242,6 +242,36 @@ fn two_argument_calls(text: &str) -> String {
     }
 }
 
+/// Adds a warning to `own` for a column written with `%` that the formula
+/// divides by 100: Regrex reads `10%` as 0.1 already (#688).
+pub fn warn_about_percent(loaded: &crate::Loaded, own: &mut OwnFormula) {
+    let names = &loaded.table.names;
+    let text = own.shape.display_with(names).to_string();
+    for c in own.shape.vars() {
+        let name = &names[c];
+        if !text.contains(&format!("{name} / 100")) {
+            continue;
+        }
+        let Some(position) = loaded.header_position(name) else {
+            continue;
+        };
+        let (mut filled, mut percent) = (0, 0);
+        for r in 0..loaded.rows.len() {
+            let cell = loaded.rows.cell(r, position).trim();
+            if crate::cells::is_missing(cell) {
+                continue;
+            }
+            filled += 1;
+            percent += usize::from(cell.ends_with('%'));
+        }
+        if filled > 0 && percent * 2 > filled {
+            own.warnings.push(format!(
+                "{name} is written with % and read as a share (10% is 0.1): leave out the / 100"
+            ));
+        }
+    }
+}
+
 /// `text` with `unit_price` as the column `unit price` (or `unit-price`),
 /// as code that renames columns to snake case writes it (#687): a word
 /// with `_` that is no column, but one column once spaces and dashes are
