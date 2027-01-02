@@ -269,7 +269,7 @@ fn select_as_rule(text: &str) -> Option<String> {
 }
 
 /// Where the parenthesis opened just before `open` closes.
-fn closing(text: &str, open: usize) -> Option<usize> {
+pub(crate) fn closing(text: &str, open: usize) -> Option<usize> {
     let mut depth = 1;
     let mut quote = None;
     for (j, c) in text[open..].char_indices() {

@@ -73,6 +73,7 @@ pub fn as_regrex_writes(text: &str) -> String {
     let text = without_frame(&sql_alias(text))
         .replace("**", "^")
         .replace("np.vectorize(round)(", "round(");
+    let text = two_argument_calls(&text);
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     'scan: while !rest.is_empty() {
@@ -160,6 +161,47 @@ pub fn without_frame(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `POWER(a, b)`, `np.power(a, b)` and `pow(a, b)` as `(a)^(b)`, and
+/// `MOD(a, b)` and `np.mod(a, b)` as `(a) mod (b)`, as SQL, a spreadsheet
+/// and NumPy write them (#683).
+fn two_argument_calls(text: &str) -> String {
+    let mut text = text.to_string();
+    'again: loop {
+        let lower = text.to_ascii_lowercase();
+        for (name, op) in [
+            ("np.power(", "^"),
+            ("numpy.power(", "^"),
+            ("power(", "^"),
+            ("pow(", "^"),
+            ("np.mod(", "mod"),
+            ("numpy.mod(", "mod"),
+            ("mod(", "mod"),
+        ] {
+            let mut from = 0;
+            while let Some(i) = lower[from..].find(name).map(|i| i + from) {
+                from = i + 1;
+                let at_word = lower[..i]
+                    .chars()
+                    .last()
+                    .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+                let open = i + name.len();
+                let close = crate::rule_check::closing(&text, open);
+                let args = close.and_then(|c| crate::rule_check::top_level_args(&text[open..c]));
+                if let (true, Some(close), Some([a, b])) = (at_word, close, args.as_deref()) {
+                    let joined = if op == "^" {
+                        format!("({})^({})", a.trim(), b.trim())
+                    } else {
+                        format!("({}) mod ({})", a.trim(), b.trim())
+                    };
+                    text = format!("{}{joined}{}", &text[..i], &text[close + 1..]);
+                    continue 'again;
+                }
+            }
+        }
+        return text;
+    }
 }
 
 /// SQL's `expression AS "name"` as `name = expression` (#683); other text
@@ -620,6 +662,10 @@ mod tests {
             "vat_regrex = ROUND(0.21 * \"net\", 2)"
         );
         assert_eq!(sql_alias("vat = net AS x"), "vat = net AS x");
+        assert_eq!(
+            as_regrex_writes("y = POWER(\"r\", 2) + np.mod(a + 4, 5)"),
+            "y = (\"r\")^(2) + (a + 4) mod (5)"
+        );
         // A column whose name holds a function's stays.
         assert_eq!(as_regrex_writes("y = maxlen * 2"), "y = maxlen * 2");
         let names: Vec<String> = ["net", "vat"].iter().map(|s| s.to_string()).collect();
