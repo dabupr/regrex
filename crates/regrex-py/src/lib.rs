@@ -791,6 +791,16 @@ fn split_header(header: &str) -> (String, Option<String>) {
     }
 }
 
+/// column_values(cells) -> values or None
+///
+/// A column of text cells read as a file's column is: `10%` is 0.1,
+/// `$1,234` is 1234, dates are days. None when they are not numbers (#689).
+#[pyfunction]
+fn column_values(cells: Vec<String>) -> Option<Vec<f64>> {
+    let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+    regrex_io::column_values(&cells)
+}
+
 fn scan_config(options: &Options) -> PyResult<ScanConfig> {
     let depth = match &options.depth {
         None => Depth::Normal,
@@ -988,5 +998,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(evaluate, m)?)?;
     m.add_function(wrap_pyfunction!(library_json, m)?)?;
     m.add_function(wrap_pyfunction!(split_header, m)?)?;
+    m.add_function(wrap_pyfunction!(column_values, m)?)?;
     Ok(())
 }

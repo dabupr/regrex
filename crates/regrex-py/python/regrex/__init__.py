@@ -400,6 +400,13 @@ def _raw_columns(data: Any) -> "dict[str, list[float]]":
             if kind not in "biufmM":
                 filled = sum(1 for v in column if not _is_missing(v))
                 numeric = sum(1 for v in values if not math.isnan(v))
+                if filled and numeric < 0.9 * filled:
+                    # Text as a file writes it, as scan reads it: `10%`,
+                    # `$1,234`, dates (#689).
+                    read = _native.column_values(_column_texts(list(column)))
+                    if read is not None:
+                        values = read
+                        numeric = sum(1 for v in values if not math.isnan(v))
                 if not filled or numeric < 0.9 * filled:
                     continue
             out[str(name)] = values

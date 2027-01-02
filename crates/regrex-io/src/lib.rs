@@ -225,6 +225,37 @@ fn stdin_name(bytes: &[u8]) -> &'static str {
     }
 }
 
+/// The values of one column of text cells, read as a file's column is:
+/// numbers (`10%`, `$1,234`, `(5.00)`), else dates, times, durations and
+/// numbers with units. `None` when they are not numbers (#689).
+pub fn column_values(cells: &[&str]) -> Option<Vec<f64>> {
+    let non_empty = cells.iter().filter(|s| !cells::is_missing(s)).count();
+    if non_empty == 0 {
+        return None;
+    }
+    let parsed: Vec<Option<f64>> = cells
+        .iter()
+        .map(|s| {
+            if cells::is_missing(s) {
+                None
+            } else {
+                parse_number_with(s, false).map(|(v, _)| v)
+            }
+        })
+        .collect();
+    if parsed.iter().flatten().count() * 10 >= non_empty * 9 {
+        return Some(parsed.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect());
+    }
+    let reading = cells::read_column(cells, false)?;
+    Some(
+        reading
+            .values
+            .into_iter()
+            .map(|v| v.unwrap_or(f64::NAN))
+            .collect(),
+    )
+}
+
 /// Loads a table given as text cells, row by row, as a CSV file with that
 /// header would be read: numbers, dates, times, `true`/`false`, categories
 /// and units in the header (`time (s)`). For data frames whose columns are

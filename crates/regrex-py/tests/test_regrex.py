@@ -867,3 +867,21 @@ def test_regressor_reads_a_frame_of_number_labels_as_x0_x1():
     frame = regrex.Regressor(max_size=3).fit(pd.DataFrame(X), y)
     array = regrex.Regressor(max_size=3).fit(X, y)
     assert frame.formula_ == array.formula_ == "3 * x1"
+
+
+def test_text_numbers_in_a_frame_are_read_as_a_file_reads_them():
+    # `10%` is 0.1 and `$1,200` is 1200 in check, evaluate and fit, as in
+    # scan and in a file (#689).
+    pd = pytest.importorskip("pandas")
+    df = pd.DataFrame(
+        {
+            "price": [100.0, 80.0, 50.0, 20.0] * 5,
+            "discount": ["10%", "0%", "5%", "20%"] * 5,
+        }
+    )
+    df["net"] = df.price * ([0.9, 1.0, 0.95, 0.8] * 5)
+    out = regrex.check(df, "net = price * (1 - discount)")
+    assert out["match_ratio"] == 1.0
+    assert "discount" in out["inputs"]
+    money = pd.DataFrame({"a": ["$1,200", "$300"] * 3, "b": [1, 2] * 3})
+    assert regrex.evaluate(money, "a * b")[:2] == [1200.0, 600.0]
