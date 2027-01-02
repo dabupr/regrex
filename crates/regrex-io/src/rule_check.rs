@@ -147,7 +147,7 @@ fn call_as_rule(text: &str) -> Option<String> {
 
 /// The comma-separated arguments of a call, `None` when the parentheses or
 /// quotes do not balance.
-fn top_level_args(text: &str) -> Option<Vec<String>> {
+pub(crate) fn top_level_args(text: &str) -> Option<Vec<String>> {
     let (mut depth, mut quote, mut out, mut current) = (0i32, None, Vec::new(), String::new());
     for c in text.chars() {
         match (quote, c) {

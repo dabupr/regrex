@@ -48,6 +48,85 @@ pub(crate) fn without_scan_suffix(text: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Functions the parser knows, as Python, NumPy or a spreadsheet may
+/// write them: `np.sqrt`, `math.floor`, `SQRT`, `np.maximum` (#676).
+const FUNCTIONS: [(&str, &str); 12] = [
+    ("sqrt", "sqrt"),
+    ("exp", "exp"),
+    ("log", "log"),
+    ("ln", "ln"),
+    ("sin", "sin"),
+    ("cos", "cos"),
+    ("abs", "abs"),
+    ("fabs", "abs"),
+    ("floor", "floor"),
+    ("round", "round"),
+    ("maximum", "max"),
+    ("minimum", "min"),
+];
+
+/// `text` with `**` as `^` and functions named as the parser names them
+/// (see [`FUNCTIONS`]; `max` and `min` in any case too).
+fn as_regrex_writes(text: &str) -> String {
+    let text = text.replace("**", "^");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    'scan: while !rest.is_empty() {
+        let at_word = out
+            .chars()
+            .last()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        if at_word {
+            for prefix in ["np.", "numpy.", "math.", ""] {
+                let Some(after) = rest.get(prefix.len()..) else {
+                    continue;
+                };
+                if !rest[..prefix.len()].eq_ignore_ascii_case(prefix) {
+                    continue;
+                }
+                let known = FUNCTIONS
+                    .iter()
+                    .copied()
+                    .chain([("max", "max"), ("min", "min")]);
+                for (name, ours) in known {
+                    let Some(word) = after.get(..name.len()) else {
+                        continue;
+                    };
+                    if word.eq_ignore_ascii_case(name)
+                        && after[name.len()..].trim_start().starts_with('(')
+                        && (!prefix.is_empty() || word != ours)
+                    {
+                        out.push_str(ours);
+                        rest = &after[name.len()..];
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        let c = rest.chars().next().expect("not empty");
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// `formula` without a `round(…)` around all of it, and the round taken
+/// out.
+fn without_round(formula: &str) -> (&str, Option<&str>) {
+    let f = formula.trim();
+    let Some(inner) = f.strip_prefix("round").map(str::trim_start) else {
+        return (formula, None);
+    };
+    let Some(inner) = inner.strip_prefix('(').and_then(|i| i.strip_suffix(')')) else {
+        return (formula, None);
+    };
+    match crate::rule_check::top_level_args(inner).as_deref() {
+        // The first argument is where `inner` starts.
+        Some([e]) | Some([e, _]) => (inner[..e.len()].trim(), Some(f)),
+        _ => (formula, None),
+    }
+}
+
 /// Splits `column = formula` into the column and the formula. `None` for
 /// the column when the text has no `=` at the top.
 pub fn split_target(text: &str) -> (Option<&str>, &str) {
@@ -170,7 +249,10 @@ pub fn parse_own_formula(
     // formula (#660): the rounding is found again from the column.
     let (text, margin) = without_scan_suffix(text);
     let text = &without_header_units(text, names);
+    let text = &as_regrex_writes(text);
     let (left, formula) = split_target(text);
+    // `round(net * 0.21, 2)`: the rounding is the column's (#676).
+    let (formula, rounded) = without_round(formula);
     let target_name = match (target, left) {
         (Some(t), Some(l)) => {
             if find_column(names, l) == find_column(names, t) {
@@ -217,6 +299,11 @@ pub fn parse_own_formula(
     // Names written in another case than their column: parsed as extra
     // variables, then mapped to the column.
     let mut warnings = Vec::new();
+    if let Some(r) = rounded {
+        warnings.push(format!(
+            "`{r}` is left out: rows are checked within the column's rounding"
+        ));
+    }
     if let Some(m) = margin {
         warnings.push(format!(
             "`within {m}` is left out: rows are checked within the column's rounding (or --tolerance, a share of the value)"
@@ -426,6 +513,20 @@ mod tests {
         let own = parse_own_formula(&names, None, "vat = 0.21 * net, within 0.01").unwrap();
         assert!(own.warnings[0].starts_with("`within 0.01` is left out"));
         assert!(parse_own_formula(&names, None, "vat = max(net, 0)").is_ok());
+    }
+
+    #[test]
+    fn python_and_spreadsheet_functions_read_as_ours() {
+        // #676
+        assert_eq!(
+            as_regrex_writes("y = np.sqrt(x**2) + math.floor(z) + SQRT(w) + np.maximum(a, b)"),
+            "y = sqrt(x^2) + floor(z) + sqrt(w) + max(a, b)"
+        );
+        // A column whose name holds a function's stays.
+        assert_eq!(as_regrex_writes("y = maxlen * 2"), "y = maxlen * 2");
+        let names: Vec<String> = ["net", "vat"].iter().map(|s| s.to_string()).collect();
+        let own = parse_own_formula(&names, None, "vat = ROUND(net * 0.21, 2)").unwrap();
+        assert!(own.warnings[0].starts_with("`round(net * 0.21, 2)` is left out"));
     }
 
     #[test]
