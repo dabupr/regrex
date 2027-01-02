@@ -16,7 +16,8 @@ use crate::report::RuleJson;
 /// Whether `text` (after an optional `column =`) is a rule rather than a
 /// formula: it has `label when condition`.
 pub fn is_rule(text: &str) -> bool {
-    split_rule(text).1.contains(" when ")
+    let body = split_rule(text).1;
+    body.contains(" when ") || body.trim_end().ends_with(" when")
 }
 
 /// `late = yes when …` as `(Some("late"), "yes when …")`: the column is
@@ -145,7 +146,8 @@ impl Parsed {
             .replace('≥', ">=")
             .replace('≤', "<=")
             .replace('≠', "!=")
-            .replace(" && ", " and ");
+            .replace(" && ", " and ")
+            .replace(",else ", ", else ");
         let (named, body) = split_rule(&text);
         let name = named
             .or(target)
@@ -157,8 +159,12 @@ impl Parsed {
             }
         }
         let mut inputs: Vec<usize> = Vec::new();
-        let (list, otherwise) = match body.rsplit_once(", else ") {
-            Some((b, e)) => (b, Some(e)),
+        // `, else no`, or `,else no`.
+        let (list, otherwise) = match body.rfind(", else ").or_else(|| body.rfind(",else ")) {
+            Some(i) => {
+                let rest = body[i + 1..].trim_start();
+                (&body[..i], rest.strip_prefix("else "))
+            }
             None => (body, None),
         };
         let branches: Vec<Branch> = list
@@ -168,7 +174,11 @@ impl Parsed {
                 let b = b.strip_prefix("otherwise ").unwrap_or(b);
                 let (label, cond) = b
                     .split_once(" when ")
+                    .or_else(|| b.strip_suffix(" when").map(|l| (l, "")))
                     .ok_or_else(|| format!("`{b}` has no `when`: write `label when condition`"))?;
+                if cond.trim().is_empty() {
+                    return Err(format!("`{b}` has no condition after `when`"));
+                }
                 let all = cond
                     .split(" and ")
                     .map(|a| atom(table, a.trim(), &mut inputs))
@@ -298,11 +308,23 @@ fn find_column(table: &Table, name: &str) -> Result<usize, String> {
 }
 
 fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, String> {
+    // `(delivered > due)` is `delivered > due`.
+    let text = match text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        Some(inner) if !inner.contains(['(', ')']) => inner.trim(),
+        _ => text,
+    };
     for (word, negated) in [(" not in ", true), (" in ", false)] {
         if let Some((left, set)) = text.split_once(word) {
             let set = set.trim();
             if let Some(list) = set.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                let values = list.split(',').map(|v| v.trim().to_string()).collect();
+                let values: Vec<String> = list
+                    .split(',')
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                if values.is_empty() {
+                    return Err(format!("`{text}` lists no value"));
+                }
                 let left = operand(table, left.trim(), inputs)?;
                 if !matches!(left, Operand::Column(_) | Operand::Formula(..)) {
                     let word = text.split(" in ").next().unwrap_or(text).trim();
@@ -385,6 +407,9 @@ fn split_comparisons(text: &str) -> (Vec<&str>, Vec<Cmp>) {
 
 fn operand(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Operand, String> {
     let bare = text.trim_matches('`');
+    if bare.is_empty() {
+        return Err("a comparison misses a value on one side (as in `delivered >`)".into());
+    }
     let column = table.names.iter().position(|n| n == bare).or_else(|| {
         table
             .names
@@ -630,6 +655,18 @@ mod tests {
         assert!(check_rule(&t, None, "late = yes when n, else no")
             .unwrap_err()
             .contains("not a condition"));
+        // Rules written wrong say what is wrong.
+        for (bad, says) in [
+            ("late = yes when , else no", "no condition"),
+            ("late = yes when", "no condition"),
+            ("late = yes when n >, else no", "misses a value"),
+            ("late = yes when n in {}, else no", "lists no value"),
+        ] {
+            let e = check_rule(&t, None, bad).err().unwrap_or_default();
+            assert!(e.contains(says), "{bad}: {e}");
+        }
+        let r = check_rule(&t, None, "late = yes when (n > 3),else no").unwrap();
+        assert_eq!(r.rule, "yes when (n > 3), else no");
         // `≥` and `&&` as an assistant may write them.
         let r = check_rule(&t, None, "late = yes when 3 ≤ n < 4 && due = 10, else no").unwrap();
         assert_eq!(r.rule, "yes when 3 <= n < 4 and due = 10, else no");
