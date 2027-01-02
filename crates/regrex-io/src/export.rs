@@ -67,9 +67,52 @@ pub struct Exported {
     pub note: Option<String>,
 }
 
-/// Writes each derived column's formula in `target`.
+/// Writes each derived column's formula in `target`, then each rule the
+/// table's flags and categories follow (#617).
 pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec<Exported> {
-    export_on(loaded, &loaded.table, derived, target)
+    let mut out = export_on(loaded, &loaded.table, derived, target);
+    let rules = crate::report::RuleJson::all(&loaded.table);
+    out.extend(export_rules(loaded, &loaded.table, &rules, target));
+    out
+}
+
+/// Writes each rule (`grade = A when total >= 90; …`) in `target`: a
+/// `CASE` in SQL, `np.select` in Python, nested `IF`s in Excel.
+pub fn export_rules(
+    loaded: &Loaded,
+    table: &Table,
+    rules: &[crate::report::RuleJson],
+    target: Target,
+) -> Vec<Exported> {
+    let w = Writer {
+        loaded,
+        table,
+        target,
+    };
+    rules
+        .iter()
+        .map(|r| {
+            let code = w.rule(&r.column, &r.rule);
+            let breaks = (r.wrong_count > 0).then(|| {
+                format!(
+                    "the rule breaks on {} of {} rows",
+                    r.wrong_count, r.checked_rows
+                )
+            });
+            match code {
+                Ok(code) => Exported {
+                    column: r.column.clone(),
+                    code: Some(code),
+                    note: breaks,
+                },
+                Err(why) => Exported {
+                    column: r.column.clone(),
+                    code: None,
+                    note: Some(format!("not exportable: {why}")),
+                },
+            }
+        })
+        .collect()
 }
 
 /// [`export`] for formulas found on `table`, the file's table with some
@@ -830,6 +873,125 @@ impl Writer<'_> {
         }
     }
 
+    /// The code of a rule for column `column`.
+    fn rule(&self, column: &str, text: &str) -> Code {
+        use crate::rule_check::{Atom, Cmp, Label, Operand, Parsed};
+        let rule = Parsed::new(self.table, Some(column), text)?;
+        let text_column = |c: usize| self.table.labels.get(c).is_some_and(Option::is_some);
+        let literal = |t: &str| match self.target {
+            Target::Sql => sql_string(t),
+            Target::Python => py_string(t),
+            Target::Excel => excel_string(t),
+        };
+        // A value beside a text column is text; else a number when it is
+        // one.
+        let value = |t: &str, text: bool| match t.parse::<f64>() {
+            Ok(v) if !text => number(v),
+            _ => literal(t),
+        };
+        let operand = |o: &Operand, text: bool| -> Code {
+            match o {
+                Operand::Column(c) => self.column(*c),
+                Operand::Number(v) if text => Ok(literal(&regrex_core::expr::format_number(*v))),
+                Operand::Number(v) => Ok(number(*v)),
+                Operand::Formula(_, e) => self.expr(e),
+                Operand::Text(t) => Ok(literal(t)),
+            }
+        };
+        let op = |c: Cmp| match (c, self.target) {
+            (Cmp::Lt, _) => "<",
+            (Cmp::Le, _) => "<=",
+            (Cmp::Gt, _) => ">",
+            (Cmp::Ge, _) => ">=",
+            (Cmp::Eq, Target::Python) => "==",
+            (Cmp::Eq, _) => "=",
+            (Cmp::Ne, Target::Python) => "!=",
+            (Cmp::Ne, _) => "<>",
+        };
+        let both = |parts: Vec<String>| -> String {
+            if parts.len() == 1 {
+                return parts.into_iter().next().unwrap_or_default();
+            }
+            match self.target {
+                Target::Sql => parts.join(" AND "),
+                Target::Python => parts.join(" & "),
+                Target::Excel => format!("AND({})", parts.join(", ")),
+            }
+        };
+        let atom = |a: &Atom| -> Code {
+            match a {
+                Atom::Compare(parts, cmps) => {
+                    let text = parts
+                        .iter()
+                        .any(|p| matches!(p, Operand::Column(c) if text_column(*c)));
+                    let codes = parts
+                        .iter()
+                        .map(|p| operand(p, text))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let each: Vec<String> = cmps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &c)| {
+                            let s = format!("{} {} {}", codes[i], op(c), codes[i + 1]);
+                            match self.target {
+                                Target::Python => format!("({s})"),
+                                _ => s,
+                            }
+                        })
+                        .collect();
+                    Ok(both(each))
+                }
+                Atom::In(o, set, negated) => {
+                    let text = matches!(o, Operand::Column(c) if text_column(*c));
+                    let left = operand(o, text)?;
+                    let items: Vec<String> = set.iter().map(|v| value(v, text)).collect();
+                    Ok(match (self.target, negated) {
+                        (Target::Sql, false) => format!("{left} IN ({})", items.join(", ")),
+                        (Target::Sql, true) => format!("{left} NOT IN ({})", items.join(", ")),
+                        (Target::Python, false) => format!("{left}.isin([{}])", items.join(", ")),
+                        (Target::Python, true) => format!("~{left}.isin([{}])", items.join(", ")),
+                        (Target::Excel, _) => {
+                            let eq: Vec<String> =
+                                items.iter().map(|i| format!("{left} = {i}")).collect();
+                            let any = if eq.len() == 1 {
+                                eq[0].clone()
+                            } else {
+                                format!("OR({})", eq.join(", "))
+                            };
+                            if *negated {
+                                format!("NOT({any})")
+                            } else {
+                                any
+                            }
+                        }
+                    })
+                }
+            }
+        };
+        let text = text_column(rule.column);
+        let label = |l: &Label| -> Code {
+            match &l.formula {
+                Some(e) => self.expr(e),
+                None => Ok(value(&l.text, text)),
+            }
+        };
+        let cases = rule
+            .branches
+            .iter()
+            .map(|b| {
+                let conditions = b.all.iter().map(atom).collect::<Result<Vec<_>, String>>()?;
+                Ok((both(conditions), label(&b.label)?))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let otherwise = match &rule.otherwise {
+            Some(l) => label(l)?,
+            // NumPy puts no NaN among text labels.
+            None if text && self.target == Target::Python => "None".into(),
+            None => self.missing(),
+        };
+        Ok(self.cases(&cases, &otherwise))
+    }
+
     fn missing(&self) -> String {
         match self.target {
             Target::Sql => "NULL".into(),
@@ -1152,6 +1314,53 @@ mod tests {
             sheet: None,
             formulas_without_values: Vec::new(),
         }
+    }
+
+    #[test]
+    fn rules_are_exported_in_each_language() {
+        // grade bands and a flag by a text column (#617).
+        let text = format!(
+            "total,sex,grade,alone\n{}",
+            "55,m,F,1\n72,f,C,0\n91,m,A,1\n40,f,F,0\n".repeat(4)
+        );
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        let rule = |column: &str, rule: &str| crate::report::RuleJson {
+            column: column.into(),
+            rule: rule.into(),
+            inputs: Vec::new(),
+            matched_rows: 3,
+            checked_rows: 3,
+            wrong_count: 0,
+            wrong_rows: Vec::new(),
+        };
+        let rules = [
+            rule(
+                "grade",
+                "F when total < 60; C when 60 <= total < 90; A when total >= 90",
+            ),
+            rule("alone", "1 when sex in {m, x}, else 0"),
+        ];
+        let code = |target| -> Vec<String> {
+            export_rules(&loaded, &loaded.table, &rules, target)
+                .into_iter()
+                .map(|e| e.code.unwrap_or_else(|| e.note.unwrap_or_default()))
+                .collect()
+        };
+        assert_eq!(
+            code(Target::Sql),
+            [
+                "CASE WHEN \"total\" < 60 THEN 'F' WHEN 60 <= \"total\" AND \"total\" < 90 THEN 'C' WHEN \"total\" >= 90 THEN 'A' ELSE NULL END",
+                "CASE WHEN \"sex\" IN ('m', 'x') THEN 1 ELSE 0 END",
+            ]
+        );
+        assert_eq!(
+            code(Target::Python)[0],
+            "np.select([(df[\"total\"] < 60), (60 <= df[\"total\"]) & (df[\"total\"] < 90), (df[\"total\"] >= 90)], [\"F\", \"C\", \"A\"], default=None)"
+        );
+        assert_eq!(
+            code(Target::Excel)[1],
+            "IF(OR(B2 = \"m\", B2 = \"x\"), 1, 0)"
+        );
     }
 
     fn derived(formula: &str) -> DerivedColumn {

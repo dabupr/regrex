@@ -40,10 +40,10 @@ fn split_rule(text: &str) -> (Option<&str>, &str) {
 }
 
 /// One side of a comparison.
-enum Operand {
+pub(crate) enum Operand {
     Column(usize),
     Number(f64),
-    Formula(Vec<f64>),
+    Formula(Vec<f64>, regrex_core::Expr),
     Text(String),
 }
 
@@ -55,7 +55,7 @@ enum Value<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Cmp {
+pub(crate) enum Cmp {
     Lt,
     Le,
     Gt,
@@ -64,7 +64,7 @@ enum Cmp {
     Ne,
 }
 
-enum Atom {
+pub(crate) enum Atom {
     /// `a < b`, or `a <= b < c` (two comparisons of the middle one).
     Compare(Vec<Operand>, Vec<Cmp>),
     /// `x in {a, b}` (`negated`: `not in`).
@@ -73,9 +73,11 @@ enum Atom {
 
 /// What a branch gives: a label, or a formula's values (`0.9 * price when
 /// member = 1, else price`, as a scan writes a formula per case).
-struct Label {
-    text: String,
+pub(crate) struct Label {
+    pub(crate) text: String,
     values: Option<Vec<f64>>,
+    /// The formula, when the label is one.
+    pub(crate) formula: Option<regrex_core::Expr>,
 }
 
 impl Label {
@@ -84,22 +86,29 @@ impl Label {
         // A column of text labels takes labels, even one named like a
         // column.
         if table.labels.get(column).is_some_and(Option::is_some) {
-            return Label { text, values: None };
+            return Label {
+                text,
+                values: None,
+                formula: None,
+            };
         }
         let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
-        let values = parse_expr(&text, &names).ok().and_then(|e| {
-            let vars = e.vars();
-            if vars.is_empty() {
-                return None;
+        let formula = parse_expr(&text, &names)
+            .ok()
+            .filter(|e| !e.vars().is_empty());
+        for c in formula.iter().flat_map(regrex_core::Expr::vars) {
+            if !inputs.contains(&c) {
+                inputs.push(c);
             }
-            for c in vars {
-                if !inputs.contains(&c) {
-                    inputs.push(c);
-                }
-            }
-            Some(e.eval(&table.columns, &[], table.n_rows()))
-        });
-        Label { text, values }
+        }
+        let values = formula
+            .as_ref()
+            .map(|e| e.eval(&table.columns, &[], table.n_rows()));
+        Label {
+            text,
+            values,
+            formula,
+        }
     }
 
     /// The label on row `r`: its text, and its number when it is a formula
@@ -115,22 +124,22 @@ impl Label {
 /// A label said on a row, with its number when it is a formula.
 type Said<'a> = (&'a str, Option<f64>);
 
-struct Branch {
-    label: Label,
-    all: Vec<Atom>,
+pub(crate) struct Branch {
+    pub(crate) label: Label,
+    pub(crate) all: Vec<Atom>,
 }
 
 /// A rule read against a table.
-struct Parsed<'a> {
-    column: usize,
+pub(crate) struct Parsed<'a> {
+    pub(crate) column: usize,
     body: &'a str,
-    branches: Vec<Branch>,
-    otherwise: Option<Label>,
+    pub(crate) branches: Vec<Branch>,
+    pub(crate) otherwise: Option<Label>,
     inputs: Vec<usize>,
 }
 
 impl<'a> Parsed<'a> {
-    fn new(table: &Table, target: Option<&str>, text: &'a str) -> Result<Self, String> {
+    pub(crate) fn new(table: &Table, target: Option<&str>, text: &'a str) -> Result<Self, String> {
         let (named, body) = split_rule(text);
         let name = named
             .or(target)
@@ -289,7 +298,7 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
             if let Some(list) = set.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                 let values = list.split(',').map(|v| v.trim().to_string()).collect();
                 let left = operand(table, left.trim(), inputs)?;
-                if !matches!(left, Operand::Column(_) | Operand::Formula(_)) {
+                if !matches!(left, Operand::Column(_) | Operand::Formula(..)) {
                     let word = text.split(" in ").next().unwrap_or(text).trim();
                     let word = word.strip_suffix(" not").unwrap_or(word);
                     return Err(find_column(table, word)
@@ -312,7 +321,7 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
         .collect::<Result<_, String>>()?;
     // A word that is no column, where a number is needed (`totl >= 90`) or
     // with no column beside it (`totl = A`), is a misspelled column.
-    let reads = |o: &Operand| matches!(o, Operand::Column(_) | Operand::Formula(_));
+    let reads = |o: &Operand| matches!(o, Operand::Column(_) | Operand::Formula(..));
     let ordered = cmps.iter().any(|c| !matches!(c, Cmp::Eq | Cmp::Ne));
     let no_column = !parts.iter().any(reads);
     if ordered || no_column {
@@ -394,11 +403,8 @@ fn operand(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Operand
                     inputs.push(c);
                 }
             }
-            return Ok(Operand::Formula(e.eval(
-                &table.columns,
-                &[],
-                table.n_rows(),
-            )));
+            let values = e.eval(&table.columns, &[], table.n_rows());
+            return Ok(Operand::Formula(values, e));
         }
         // A formula of numbers alone, such as `1/2`.
         let v = e.eval(&table.columns, &[], 1);
@@ -425,7 +431,7 @@ fn at<'a>(table: &'a Table, o: &'a Operand, r: usize) -> Option<Value<'a>> {
     match o {
         Operand::Column(c) => value(table, *c, r),
         Operand::Number(v) => Some(Value::Number(*v)),
-        Operand::Formula(v) => v[r].is_finite().then_some(Value::Number(v[r])),
+        Operand::Formula(v, _) => v[r].is_finite().then_some(Value::Number(v[r])),
         Operand::Text(t) => Some(Value::Text(t)),
     }
 }
