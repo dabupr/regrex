@@ -16,8 +16,57 @@ use crate::report::{RuleJson, RuleMiss};
 /// Whether `text` (after an optional `column =`) is a rule rather than a
 /// formula: it has `label when condition`.
 pub fn is_rule(text: &str) -> bool {
-    let body = split_rule(text).1;
+    let text = normalized(text);
+    let body = split_rule(&text).1;
     body.contains(" when ") || body.trim_end().ends_with(" when") || regime_as_rule(body).is_some()
+}
+
+/// `text` in the words the rule reader takes: `≥`, `≤`, `≠` and `&&` as an
+/// assistant may write them, and Python's conditional expression, `fee ==
+/// 0.1 * amount if segment == 'retail' else 0`, as `fee = 0.1 * amount when
+/// segment == 'retail', else 0` (#673).
+fn normalized(text: &str) -> String {
+    let text = text
+        .replace('≥', ">=")
+        .replace('≤', "<=")
+        .replace('≠', "!=")
+        .replace(" && ", " and ")
+        .replace(",else ", ", else ");
+    if text.contains(" when ") || !text.contains(" if ") {
+        return text;
+    }
+    // `fee == …`: the column the rule sets, as Python compares it.
+    let text = match text.split_once("==") {
+        Some((left, right))
+            if !left.trim().is_empty()
+                && !left.contains(" if ")
+                && left.trim().chars().all(|c| c.is_alphanumeric() || c == '_') =>
+        {
+            format!("{} ={right}", left.trim_end())
+        }
+        _ => text,
+    };
+    // `a if c1 else b if c2 else c`: `a when c1; b when c2, else c`.
+    let parts: Vec<&str> = text.split(" else ").map(str::trim).collect();
+    let (last, cases) = parts.split_last().expect("split gives one part");
+    let mut out: Vec<String> = Vec::new();
+    for case in cases {
+        match case.split_once(" if ") {
+            Some((label, condition)) => {
+                out.push(format!("{} when {}", label.trim(), condition.trim()))
+            }
+            None => return text,
+        }
+    }
+    let joined = out.join("; ");
+    match last.split_once(" if ") {
+        Some((label, condition)) => {
+            let sep = if joined.is_empty() { "" } else { "; " };
+            format!("{joined}{sep}{} when {}", label.trim(), condition.trim())
+        }
+        None if joined.is_empty() => text,
+        None => format!("{joined}, else {last}"),
+    }
 }
 
 /// A formula per category as a scan writes it, `by segment: staff: 0;
@@ -113,10 +162,12 @@ pub(crate) struct Label {
 
 impl Label {
     fn new(table: &Table, column: usize, text: &str, inputs: &mut Vec<usize>) -> Self {
-        let text = text.trim().to_string();
+        // A quoted label is the label itself, `'yes'` (#673).
+        let quoted = unquoted(text.trim());
+        let text = quoted.unwrap_or(text.trim()).to_string();
         // A column of text labels takes labels, even one named like a
         // column.
-        if table.labels.get(column).is_some_and(Option::is_some) {
+        if quoted.is_some() || table.labels.get(column).is_some_and(Option::is_some) {
             return Label {
                 text,
                 values: None,
@@ -177,13 +228,7 @@ impl Parsed {
     }
 
     fn read(table: &Table, target: Option<&str>, text: &str, strict: bool) -> Result<Self, String> {
-        // `≥`, `≤` and `≠`, and `&&`, as an assistant may write them.
-        let text = text
-            .replace('≥', ">=")
-            .replace('≤', "<=")
-            .replace('≠', "!=")
-            .replace(" && ", " and ")
-            .replace(",else ", ", else ");
+        let text = normalized(text);
         let (named, body) = split_rule(&text);
         let regime = regime_as_rule(body);
         let body = regime.as_deref().unwrap_or(body);
@@ -739,6 +784,22 @@ mod tests {
         // Row 5 (from 1) is on time but marked late.
         assert_eq!(r.wrong_rows, [5]);
         assert_eq!(r.inputs, ["delivered", "due"]);
+    }
+
+    #[test]
+    fn reads_python_conditional_expressions() {
+        // #673
+        let t = table();
+        let python = "late == 'yes' if delivered > due else 'no'";
+        assert!(is_rule(python));
+        let r = check_rule(&t, None, python).unwrap();
+        assert_eq!((r.matched_rows, r.wrong_rows), (4, vec![5]));
+        assert_eq!(
+            normalized("late = 'no' if n in {4, 5} else 'yes' if n >= 3 else 'no'"),
+            "late = 'no' when n in {4, 5}; 'yes' when n >= 3, else 'no'"
+        );
+        // A formula with no `if` is left as it is.
+        assert!(!is_rule("late = 0.5 * n"));
     }
 
     #[test]
