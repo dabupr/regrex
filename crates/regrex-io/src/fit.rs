@@ -39,8 +39,18 @@ pub fn fit_column(
         } else {
             "labels".to_string()
         };
+        // The rule that sets it, when there is one (#623).
+        let rule = crate::report::RuleJson::all(table)
+            .into_iter()
+            .find(|r| r.column == table.names[t]);
+        if let Some(r) = rule {
+            return Err(format!(
+                "{} is text read as {labels} (a category), so no formula computes it; it is set by a rule on {} of {} rows: {} = {} (check it with `regrex check --formula`)",
+                table.names[t], r.matched_rows, r.checked_rows, r.column, r.rule
+            ));
+        }
         return Err(format!(
-            "{} is text read as {labels} (a category), so no formula computes it; `regrex describe` (MCP describe_table) lists the rules on other columns that set categories, such as `who = child when age < 16`",
+            "{} is text read as {labels} (a category), so no formula computes it, and no rule on other columns sets it (as `who = child when age < 16` would)",
             table.names[t]
         ));
     }

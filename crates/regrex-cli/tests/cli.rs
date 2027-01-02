@@ -272,7 +272,7 @@ fn fit_refuses_a_category_and_leaves_categories_out_of_the_inputs() {
     let (ok, _, stderr) = regrex(&["fit", "tests/invoices.csv", "-t", "product"]);
     assert!(!ok);
     assert!(stderr.contains("product is text read as"), "{stderr}");
-    assert!(stderr.contains("regrex describe"), "{stderr}");
+    assert!(stderr.contains("no rule on other columns sets it"), "{stderr}");
 
     let (ok, stdout, stderr) = regrex(&[
         "fit",
@@ -1162,6 +1162,10 @@ fn a_rule_from_a_scan_is_found_and_checked() {
     let (ok, stdout, stderr) = regrex(&["check", file, "--formula", &rule.replace('>', ">=")]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("breaks on row"), "{stdout}");
+    // fit on the category gives its rule (#623).
+    let (ok, _, stderr) = regrex(&["fit", file, "-t", "late"]);
+    assert!(!ok);
+    assert!(stderr.contains(&format!("{rule} (check it")), "{stderr}");
 }
 
 #[test]

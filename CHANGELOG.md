@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `regrex fit` on a category (and the MCP `fit_formula` tool, Python `fit`) gives the rule that sets it, such as `grade = F when total < 60; …`, instead of pointing to `regrex describe` ([#623](https://github.com/dabupr/regrex/issues/623)).
 - A formula that takes the larger or smaller of two parts gets no library name: overtime pay, `max(hours * rate, 1.5 * rate * (hours - 13.3333333))`, was called "Gross pay (hours × rate)" ([#605](https://github.com/dabupr/regrex/issues/605)).
 - Python: `regrex.evaluate(df, "total = qty * price")` computes the formula after the `=`, as a scan writes it, instead of failing on the `=` ([#606](https://github.com/dabupr/regrex/issues/606)).
 - A yes/no column set by comparing two columns is found when its labels are text (`late = yes when delivered > due, else no`) and when the columns are whole numbers, where the cut fell at 1 instead of 0 ([#607](https://github.com/dabupr/regrex/issues/607)).
