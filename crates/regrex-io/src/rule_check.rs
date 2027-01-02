@@ -140,7 +140,13 @@ pub(crate) struct Parsed {
 }
 
 impl Parsed {
+    /// `text` read against `table`; a text value that no row of its column
+    /// says is a mistake only when `strict`.
     pub(crate) fn new(table: &Table, target: Option<&str>, text: &str) -> Result<Self, String> {
+        Self::read(table, target, text, false)
+    }
+
+    fn read(table: &Table, target: Option<&str>, text: &str, strict: bool) -> Result<Self, String> {
         // `≥`, `≤` and `≠`, and `&&`, as an assistant may write them.
         let text = text
             .replace('≥', ">=")
@@ -181,7 +187,7 @@ impl Parsed {
                 }
                 let all = cond
                     .split(" and ")
-                    .map(|a| atom(table, a.trim(), &mut inputs))
+                    .map(|a| atom(table, a.trim(), strict, &mut inputs))
                     .collect::<Result<Vec<_>, String>>()?;
                 let label = Label::new(table, column, label, &mut inputs);
                 Ok(Branch { label, all })
@@ -221,7 +227,16 @@ impl Parsed {
 /// Checks `text` on `table`: the rule for column `target` (or the column
 /// before its `=`), with the rows it holds on and those that break it.
 pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<RuleJson, String> {
-    let rule = Parsed::new(table, target, text)?;
+    checked(table, Parsed::read(table, target, text, true)?)
+}
+
+/// [`check_rule`] for a rule saved from another file: a value that no row
+/// says here is no mistake.
+pub(crate) fn recheck_rule(table: &Table, column: &str, text: &str) -> Result<RuleJson, String> {
+    checked(table, Parsed::new(table, Some(column), text)?)
+}
+
+fn checked(table: &Table, rule: Parsed) -> Result<RuleJson, String> {
     let (mut matched, mut checked, mut wrong) = (0usize, 0usize, Vec::new());
     for r in 0..table.n_rows() {
         let Some(actual) = value(table, rule.column, r) else {
@@ -339,7 +354,7 @@ fn find_column(table: &Table, name: &str) -> Result<usize, String> {
     ))
 }
 
-fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, String> {
+fn atom(table: &Table, text: &str, strict: bool, inputs: &mut Vec<usize>) -> Result<Atom, String> {
     // `(delivered > due)` is `delivered > due`.
     let text = match text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
         Some(inner) if !inner.contains(['(', ')']) => inner.trim(),
@@ -348,10 +363,14 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
     for (word, negated) in [(" not in ", true), (" in ", false)] {
         if let Some((left, set)) = text.split_once(word) {
             let set = set.trim();
-            if let Some(list) = set.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            // `{a, b}`, and `(a, b)` or `[a, b]` as SQL and Python write it.
+            let list = [('{', '}'), ('(', ')'), ('[', ']')]
+                .iter()
+                .find_map(|&(open, close)| set.strip_prefix(open)?.strip_suffix(close));
+            if let Some(list) = list {
                 let values: Vec<String> = list
                     .split(',')
-                    .map(|v| v.trim().to_string())
+                    .map(|v| unquoted(v.trim()).unwrap_or(v.trim()).to_string())
                     .filter(|v| !v.is_empty())
                     .collect();
                 if values.is_empty() {
@@ -364,6 +383,13 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
                     return Err(find_column(table, word)
                         .err()
                         .unwrap_or_else(|| format!("`{text}` reads no column")));
+                }
+                if let (true, Operand::Column(c)) = (strict, &left) {
+                    let c = *c;
+                    let known = values.iter().any(|v| has_value(table, c, v));
+                    if !known {
+                        return Err(not_a_value(table, c, &values.join(", ")));
+                    }
                 }
                 return Ok(Atom::In(left, values, negated));
             }
@@ -393,6 +419,16 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
     }
     if no_column {
         return Err(format!("`{text}` compares no column"));
+    }
+    // `country = ZZ`, where `country` never says `ZZ`.
+    for pair in parts.windows(2).filter(|_| strict) {
+        if let [Operand::Column(c), Operand::Text(t)] | [Operand::Text(t), Operand::Column(c)] =
+            pair
+        {
+            if !has_value(table, *c, t) {
+                return Err(not_a_value(table, *c, t));
+            }
+        }
     }
     Ok(Atom::Compare(parts, cmps))
 }
@@ -437,7 +473,55 @@ fn split_comparisons(text: &str) -> (Vec<&str>, Vec<Cmp>) {
     (parts, cmps)
 }
 
+/// Whether text column `c` says `value` on some row (a column of numbers
+/// may say anything).
+fn has_value(table: &Table, c: usize, value: &str) -> bool {
+    match table.labels.get(c).and_then(Option::as_ref) {
+        Some(labels) => labels
+            .iter()
+            .any(|l| l.trim().eq_ignore_ascii_case(value.trim())),
+        None => true,
+    }
+}
+
+fn not_a_value(table: &Table, c: usize, value: &str) -> String {
+    let labels = table.labels[c].as_deref().unwrap_or_default();
+    let mut shown: Vec<&str> = labels.iter().map(String::as_str).take(12).collect();
+    if labels.len() > shown.len() {
+        shown.push("…");
+    }
+    format!(
+        "{} never says {value}. Its values: {}",
+        table.names[c],
+        shown.join(", ")
+    )
+}
+
+/// `"BR"` or `'BR'` as `BR`.
+fn unquoted(text: &str) -> Option<&str> {
+    ['"', '\'']
+        .iter()
+        .find_map(|&q| text.strip_prefix(q)?.strip_suffix(q))
+}
+
 fn operand(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Operand, String> {
+    // A quoted value is text, unless `"…"` names a column.
+    if let Some(inner) = unquoted(text.trim()) {
+        let column = text
+            .trim()
+            .starts_with('"')
+            .then(|| table.names.iter().position(|n| n == inner))
+            .flatten();
+        match column {
+            Some(c) => {
+                if !inputs.contains(&c) {
+                    inputs.push(c);
+                }
+                return Ok(Operand::Column(c));
+            }
+            None => return Ok(Operand::Text(inner.to_string())),
+        }
+    }
     let bare = text.trim_matches('`');
     if bare.is_empty() {
         return Err("a comparison misses a value on one side (as in `delivered >`)".into());
@@ -687,6 +771,21 @@ mod tests {
         assert!(check_rule(&t, None, "late = yes when n, else no")
             .unwrap_err()
             .contains("not a condition"));
+        // Quoted values, and sets as SQL and Python write them.
+        for rule in [
+            "n = 3 when late = 'no', else 4",
+            "n = 3 when late = \"no\", else 4",
+            "n = 3 when late in ('no'), else 4",
+            "n = 3 when late in [\"no\"], else 4",
+        ] {
+            let r = check_rule(&t, None, rule).unwrap();
+            assert_eq!(r.checked_rows, 5, "{rule}");
+        }
+        // A value the column never says is a mistake, but not in a rule
+        // saved from another file.
+        let e = check_rule(&t, None, "n = 3 when late = maybe, else 4").unwrap_err();
+        assert!(e.starts_with("late never says maybe. Its values: no, yes"), "{e}");
+        assert!(recheck_rule(&t, "n", "3 when late = maybe, else 4").is_ok());
         // Rules written wrong say what is wrong.
         for (bad, says) in [
             ("late = yes when , else no", "no condition"),

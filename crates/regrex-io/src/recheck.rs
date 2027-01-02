@@ -314,7 +314,7 @@ pub fn recheck(
             outside_range: Vec::new(),
             rule: None,
         };
-        match crate::rule_check::check_rule(table, Some(column), rule) {
+        match crate::rule_check::recheck_rule(table, column, rule) {
             Ok(r) => {
                 let ratio = r.matched_rows as f64 / r.checked_rows.max(1) as f64;
                 check.status = if ratio < BROKEN_SHARE {

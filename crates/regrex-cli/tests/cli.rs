@@ -1166,7 +1166,10 @@ fn a_rule_from_a_scan_is_found_and_checked() {
     assert!(ok, "{stderr}");
     assert!(stdout.contains("breaks on row"), "{stdout}");
     // and says what the rows that break it hold (#639).
-    assert!(stdout.contains(", the rule says yes (delivered = "), "{stdout}");
+    assert!(
+        stdout.contains(", the rule says yes (delivered = "),
+        "{stdout}"
+    );
     // fit on the category gives its rule (#623).
     let (ok, _, stderr) = regrex(&["fit", file, "-t", "late"]);
     assert!(!ok);
