@@ -710,9 +710,15 @@ async function checkOwnFormula() {
     ui.ownResult.replaceChildren(...readAs, ...cased, ...constantsNote(d.constants, names), derivedCard(d));
   } catch (e) {
     ui.ownResult.replaceChildren();
+    // A rule with a condition, `IF(gross > 500, …)`: each formula is checked
+    // on its own, and the rows it holds on are told.
+    const condition = /\bif\s*\(|[<>]/i.test(written);
     showOwnError(
-      `${(e as Error).message}. Write it with column names, numbers, + - * / ^ and the functions ` +
-        "sqrt, exp, log, abs, sin, cos and floor, such as price * quantity.",
+      condition
+        ? "Conditions (IF, < and >) can't be checked here. Check each formula on its own, such as gross * 0.8: " +
+            "Regrex tells on which rows it holds, and Find derived columns looks for the rule that splits them."
+        : `${(e as Error).message}. Write it with column names, numbers, + - * / ^ and the functions ` +
+            "sqrt, exp, log, abs, sin, cos and floor, such as price * quantity.",
     );
   }
 }

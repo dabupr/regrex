@@ -622,3 +622,13 @@ test("a CSV that starts with Excel's sep=; line", async ({ page }) => {
   await expect(page.locator("#file-summary")).toContainText("6 rows, 3 numeric columns");
   await expect(page.locator("#file-summary")).not.toContainText("above the header");
 });
+
+test("own formula: a condition (IF, >) gets a message on what to do instead", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "pay.csv", "gross,net\n400,340\n600,480\n450,382.5\n800,640\n300,255\n");
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("net");
+  await page.locator("#own-formula").fill("=IF(A2>500, A2*0.8, A2*0.85)");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-error")).toContainText("Conditions (IF, < and >) can't be checked here");
+});
