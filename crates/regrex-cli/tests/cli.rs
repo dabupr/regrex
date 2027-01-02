@@ -2174,3 +2174,35 @@ fn a_rent_split_by_room_size_is_found() {
         "{scan}"
     );
 }
+
+#[test]
+fn agent_report_measures_a_formula_per_category_by_its_pieces() {
+    // fee = by segment: staff: 0; wholesale: 0.05 * amount; retail: 0.1 *
+    // amount, to cents: each row is off by the rounding at most (#653).
+    let dir = std::env::temp_dir().join(format!("regrex-agent-regime-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("fees.csv");
+    let mut csv = String::from("id,segment,amount,fee\n");
+    let segments = [("retail", 0.1), ("wholesale", 0.05), ("staff", 0.0)];
+    for i in 0..300u32 {
+        let (segment, rate) = segments[((i * 7 + i / 5) % 3) as usize];
+        let amount = f64::from((i * 7919) % 79_000 + 500) / 100.0;
+        csv.push_str(&format!("{i},{segment},{amount:.2},{:.2}\n", rate * amount));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--agent"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let fee = report["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["column"] == "fee")
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(
+        fee["formula"].as_str().unwrap().starts_with("by segment"),
+        "{fee}"
+    );
+    assert!(fee["max_error"].as_f64().unwrap() <= 0.0051, "{fee}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -572,7 +572,7 @@ const FEW_ROWS_NOTE: &str = "The table has fewer than 4 rows: no formula is repo
 const NOTES: [&str; 5] = [
     "Rows are numbered from 1, the first row after the header. Row lists show the first 10; the *_count fields give how many there are.",
     "A formula is reported when it matches at least 90% of the checked rows within the column's rounding. near_misses are formulas that matched fewer rows, or only rows picked out by a rule on another column: they may be real rules of part of the data, or coincidences. Judge them by what the columns mean.",
-    "Text columns are not searched. A text column with few distinct values may be the category that decides which formula a row follows.",
+    "Text columns get no formula. A text column with few distinct values may be the category that decides which formula a row follows. text_relations lists text columns set by another, and rules the flags and categories set by conditions on other columns (grade = A when total >= 90; ...): check_formula checks such a rule as written, and fill_table fills from it.",
     "unexplained lists the inputs tried for each column: a formula using other columns cannot have been found, so it may exist.",
     "trends are approximate relations of measured columns with no formula (r2_holdout: share of the variation explained on held-out rows; typical_error: median error, in the column's units). They are correlations, not rules: never treat them as formulas.",
 ];
@@ -750,20 +750,17 @@ fn formula(
     let json = DerivedJson::with_context(table, d, all);
     let y = &table.columns[d.target];
     let missed: std::collections::HashSet<usize> = d.exceptions.iter().copied().collect();
-    let mut row = vec![0.0; table.columns.len()];
     let mut errors: Vec<f64> = Vec::new();
     let mut exact = true;
     for (r, &actual) in y.iter().enumerate() {
         if missed.contains(&r) || !actual.is_finite() {
             continue;
         }
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = table.columns[c][r];
-        }
-        let predicted = d.formula.eval_row(&row, &[]);
-        if !predicted.is_finite() {
+        // The piece of a formula per category, or of a split, the row
+        // follows.
+        let Some(predicted) = crate::fill::formula_value(table, d, r) else {
             continue;
-        }
+        };
         let error = (predicted - actual).abs();
         exact &= error <= 1e-9 * actual.abs().max(1.0);
         errors.push(error);

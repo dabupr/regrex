@@ -933,7 +933,9 @@ fn exact_text(table: &Table, d: &DerivedColumn, v: f64) -> String {
 
 /// The formula's value on row `r`, as it computes it, or `None` when an
 /// input is missing or no formula covers the row.
-fn formula_value(table: &Table, d: &DerivedColumn, r: usize) -> Option<f64> {
+/// The value `d` gives row `r`: from the piece of its regime, or the
+/// formula of the part of the rows the row is in.
+pub(crate) fn formula_value(table: &Table, d: &DerivedColumn, r: usize) -> Option<f64> {
     let row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
     let formula = match &d.regime {
         Some(regime) => {
