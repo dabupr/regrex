@@ -235,7 +235,7 @@ Returned by `regrex fill FILE --json` instead of the repaired file: one entry pe
 | `breaks`, `breaks_rows` | Cells whose value breaks the formula, and the data rows (from 1) of the first 20. |
 | `replaced` | Cells that broke the formula and were replaced (`--overwrite`). |
 | `ambiguous` | Cells that broke the formula but were left as they are with `--overwrite`: their row breaks other formulas too and the wrong cell cannot be told, or replacing it would break a formula that holds there. Absent when 0. |
-| `column`, `formula` | The column filled, and its formula. A column that no formula gives, but that a formula reads, gets an entry of its own when that formula solved for it filled some of its empty cells (`"formula": "(1 - discount) * units * price"`). |
+| `column`, `formula` | The column filled, and its formula. A column that no formula gives, but that a formula reads, gets an entry of its own when that formula solved for it filled some of its empty cells (`"formula": "(1 - discount) * units * price"`). A flag or a category filled from a rule has the rule as its `formula` (`"F when total < 60; …; A when total >= 90"`). |
 | `skipped` | Why the column was left as it is: confidence below `--min-confidence`, a formula between consecutive rows, constants fitted per run, or values read from text. |
 
 ## Formula syntax

@@ -76,68 +76,90 @@ struct Branch {
     all: Vec<Atom>,
 }
 
-/// Checks `text` on `table`: the rule for column `target` (or the column
-/// before its `=`), with the rows it holds on and those that break it.
-pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<RuleJson, String> {
-    let (named, body) = split_rule(text);
-    let name = named
-        .or(target)
-        .ok_or("give the column the rule sets: `late = yes when delivered > due, else no`")?;
-    let column = find_column(table, name)?;
-    if let (Some(a), Some(b)) = (named, target) {
-        if find_column(table, a)? != find_column(table, b)? {
-            return Err(format!("the rule is for {a}, not for {b}"));
+/// A rule read against a table.
+struct Parsed<'a> {
+    column: usize,
+    body: &'a str,
+    branches: Vec<Branch>,
+    otherwise: Option<String>,
+    inputs: Vec<usize>,
+}
+
+impl<'a> Parsed<'a> {
+    fn new(table: &Table, target: Option<&str>, text: &'a str) -> Result<Self, String> {
+        let (named, body) = split_rule(text);
+        let name = named
+            .or(target)
+            .ok_or("give the column the rule sets: `late = yes when delivered > due, else no`")?;
+        let column = find_column(table, name)?;
+        if let (Some(a), Some(b)) = (named, target) {
+            if find_column(table, a)? != find_column(table, b)? {
+                return Err(format!("the rule is for {a}, not for {b}"));
+            }
         }
-    }
-    let (branches, otherwise) = match body.rsplit_once(", else ") {
-        Some((b, e)) => (b, Some(e.trim().to_string())),
-        None => (body, None),
-    };
-    let mut inputs: Vec<usize> = Vec::new();
-    let branches: Vec<Branch> = branches
-        .split("; ")
-        .map(|b| {
-            let b = b.trim();
-            let b = b.strip_prefix("otherwise ").unwrap_or(b);
-            let (label, cond) = b
-                .split_once(" when ")
-                .ok_or_else(|| format!("`{b}` has no `when`: write `label when condition`"))?;
-            let all = cond
-                .split(" and ")
-                .map(|a| atom(table, a.trim(), &mut inputs))
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(Branch {
-                label: label.trim().to_string(),
-                all,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    let (mut matched, mut checked, mut wrong) = (0usize, 0usize, Vec::new());
-    for r in 0..table.n_rows() {
-        let Some(actual) = value(table, column, r) else {
-            continue;
+        let (list, otherwise) = match body.rsplit_once(", else ") {
+            Some((b, e)) => (b, Some(e.trim().to_string())),
+            None => (body, None),
         };
+        let mut inputs: Vec<usize> = Vec::new();
+        let branches: Vec<Branch> = list
+            .split("; ")
+            .map(|b| {
+                let b = b.trim();
+                let b = b.strip_prefix("otherwise ").unwrap_or(b);
+                let (label, cond) = b
+                    .split_once(" when ")
+                    .ok_or_else(|| format!("`{b}` has no `when`: write `label when condition`"))?;
+                let all = cond
+                    .split(" and ")
+                    .map(|a| atom(table, a.trim(), &mut inputs))
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok(Branch {
+                    label: label.trim().to_string(),
+                    all,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Parsed {
+            column,
+            body: body.trim(),
+            branches,
+            otherwise,
+            inputs,
+        })
+    }
+
+    /// The label the rule gives row `r`, if it gives one.
+    fn said(&self, table: &Table, r: usize) -> Option<&str> {
         // A branch that reads a missing value does not hold, as in a
         // scan: `child when age < 16; otherwise …` goes on to the next
         // branch without the age. Only the `else` needs every value.
-        let mut said: Option<&str> = None;
         let mut unknown = false;
-        for b in &branches {
+        for b in &self.branches {
             match holds_all(table, &b.all, r) {
-                Some(true) => {
-                    said = Some(&b.label);
-                    break;
-                }
+                Some(true) => return Some(&b.label),
                 Some(false) => {}
                 None => unknown = true,
             }
         }
-        if said.is_none() && unknown {
-            continue;
+        if unknown {
+            return None;
         }
-        let Some(said) = said.or(otherwise.as_deref()) else {
-            // No branch holds and there is no `else`: the rule says
-            // nothing about this row.
+        // With no `else` and no branch that holds, the rule says nothing.
+        self.otherwise.as_deref()
+    }
+}
+
+/// Checks `text` on `table`: the rule for column `target` (or the column
+/// before its `=`), with the rows it holds on and those that break it.
+pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<RuleJson, String> {
+    let rule = Parsed::new(table, target, text)?;
+    let (mut matched, mut checked, mut wrong) = (0usize, 0usize, Vec::new());
+    for r in 0..table.n_rows() {
+        let Some(actual) = value(table, rule.column, r) else {
+            continue;
+        };
+        let Some(said) = rule.said(table, r) else {
             continue;
         };
         checked += 1;
@@ -151,9 +173,13 @@ pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<Rul
         return Err("no row has the column and every value the rule reads".into());
     }
     Ok(RuleJson {
-        column: table.names[column].clone(),
-        rule: body.trim().to_string(),
-        inputs: inputs.iter().map(|&i| table.names[i].clone()).collect(),
+        column: table.names[rule.column].clone(),
+        rule: rule.body.to_string(),
+        inputs: rule
+            .inputs
+            .iter()
+            .map(|&i| table.names[i].clone())
+            .collect(),
         matched_rows: matched,
         checked_rows: checked,
         wrong_count: wrong.len(),
@@ -163,6 +189,29 @@ pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<Rul
             .map(|w| w + 1)
             .collect(),
     })
+}
+
+/// The label a rule gives a row (`None` where it gives none), and whether
+/// the row's own value follows it (`None` where the row has none).
+pub type RowLabel = (Option<String>, Option<bool>);
+
+/// What the rule `text` for column `column` gives each row of `table`
+/// (`None` where it gives nothing), and whether each row's own value
+/// follows it (`None` where the row has none): what `fill` writes into
+/// empty cells.
+pub fn labels(
+    table: &Table,
+    column: &str,
+    text: &str,
+) -> Result<Vec<RowLabel>, String> {
+    let rule = Parsed::new(table, Some(column), text)?;
+    Ok((0..table.n_rows())
+        .map(|r| {
+            let said = rule.said(table, r);
+            let follows = value(table, rule.column, r).and_then(|v| said.map(|s| same(&v, s)));
+            (said.map(str::to_string), follows)
+        })
+        .collect())
 }
 
 fn find_column(table: &Table, name: &str) -> Result<usize, String> {

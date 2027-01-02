@@ -53,6 +53,9 @@ const TEXT_SET_KEYS: usize = 10;
 const MIN_ROWS_TWO: usize = 100;
 /// Rows each label must have: with fewer, any column splits them.
 const MIN_CLASS: usize = 5;
+/// Rows a label must have when the others are cut along one column on
+/// every row (grades, with a few A's).
+const MIN_RARE_CLASS: usize = 2;
 /// Rows a rule must be checked on.
 const MIN_ROWS: usize = 20;
 /// Share of the checked rows a rule may break on (cells typed wrong).
@@ -111,7 +114,14 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         for c in y.iter().flatten() {
             counts[*c] += 1;
         }
-        if counts.iter().any(|&c| c < MIN_CLASS) || !in_many_runs(&y, k) {
+        // A grade with a few rows (4 A's of 150) is kept when the labels
+        // are cuts of one column on every row: with three labels or more,
+        // such exact cuts do not come by chance (#611).
+        let rare = counts.iter().any(|&c| c < MIN_CLASS);
+        if rare && (k < 3 || counts.iter().any(|&c| c < MIN_RARE_CLASS) || tiers) {
+            continue;
+        }
+        if !in_many_runs(&y, k, &counts) {
             continue;
         }
         // A column set by this one (adult_male by who) would explain it
@@ -140,6 +150,14 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         if (0..cols.len())
             .any(|c| c != t && (target.category || cols[c].distinct > 2) && ctx.one_to_one(c))
         {
+            continue;
+        }
+        if rare {
+            let rule = (0..cols.len())
+                .filter(|&c| c != t && !excluded.contains(&c) && cols[c].distinct > MAX_KEYS)
+                .filter_map(|c| ctx.thresholds(c, None))
+                .find(|r| r.wrong.is_empty() && r.checked >= MIN_ROWS_TWO);
+            out.extend(rule);
             continue;
         }
         if tiers {
@@ -1019,11 +1037,11 @@ impl Ctx<'_> {
 }
 
 /// Whether each label comes in at least [`MIN_CLASS`] separate runs of
-/// rows. In a log or a table sorted by the label, rows that follow each
+/// rows (a label with fewer rows, in as many runs as it has rows). In a log or a table sorted by the label, rows that follow each
 /// other are alike in every column, so a label in a few long runs is told
 /// apart by many columns by chance (a state that switched once, while the
 /// train was past some point).
-fn in_many_runs(y: &[Option<usize>], k: usize) -> bool {
+fn in_many_runs(y: &[Option<usize>], k: usize, counts: &[usize]) -> bool {
     let mut runs = vec![0usize; k];
     let mut last = None;
     for &v in y.iter().flatten() {
@@ -1032,7 +1050,9 @@ fn in_many_runs(y: &[Option<usize>], k: usize) -> bool {
             last = Some(v);
         }
     }
-    runs.iter().all(|&r| r >= MIN_CLASS)
+    runs.iter()
+        .zip(counts)
+        .all(|(&r, &n)| r >= MIN_CLASS.min(n))
 }
 
 /// Whether column `c` (with few values) is set by column `t` but does not
@@ -1241,6 +1261,65 @@ mod tests {
             "{:?}",
             texts(&t)
         );
+    }
+
+    #[test]
+    fn grades_with_a_few_top_marks() {
+        // 150 students, 4 of them with an A (#611).
+        let mut seed = 17u64;
+        let total: Vec<f64> = (0..150)
+            .map(|i| {
+                if i % 37 == 5 {
+                    91.0 + (i % 7) as f64
+                } else {
+                    (40.0 + 49.0 * lcg(&mut seed)).round()
+                }
+            })
+            .collect();
+        let grade: Vec<f64> = total
+            .iter()
+            .map(|&t| {
+                if t >= 90.0 {
+                    0.0
+                } else if t >= 75.0 {
+                    1.0
+                } else if t >= 60.0 {
+                    2.0
+                } else {
+                    3.0
+                }
+            })
+            .collect();
+        let t = table(
+            &["total", "grade"],
+            vec![total, grade],
+            vec![None, Some(vec!["A", "B", "C", "F"])],
+        );
+        assert!(
+            texts(&t).contains(
+                &"grade = F when total < 60; C when 60 <= total < 75; B when 75 <= total < 90; A when total >= 90"
+                    .to_string()
+            ),
+            "{:?}",
+            texts(&t)
+        );
+        // Labels that are no cuts of the total, with a rare one, say nothing.
+        let mut seed = 3u64;
+        let noise: Vec<f64> = (0..150)
+            .map(|i| {
+                if i % 50 == 7 {
+                    0.0
+                } else {
+                    1.0 + (3.0 * lcg(&mut seed)).floor()
+                }
+            })
+            .collect();
+        let t = table(
+            &["total", "grade"],
+            vec![t.columns[0].clone(), noise],
+            vec![None, Some(vec!["A", "B", "C", "F"])],
+        );
+        assert!(texts(&t).is_empty(), "{:?}", texts(&t));
     }
 
     #[test]

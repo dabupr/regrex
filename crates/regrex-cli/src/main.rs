@@ -154,7 +154,8 @@ enum Command {
     },
     /// Fill the empty cells of the columns computed from others with their
     /// formula, rounded the way the column is written, and find the cells
-    /// that break it. Writes the file as CSV (to `--output`, or to stdout
+    /// that break it. Flags and categories set by a rule (`grade = A when
+    /// total >= 90; …`) are filled from it too. Writes the file as CSV (to `--output`, or to stdout
     /// with the summary on stderr); with `--json`, prints the summary as
     /// JSON instead of the file.
     Fill {
@@ -1060,8 +1061,9 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             let opened = load(&file)?;
             let loaded = &opened.loaded;
-            let derived = match &report {
-                Some(path) => regrex_io::recheck::saved_derived(loaded, &read_report(path)?)?,
+            let saved = report.as_ref().map(|path| read_report(path)).transpose()?;
+            let derived = match &saved {
+                Some(saved) => regrex_io::recheck::saved_derived(loaded, saved)?,
                 None => scan_columns(loaded, &[], &ScanConfig::default(), &|_| {})?.derived,
             };
             let options = regrex_io::fill::FillOptions {
@@ -1069,7 +1071,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 overwrite,
                 min_confidence,
             };
-            let filled = regrex_io::fill::fill(loaded, &derived, options);
+            let mut filled = regrex_io::fill::fill(loaded, &derived, options);
+            let rules = regrex_io::fill::rules_to_fill(loaded, saved.as_ref(), min_confidence);
+            regrex_io::fill::fill_rules(&mut filled, loaded, &rules, options);
             if file.json {
                 println!(
                     "{}",

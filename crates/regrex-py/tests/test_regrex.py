@@ -444,6 +444,19 @@ def test_check_takes_a_rule_as_a_scan_writes_it():
     assert out["matched_rows"] == 4
 
 
+def test_fill_gives_a_category_from_its_rule():
+    # late from delivered and due, with two empty cells (#612).
+    due = [(i * 7) % 29 + 1 for i in range(120)]
+    done = [d + (i * 3) % 11 - 5 for i, d in enumerate(due)]
+    late = ["yes" if e > d else "no" for d, e in zip(due, done)]
+    late[5] = None
+    late[9] = None
+    out = regrex.fill({"due": due, "delivered": done, "late": late})
+    filled = out["data"]["late"]
+    assert filled[5] == ("yes" if done[5] > due[5] else "no")
+    assert filled[9] == ("yes" if done[9] > due[9] else "no")
+
+
 def test_evaluate_takes_a_formula_with_its_column():
     # `total = qty * price`, as a scan writes it (#606).
     data = {"qty": [3, 2], "price": [1.5, 4.0]}

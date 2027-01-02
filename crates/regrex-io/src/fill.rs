@@ -420,6 +420,120 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
     }
 }
 
+/// The rules of a saved report (its `rules`, as `(column, rule)`), or,
+/// with none, those found in `loaded`: what [`fill_rules`] fills from.
+/// Only rules that hold on every row, unless `min_confidence` is
+/// doubtful.
+pub fn rules_to_fill(
+    loaded: &Loaded,
+    saved: Option<&serde_json::Value>,
+    min_confidence: Confidence,
+) -> Vec<(String, String)> {
+    let any = min_confidence == Confidence::Doubtful;
+    match saved {
+        Some(saved) => saved["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| any || r["wrong_count"].as_u64().unwrap_or(0) == 0)
+            .filter_map(|r| {
+                Some((
+                    r["column"].as_str()?.to_string(),
+                    r["rule"].as_str()?.to_string(),
+                ))
+            })
+            .collect(),
+        None => crate::report::RuleJson::all(&loaded.table)
+            .into_iter()
+            .filter(|r| any || r.wrong_count == 0)
+            .map(|r| (r.column, r.rule))
+            .collect(),
+    }
+}
+
+/// Fills the empty cells of columns set by a rule (`grade = A when total >=
+/// 90; …`), after [`fill`] filled the formulas, so that a filled `total`
+/// gives its grade (#612). Cells that break a rule are counted, not
+/// replaced.
+pub fn fill_rules(
+    filled: &mut Filled,
+    loaded: &Loaded,
+    rules: &[(String, String)],
+    options: FillOptions,
+) {
+    if rules.is_empty() {
+        return;
+    }
+    let width = loaded.header.len();
+    // The table as filled: read again when a formula filled cells.
+    let reread = filled
+        .columns
+        .iter()
+        .any(|c| c.filled + c.replaced > 0)
+        .then(|| {
+            let rows: Vec<Vec<String>> = filled
+                .rows
+                .iter()
+                .map(|r| r.iter().take(width).cloned().collect())
+                .collect();
+            crate::load_rows(loaded.header.clone(), rows).ok()
+        });
+    let table = match reread.flatten() {
+        Some(l) if l.table.n_rows() == loaded.table.n_rows() => l.table,
+        _ => loaded.table.clone(),
+    };
+    for (column, rule) in rules {
+        let Some(position) = loaded.header_position(column) else {
+            continue;
+        };
+        let Ok(labels) = crate::rule_check::labels(&table, column, rule) else {
+            continue;
+        };
+        let mut report = FillColumn {
+            column: column.clone(),
+            formula: rule.clone(),
+            filled: 0,
+            breaks: 0,
+            breaks_rows: Vec::new(),
+            replaced: 0,
+            ambiguous: 0,
+            skipped: None,
+        };
+        let mut flags = vec![String::new(); filled.rows.len()];
+        for (r, (said, follows)) in labels.into_iter().enumerate() {
+            if r >= filled.rows.len() || filled.rows_left_as_they_are.contains(&(r + 1)) {
+                continue;
+            }
+            let empty = filled.rows[r]
+                .get(position)
+                .is_none_or(|c| crate::cells::is_missing(c));
+            match (said, follows) {
+                (Some(label), None) if empty => {
+                    set(&mut filled.rows[r], position, label);
+                    report.filled += 1;
+                    flags[r] = "filled".into();
+                }
+                (_, Some(false)) => {
+                    report.breaks += 1;
+                    if report.breaks_rows.len() < MAX_ROWS {
+                        report.breaks_rows.push(r + 1);
+                    }
+                    flags[r] = "breaks".into();
+                }
+                (_, Some(true)) => flags[r] = "ok".into(),
+                _ => {}
+            }
+        }
+        if options.flag {
+            filled.header.push(format!("{column}_regrex"));
+            for (row, flag) in filled.rows.iter_mut().zip(flags) {
+                row.push(flag);
+            }
+        }
+        filled.columns.push(report);
+    }
+}
+
 /// The lines of the file that the table leaves out, which the filled file
 /// doesn't have either.
 fn not_written(loaded: &Loaded) -> Vec<String> {

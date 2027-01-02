@@ -1165,6 +1165,43 @@ fn a_rule_from_a_scan_is_found_and_checked() {
 }
 
 #[test]
+fn fill_gives_a_grade_from_its_rule() {
+    // grade from total, after total is filled from its formula (#612).
+    let dir = std::env::temp_dir().join("regrex-grades");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("grades.csv");
+    let mut text = String::from("hw,exam,total,grade\n");
+    for i in 0..150u32 {
+        let hw = 40 + i * 7 % 61;
+        let exam = 35 + i * 13 % 66;
+        let total = (f64::from(hw) + f64::from(exam)) / 2.0;
+        let grade = match total {
+            t if t >= 80.0 => "A",
+            t if t >= 65.0 => "B",
+            t if t >= 50.0 => "C",
+            _ => "F",
+        };
+        match i {
+            10 => text.push_str(&format!("{hw},{exam},,\n")),
+            20 => text.push_str(&format!("{hw},{exam},{total:.1},\n")),
+            _ => text.push_str(&format!("{hw},{exam},{total:.1},{grade}\n")),
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let out = dir.join("filled.csv");
+    let (ok, stdout, stderr) =
+        regrex(&["fill", path.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("grade = "), "{stdout}");
+    assert!(stdout.contains(": 2 filled"), "{stdout}");
+    let filled = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = filled.lines().collect();
+    // Row 11 has neither total nor grade: both are filled.
+    assert!(!lines[11].ends_with(','), "{}", lines[11]);
+    assert!(!lines[21].ends_with(','), "{}", lines[21]);
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).

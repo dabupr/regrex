@@ -640,7 +640,7 @@ fn tools() -> Value {
         {
             "name": "fill_table",
             "title": "Fill the gaps of computed columns",
-            "description": "Fills the empty cells of the columns computed from others with their formula, written the way the column writes its values (decimals, or a rounding rule such as truncated to cents), and finds the cells that break it, as regrex fill. Writes no file: returns columns (for each formula: filled, breaks with breaks_rows, replaced, ambiguous, or skipped with the reason) and changes (row from 1, column, status filled or replaced, before, after), so the caller can apply them. Only formulas at least min_confidence change cells. Formulas come from a scan, or from a saved report (report or report_path) to skip it.",
+            "description": "Fills the empty cells of the columns computed from others with their formula, written the way the column writes its values (decimals, or a rounding rule such as truncated to cents), and finds the cells that break it, as regrex fill. Flags and categories set by a rule that holds on every row (grade = A when total >= 90; ...) are filled from the rule too, after the formulas. Writes no file: returns columns (for each formula: filled, breaks with breaks_rows, replaced, ambiguous, or skipped with the reason) and changes (row from 1, column, status filled or replaced, before, after), so the caller can apply them. Only formulas at least min_confidence change cells. Formulas come from a scan, or from a saved report (report or report_path) to skip it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -976,17 +976,22 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             }
             let (_, opened) = load(args, access)?;
             let loaded = &opened.loaded;
-            let derived = match (report, report_path) {
-                (Some(saved), _) => regrex_io::recheck::saved_derived(loaded, saved)?,
+            let saved: Option<Value> = match (report, report_path) {
+                (Some(saved), _) => Some(saved.clone()),
                 (None, Some(saved)) => {
                     let saved = access.check(Path::new(&saved))?;
                     let text = std::fs::read_to_string(&saved)
                         .map_err(|e| format!("cannot read {}: {e}", saved.display()))?;
-                    let value: Value = serde_json::from_str(&text)
-                        .map_err(|e| format!("{} is not JSON: {e}", saved.display()))?;
-                    regrex_io::recheck::saved_derived(loaded, &value)?
+                    Some(
+                        serde_json::from_str(&text)
+                            .map_err(|e| format!("{} is not JSON: {e}", saved.display()))?,
+                    )
                 }
-                (None, None) => {
+                (None, None) => None,
+            };
+            let derived = match &saved {
+                Some(saved) => regrex_io::recheck::saved_derived(loaded, saved)?,
+                None => {
                     let mut config = regrex_core::ScanConfig::default();
                     config.search.stop = call.stop.clone();
                     let found = scan_columns(loaded, &[], &config, &|_| {})?;
@@ -1001,7 +1006,9 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 overwrite,
                 min_confidence,
             };
-            let filled = regrex_io::fill::fill(loaded, &derived, options);
+            let mut filled = regrex_io::fill::fill(loaded, &derived, options);
+            let rules = regrex_io::fill::rules_to_fill(loaded, saved.as_ref(), min_confidence);
+            regrex_io::fill::fill_rules(&mut filled, loaded, &rules, options);
             Ok(filled.to_json_value(loaded, max_changes))
         }
         "check_units" => check_units(args),
