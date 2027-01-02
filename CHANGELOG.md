@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A formula that takes the larger or smaller of two parts gets no library name: overtime pay, `max(hours * rate, 1.5 * rate * (hours - 13.3333333))`, was called "Gross pay (hours × rate)" ([#605](https://github.com/dabupr/regrex/issues/605)).
+- Python: `regrex.evaluate(df, "total = qty * price")` computes the formula after the `=`, as a scan writes it, instead of failing on the `=` ([#606](https://github.com/dabupr/regrex/issues/606)).
 - A copy of a column in other units (`kelvin = celsius + 273.15`) is looked up in the library like any formula: `kelvin: known formula: Celsius to kelvin` in the report, `known` in the JSON ([#583](https://github.com/dabupr/regrex/issues/583)).
 - Python: a column of durations that are all whole days (`end - start` of two dates, polars `pl.duration(days=...)`) is read as days, as `7 days` in a file, not as minutes (`dur = 1440 * days`) ([#591](https://github.com/dabupr/regrex/issues/591)).
 - The larger or smaller of two formulas is found: when a second formula fits the rows that break the main one and no column tells them apart, `max` and `min` of the two are checked on every row. A courier's billable weight is now `billable_kg = max(weight_kg, 0.0002 * volume_cm3)   60/60 rows`, where the scan found nothing; and a gap `a - b` on 229 of 240 rows with `b - a` on the others is `gap = abs(a - b)   240/240 rows` ([#595](https://github.com/dabupr/regrex/issues/595)).

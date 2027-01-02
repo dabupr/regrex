@@ -430,6 +430,12 @@ def test_durations_of_whole_days_are_days():
     assert found.get("dur") == "days", found
 
 
+def test_evaluate_takes_a_formula_with_its_column():
+    # `total = qty * price`, as a scan writes it (#606).
+    data = {"qty": [3, 2], "price": [1.5, 4.0]}
+    assert regrex.evaluate(data, "total = qty * price") == [4.5, 8.0]
+
+
 def test_pandas_durations_are_minutes():
     # A Timedelta column was left out (#513).
     pd = pytest.importorskip("pandas")

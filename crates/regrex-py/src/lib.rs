@@ -250,7 +250,10 @@ fn evaluate(
         return Err(value_error("names and columns must have the same length"));
     }
     let vars: Vec<&str> = names.iter().map(String::as_str).collect();
-    let expr = parse_expr(&formula, &vars).map_err(value_error)?;
+    // `total = qty * price`, as `check` and a scan write it, is the formula
+    // after the `=` (#606).
+    let (_, formula) = regrex_io::own_formula::split_target(&formula);
+    let expr = parse_expr(formula, &vars).map_err(value_error)?;
     let rows = columns.first().map_or(0, Vec::len);
     if columns.iter().any(|c| c.len() != rows) {
         return Err(value_error("every column must have the same length"));
