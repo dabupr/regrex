@@ -252,6 +252,20 @@ pub fn export_on(
         .collect()
 }
 
+/// The `export` field of a checked formula or rule (MCP `check_formula`):
+/// `language`, `code` and `columns`, as [`to_json`] gives them.
+pub fn checked_to_json(
+    exported: &[Exported],
+    target: Target,
+    table_name: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "language": target.name(),
+        "code": render(exported, target, table_name),
+        "columns": exported,
+    })
+}
+
 /// The `export` field of a JSON report: `language`, `code` (from
 /// [`render`]) and `columns` (each [`Exported`]).
 pub fn to_json(

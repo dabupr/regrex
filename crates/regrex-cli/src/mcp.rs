@@ -618,6 +618,7 @@ fn tools() -> Value {
                     "target": { "type": "string", "description": "The column the formula should compute (not needed when the formula starts with it, as in \"vat = 0.21 * net\")." },
                     "formula": { "type": "string", "description": "Formula over column names, such as \"0.21 * net\" or \"vat = 0.21 * net\", a shape with constants to fit, such as \"a * x^b\", or a rule, such as \"band = low when income < 20000; high when income >= 20000\"." },
                     "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data: a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding." },
+                    "export": { "type": "string", "enum": ["sql", "python", "excel"], "description": "Also write the formula or rule checked, with its fitted constants, as code in export (language, code, columns), as scan_dataset does." },
                 })),
                 "required": ["path", "formula"],
             },
@@ -921,14 +922,29 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
         }
         "fit_values" => fit_values(args, call),
         "check_formula" => {
-            let (_, opened) = load(args, access)?;
-            let table = &opened.loaded.table;
+            let export = optional_string(args, "export")?
+                .map(|t| regrex_io::export::Target::parse(&t))
+                .transpose()?;
+            let (path, opened) = load(args, access)?;
+            let loaded = &opened.loaded;
+            let table = &loaded.table;
+            let table_name = match optional_string(args, "sheet")? {
+                Some(sheet) => sheet,
+                None => PathBuf::from(&path)
+                    .file_stem()
+                    .map_or("data".to_string(), |s| s.to_string_lossy().into_owned()),
+            };
             let target = optional_string(args, "target")?;
             let formula = string(args, "formula")?;
             if regrex_io::rule_check::is_rule(&formula) {
                 // `late = yes when delivered > due, else no` (#610).
                 let rule = regrex_io::rule_check::check_rule(table, target.as_deref(), &formula)?;
-                return to_value(&rule);
+                let mut value = to_value(&rule)?;
+                if let Some(t) = export {
+                    let code = regrex_io::export::export_rules(loaded, table, &[rule], t);
+                    value["export"] = regrex_io::export::checked_to_json(&code, t, &table_name);
+                }
+                return Ok(value);
             }
             let own = regrex_io::own_formula::parse_own_formula(
                 &table.names,
@@ -938,7 +954,12 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             let tolerance = number(args, "tolerance")?;
             let config =
                 crate::scan_config(regrex_core::Depth::Normal, 0.9, None, tolerance, None)?;
-            let (_, value) = regrex_io::own_formula::check_own_formula(table, &own, &config)?;
+            let (found, mut value) =
+                regrex_io::own_formula::check_own_formula(table, &own, &config)?;
+            if let Some(t) = export {
+                let code = regrex_io::export::export_on(loaded, table, &[found], t);
+                value["export"] = regrex_io::export::checked_to_json(&code, t, &table_name);
+            }
             Ok(value)
         }
         "check_report" => {
@@ -1983,6 +2004,13 @@ mod tests {
             json!({ "path": path.to_str().unwrap(), "formulas": ["vat = 0.5 * net"] }),
         );
         assert_eq!(r["isError"], true, "{r}");
+        // check_formula writes the formula checked as code (#645).
+        let r = call(
+            "check_formula",
+            json!({ "path": path.to_str().unwrap(), "formula": "vat = rate * net", "export": "sql" }),
+        );
+        let code = r["structuredContent"]["export"]["columns"][0]["code"].clone();
+        assert_eq!(code, r#"ROUND(0.21 * "net", 2)"#, "{r}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

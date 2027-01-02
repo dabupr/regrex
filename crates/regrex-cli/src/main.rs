@@ -151,6 +151,10 @@ enum Command {
         /// rounding. Up to 0.5.
         #[arg(long)]
         tolerance: Option<f64>,
+        /// Print the formula (or rule) checked as code instead: `sql`,
+        /// `python` or `excel`, as `scan --export` writes it.
+        #[arg(long, value_name = "LANGUAGE", value_parser = regrex_io::export::Target::parse, conflicts_with_all = ["report", "json"])]
+        export: Option<regrex_io::export::Target>,
     },
     /// Fill the empty cells of the columns computed from others with their
     /// formula, rounded the way the column is written, and find the cells
@@ -957,6 +961,7 @@ fn run(cli: Cli) -> Result<(), String> {
             formula: Some(formula),
             target,
             tolerance,
+            export,
         } => {
             let opened = load(&file)?;
             let loaded = &opened.loaded;
@@ -965,6 +970,19 @@ fn run(cli: Cli) -> Result<(), String> {
                 // due, else no` (#610).
                 let rule =
                     regrex_io::rule_check::check_rule(&loaded.table, target.as_deref(), &formula)?;
+                if let Some(t) = export {
+                    let code = regrex_io::export::export_rules(
+                        loaded,
+                        &loaded.table,
+                        std::slice::from_ref(&rule),
+                        t,
+                    );
+                    print!(
+                        "{}",
+                        regrex_io::export::render(&code, t, &table_name(&file))
+                    );
+                    return Ok(());
+                }
                 if file.json {
                     println!(
                         "{}",
@@ -1010,6 +1028,19 @@ fn run(cli: Cli) -> Result<(), String> {
             let config = scan_config(Depth::Normal, 0.9, None, tolerance, None)?;
             let (found, value) =
                 regrex_io::own_formula::check_own_formula(&loaded.table, &own, &config)?;
+            if let Some(t) = export {
+                let code = regrex_io::export::export_on(
+                    loaded,
+                    &loaded.table,
+                    std::slice::from_ref(&found),
+                    t,
+                );
+                print!(
+                    "{}",
+                    regrex_io::export::render(&code, t, &table_name(&file))
+                );
+                return Ok(());
+            }
             if file.json {
                 println!(
                     "{}",

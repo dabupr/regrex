@@ -1558,6 +1558,28 @@ fn fill_from_formulas_and_rules_given() {
     let done = 7 + (6 % 5) - 2;
     assert_eq!(lines[7], format!("52,10.92,7,{done},no"), "{stdout}");
     assert!(stderr.contains("vat = 0.21 * net: 1 filled"), "{stderr}");
+    // check --export writes the formula checked, with its fitted
+    // constant, and the rule, as code (#645).
+    let (ok, stdout, stderr) = regrex(&[
+        "check",
+        file,
+        "--formula",
+        "vat = rate * net",
+        "--export",
+        "sql",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains(r#"ROUND(0.21 * "net", 2) AS "vat_regrex""#),
+        "{stdout}"
+    );
+    let rule = "late = yes when delivered > due, else no";
+    let (ok, stdout, stderr) = regrex(&["check", file, "--formula", rule, "--export", "excel"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains(r#"late: =IF(D2 > C2, "yes", "no")"#),
+        "{stdout}"
+    );
     // A formula that does not hold, or with a constant to fit, is refused.
     let (ok, _, stderr) = regrex(&["fill", file, "--formula", "vat = 0.3 * net"]);
     assert!(!ok && stderr.contains("too few to fill from"), "{stderr}");
