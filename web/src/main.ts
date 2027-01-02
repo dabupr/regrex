@@ -760,7 +760,12 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
   for (const x of ["x", "X"]) {
     if (!column.has(x)) t = t.replace(new RegExp(`(?<=[\\w.)])\\s+${x}\\s+(?=[\\w.(])`, "g"), " * ");
   }
-  t = t.replace(/\b([A-Za-z]+)(?=\s*\()/g, (name) => (column.has(name) ? name : name.toLowerCase()));
+  t = t.replace(/\b([A-Za-z][A-Za-z0-9]*)(?=\s*\()/g, (name) => (column.has(name) ? name : name.toLowerCase()));
+  // Spreadsheet names of functions Regrex writes otherwise.
+  t = t
+    .replace(/\blog10\s*\(/g, "(1 / log(10)) * log(")
+    .replace(/\bln\s*\(/g, "log(")
+    .replace(/\bpi\s*\(\s*\)/g, String(Math.PI));
   const round = /^round\s*\((.*),\s*-?\d+\s*\)$/.exec(t);
   if (round) t = round[1].trim();
   return t.replace(/\u0000(\d+)\u0000/g, (_, i: string) => kept[Number(i)]);

@@ -522,3 +522,18 @@ test("own formula: names with brackets and %, and cells of a spreadsheet formula
   await expect(page.locator("#own-result")).toContainText("Read as Gross pay-Tax (15%)");
   await expect(page.locator("#own-result")).toContainText("all 12 rows");
 });
+
+test("own formula: LOG10, LN and PI() as a spreadsheet writes them", async ({ page }) => {
+  await page.goto("./");
+  const rows = [2, 5, 10, 30, 75, 120, 400, 950].map((x) => `${x},${Math.log10(x).toFixed(4)},${(Math.PI * x * x).toFixed(2)}`);
+  await open(page, "lg.csv", `x,lg,area\n${rows.join("\n")}\n`);
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("lg");
+  await page.locator("#own-formula").fill("LOG10(x)");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("all 8 rows");
+  await page.locator("#own-column").selectOption("area");
+  await page.locator("#own-formula").fill("=PI()*A2^2");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("all 8 rows");
+});
