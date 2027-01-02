@@ -63,8 +63,8 @@ test("your own formula can be written as in a spreadsheet", async ({ page }) => 
   await expect(own).toContainText("Read as price * quantity.");
   await check("vat", "ROUND(net * 21%, 2)");
   await expect(own.locator("article")).toContainText("vat = net * 0.21");
-  await check("vat", "sum(net)");
-  await expect(page.locator("#own-error")).toContainText('unknown function "sum"');
+  await check("vat", "median(net)");
+  await expect(page.locator("#own-error")).toContainText('unknown function "median"');
   await expect(page.locator("#own-error")).toContainText("sqrt, exp, log");
 });
 
