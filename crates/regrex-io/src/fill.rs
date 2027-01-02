@@ -646,13 +646,25 @@ pub fn report_of(loaded: &Loaded, formulas: &[String]) -> Result<serde_json::Val
         }
         let column = &table.names[own.target];
         let formula = crate::own_formula::split_target(text).1;
-        let one = serde_json::json!({ "derived": [{ "column": column, "formula": formula }] });
+        // `0.21 * net, truncated to 2 decimals`: the rounding as a saved
+        // report keeps it; a margin (`, within 0.01`) is left out (#660).
+        let (plain, margin) = crate::own_formula::without_scan_suffix(formula);
+        let item = match formula
+            .strip_prefix(plain)
+            .map(|r| r.trim_start_matches(',').trim())
+        {
+            Some(r) if !r.is_empty() && margin.is_none() => {
+                serde_json::json!({ "column": column, "formula": formula, "rounding": r })
+            }
+            _ => serde_json::json!({ "column": column, "formula": plain }),
+        };
+        let one = serde_json::json!({ "derived": [item.clone()] });
         if crate::recheck::saved_derived(loaded, &one).map_or(true, |d| d.is_empty()) {
             return Err(format!(
                 "`{text}` holds on fewer than half the rows of {column}, too few to fill from (see `regrex check --formula`)"
             ));
         }
-        derived.push(serde_json::json!({ "column": column, "formula": formula }));
+        derived.push(item);
     }
     Ok(serde_json::json!({ "derived": derived, "rules": rules }))
 }

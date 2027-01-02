@@ -30,7 +30,7 @@ pub struct OwnFormula {
 /// `text` without the rounding or margin a scan writes after a formula
 /// (`, rounded to 2 decimals`, `, truncated to cents`, `, in steps of
 /// 0.05`, `, within 0.01`), and the margin when there was one.
-fn without_scan_suffix(text: &str) -> (&str, Option<&str>) {
+pub(crate) fn without_scan_suffix(text: &str) -> (&str, Option<&str>) {
     let Some((formula, last)) = text.rsplit_once(',') else {
         return (text, None);
     };

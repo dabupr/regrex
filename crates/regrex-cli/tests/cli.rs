@@ -1558,6 +1558,10 @@ fn fill_from_formulas_and_rules_given() {
     let done = 7 + (6 % 5) - 2;
     assert_eq!(lines[7], format!("52,10.92,7,{done},no"), "{stdout}");
     assert!(stderr.contains("vat = 0.21 * net: 1 filled"), "{stderr}");
+    // As the scan prints it, rounding and all (#660).
+    let given = "vat = 0.21 * net, rounded to 2 decimals";
+    let (ok, _, stderr) = regrex(&["fill", file, "--formula", given]);
+    assert!(ok && stderr.contains(": 1 filled"), "{stderr}");
     // check --export writes the formula checked, with its fitted
     // constant, and the rule, as code (#645).
     let (ok, stdout, stderr) = regrex(&[
