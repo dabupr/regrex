@@ -1182,7 +1182,18 @@ def check(
     Returns the ``formula`` with its constants, ``matched_rows``,
     ``checked_rows`` and the ``exception_rows`` (counted from 1) with a
     diagnosis of each in ``exceptions``.
+
+    A rule as :func:`scan` gives it for a flag or a category, such as
+    ``check(df, "late = yes when delivered > due, else no")``, is checked
+    too: the result has the ``rule``, ``matched_rows``, ``checked_rows``
+    and the ``wrong_rows`` (from 1) that break it.
     """
+    text = column if formula is None else formula
+    if " when " in text and _native.is_rule(text):
+        # A rule as a scan writes it (#610).
+        header, rows = _all_text(data)
+        target = None if formula is None else column
+        return json.loads(_native.check_rule_rows_json(header, rows, target, text))
     data = _table(data)
     if formula is None:
         column, sep, formula = column.partition("=")

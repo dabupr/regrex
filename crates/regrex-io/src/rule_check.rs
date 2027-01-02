@@ -1,0 +1,456 @@
+//! Checking a rule as a scan writes it: `late = yes when delivered > due,
+//! else no`, `band = low when income < 20000; mid when 20000 <= income <
+//! 50000; high when income >= 50000`, `alone = 1 when sibsp = 0 and parch
+//! = 0, else 0` (#610).
+//!
+//! The branches are tried in order and the first whose condition holds
+//! gives the label (`otherwise` before a branch says the same). A row is
+//! checked when the column is known and a branch holds, or every value the
+//! rule reads is known.
+
+use regrex_core::parse::parse_expr;
+use regrex_core::Table;
+
+use crate::report::RuleJson;
+
+/// Whether `text` (after an optional `column =`) is a rule rather than a
+/// formula: it has `label when condition`.
+pub fn is_rule(text: &str) -> bool {
+    split_rule(text).1.contains(" when ")
+}
+
+/// `late = yes when …` as `(Some("late"), "yes when …")`: the column is
+/// before the first `=` when no `when` comes before it.
+fn split_rule(text: &str) -> (Option<&str>, &str) {
+    let b = text.as_bytes();
+    for i in 0..b.len() {
+        let before = i.checked_sub(1).map(|j| b[j]);
+        if b[i] == b'='
+            && !matches!(before, Some(b'<' | b'>' | b'!' | b'='))
+            && b.get(i + 1) != Some(&b'=')
+        {
+            let left = &text[..i];
+            if left.contains(" when ") || left.trim().is_empty() {
+                break;
+            }
+            return (Some(left.trim()), text[i + 1..].trim());
+        }
+    }
+    (None, text.trim())
+}
+
+/// One side of a comparison.
+enum Operand {
+    Column(usize),
+    Number(f64),
+    Formula(Vec<f64>),
+    Text(String),
+}
+
+/// A value on one row.
+#[derive(PartialEq)]
+enum Value<'a> {
+    Number(f64),
+    Text(&'a str),
+}
+
+#[derive(Clone, Copy)]
+enum Cmp {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+enum Atom {
+    /// `a < b`, or `a <= b < c` (two comparisons of the middle one).
+    Compare(Vec<Operand>, Vec<Cmp>),
+    /// `x in {a, b}` (`negated`: `not in`).
+    In(Operand, Vec<String>, bool),
+}
+
+struct Branch {
+    label: String,
+    all: Vec<Atom>,
+}
+
+/// Checks `text` on `table`: the rule for column `target` (or the column
+/// before its `=`), with the rows it holds on and those that break it.
+pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<RuleJson, String> {
+    let (named, body) = split_rule(text);
+    let name = named
+        .or(target)
+        .ok_or("give the column the rule sets: `late = yes when delivered > due, else no`")?;
+    let column = find_column(table, name)?;
+    if let (Some(a), Some(b)) = (named, target) {
+        if find_column(table, a)? != find_column(table, b)? {
+            return Err(format!("the rule is for {a}, not for {b}"));
+        }
+    }
+    let (branches, otherwise) = match body.rsplit_once(", else ") {
+        Some((b, e)) => (b, Some(e.trim().to_string())),
+        None => (body, None),
+    };
+    let mut inputs: Vec<usize> = Vec::new();
+    let branches: Vec<Branch> = branches
+        .split("; ")
+        .map(|b| {
+            let b = b.trim();
+            let b = b.strip_prefix("otherwise ").unwrap_or(b);
+            let (label, cond) = b
+                .split_once(" when ")
+                .ok_or_else(|| format!("`{b}` has no `when`: write `label when condition`"))?;
+            let all = cond
+                .split(" and ")
+                .map(|a| atom(table, a.trim(), &mut inputs))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Branch {
+                label: label.trim().to_string(),
+                all,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let (mut matched, mut checked, mut wrong) = (0usize, 0usize, Vec::new());
+    for r in 0..table.n_rows() {
+        let Some(actual) = value(table, column, r) else {
+            continue;
+        };
+        // A branch that reads a missing value does not hold, as in a
+        // scan: `child when age < 16; otherwise …` goes on to the next
+        // branch without the age. Only the `else` needs every value.
+        let mut said: Option<&str> = None;
+        let mut unknown = false;
+        for b in &branches {
+            match holds_all(table, &b.all, r) {
+                Some(true) => {
+                    said = Some(&b.label);
+                    break;
+                }
+                Some(false) => {}
+                None => unknown = true,
+            }
+        }
+        if said.is_none() && unknown {
+            continue;
+        }
+        let Some(said) = said.or(otherwise.as_deref()) else {
+            // No branch holds and there is no `else`: the rule says
+            // nothing about this row.
+            continue;
+        };
+        checked += 1;
+        if same(&actual, said) {
+            matched += 1;
+        } else {
+            wrong.push(r);
+        }
+    }
+    if checked == 0 {
+        return Err("no row has the column and every value the rule reads".into());
+    }
+    Ok(RuleJson {
+        column: table.names[column].clone(),
+        rule: body.trim().to_string(),
+        inputs: inputs.iter().map(|&i| table.names[i].clone()).collect(),
+        matched_rows: matched,
+        checked_rows: checked,
+        wrong_count: wrong.len(),
+        wrong_rows: wrong
+            .iter()
+            .take(crate::agent::MAX_ROWS)
+            .map(|w| w + 1)
+            .collect(),
+    })
+}
+
+fn find_column(table: &Table, name: &str) -> Result<usize, String> {
+    let name = name.trim().trim_matches('`');
+    if let Some(i) = table.names.iter().position(|n| n == name) {
+        return Ok(i);
+    }
+    if let Some(i) = table
+        .names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Ok(i);
+    }
+    let hint = crate::own_formula::likely_column(name, &table.names)
+        .map(|c| format!(" (did you mean {c}?)"))
+        .unwrap_or_default();
+    Err(format!(
+        "no column named \"{name}\"{hint}. Columns: {}",
+        table.names.join(", ")
+    ))
+}
+
+fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, String> {
+    for (word, negated) in [(" not in ", true), (" in ", false)] {
+        if let Some((left, set)) = text.split_once(word) {
+            let set = set.trim();
+            if let Some(list) = set.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                let values = list.split(',').map(|v| v.trim().to_string()).collect();
+                let left = operand(table, left.trim(), inputs)?;
+                return Ok(Atom::In(left, values, negated));
+            }
+        }
+    }
+    let (parts, cmps) = split_comparisons(text);
+    if cmps.is_empty() || cmps.len() > 2 {
+        return Err(format!(
+            "`{text}` is not a condition: compare with <, <=, >, >=, = or !="
+        ));
+    }
+    let parts = parts
+        .iter()
+        .map(|p| operand(table, p.trim(), inputs))
+        .collect::<Result<_, String>>()?;
+    Ok(Atom::Compare(parts, cmps))
+}
+
+/// `a <= x < b` as `["a", "x", "b"]` and `[Le, Lt]`, outside brackets.
+fn split_comparisons(text: &str) -> (Vec<&str>, Vec<Cmp>) {
+    let bytes = text.as_bytes();
+    let (mut parts, mut cmps) = (Vec::new(), Vec::new());
+    let (mut depth, mut quoted, mut start, mut i) = (0i32, false, 0usize, 0usize);
+    while i < bytes.len() {
+        let c = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        match c {
+            b'`' => quoted = !quoted,
+            b'(' if !quoted => depth += 1,
+            b')' if !quoted => depth -= 1,
+            b'<' | b'>' | b'=' | b'!' if !quoted && depth == 0 => {
+                let (cmp, len) = match (c, next) {
+                    (b'<', Some(b'=')) => (Cmp::Le, 2),
+                    (b'>', Some(b'=')) => (Cmp::Ge, 2),
+                    (b'!', Some(b'=')) => (Cmp::Ne, 2),
+                    (b'=', Some(b'=')) => (Cmp::Eq, 2),
+                    (b'<', _) => (Cmp::Lt, 1),
+                    (b'>', _) => (Cmp::Gt, 1),
+                    (b'=', _) => (Cmp::Eq, 1),
+                    _ => {
+                        i += 1;
+                        continue;
+                    }
+                };
+                parts.push(&text[start..i]);
+                cmps.push(cmp);
+                i += len;
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&text[start..]);
+    (parts, cmps)
+}
+
+fn operand(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Operand, String> {
+    let bare = text.trim_matches('`');
+    let column = table.names.iter().position(|n| n == bare).or_else(|| {
+        table
+            .names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(bare))
+    });
+    if let Some(c) = column {
+        if !inputs.contains(&c) {
+            inputs.push(c);
+        }
+        return Ok(Operand::Column(c));
+    }
+    if let Ok(v) = bare.replace('_', "").parse::<f64>() {
+        return Ok(Operand::Number(v));
+    }
+    let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
+    if let Ok(e) = parse_expr(text, &names) {
+        let vars = e.vars();
+        if !vars.is_empty() {
+            for c in vars {
+                if !inputs.contains(&c) {
+                    inputs.push(c);
+                }
+            }
+            return Ok(Operand::Formula(e.eval(
+                &table.columns,
+                &[],
+                table.n_rows(),
+            )));
+        }
+        // A formula of numbers alone, such as `1/2`.
+        let v = e.eval(&table.columns, &[], 1);
+        if let Some(v) = v.first().filter(|v| v.is_finite()) {
+            return Ok(Operand::Number(*v));
+        }
+    }
+    Ok(Operand::Text(bare.to_string()))
+}
+
+fn value(table: &Table, c: usize, r: usize) -> Option<Value<'_>> {
+    let v = table.columns[c][r];
+    if !v.is_finite() {
+        return None;
+    }
+    Some(match table.label(c, v) {
+        Some(l) => Value::Text(l),
+        None if table.labels.get(c).is_some_and(Option::is_some) => return None,
+        None => Value::Number(v),
+    })
+}
+
+fn at<'a>(table: &'a Table, o: &'a Operand, r: usize) -> Option<Value<'a>> {
+    match o {
+        Operand::Column(c) => value(table, *c, r),
+        Operand::Number(v) => Some(Value::Number(*v)),
+        Operand::Formula(v) => v[r].is_finite().then_some(Value::Number(v[r])),
+        Operand::Text(t) => Some(Value::Text(t)),
+    }
+}
+
+fn number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(x) => Some(*x),
+        Value::Text(t) => t.trim().parse().ok(),
+    }
+}
+
+/// Whether a value is the label `said`: the same text, or the same number
+/// (`1` and `1.0`, `true` and `1`).
+fn same(v: &Value, said: &str) -> bool {
+    let truth = |s: &str| match s.to_ascii_lowercase().as_str() {
+        "true" | "yes" => Some(1.0),
+        "false" | "no" => Some(0.0),
+        _ => None,
+    };
+    match v {
+        Value::Text(t) => t.trim() == said || t.trim().eq_ignore_ascii_case(said),
+        Value::Number(x) => said
+            .parse::<f64>()
+            .ok()
+            .or_else(|| truth(said))
+            .is_some_and(|s| (s - x).abs() <= 1e-9 * s.abs().max(1.0)),
+    }
+}
+
+fn equal(a: &Value, b: &Value) -> bool {
+    match (number(a), number(b)) {
+        (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+        _ => match (a, b) {
+            (Value::Text(x), Value::Text(y)) => x.trim().eq_ignore_ascii_case(y.trim()),
+            _ => false,
+        },
+    }
+}
+
+fn compare(a: &Value, cmp: Cmp, b: &Value) -> Option<bool> {
+    match cmp {
+        Cmp::Eq => return Some(equal(a, b)),
+        Cmp::Ne => return Some(!equal(a, b)),
+        _ => {}
+    }
+    let (x, y) = (number(a)?, number(b)?);
+    Some(match cmp {
+        Cmp::Lt => x < y,
+        Cmp::Le => x <= y,
+        Cmp::Gt => x > y,
+        Cmp::Ge => x >= y,
+        Cmp::Eq | Cmp::Ne => unreachable!(),
+    })
+}
+
+/// Whether every condition holds on row `r`; `None` when a value it reads
+/// is missing.
+fn holds_all(table: &Table, all: &[Atom], r: usize) -> Option<bool> {
+    let mut out = true;
+    for a in all {
+        let holds = match a {
+            Atom::In(o, set, negated) => {
+                let v = at(table, o, r)?;
+                let inside = set.iter().any(|s| equal(&v, &Value::Text(s)));
+                inside != *negated
+            }
+            Atom::Compare(parts, cmps) => {
+                let mut ok = true;
+                for (i, &cmp) in cmps.iter().enumerate() {
+                    let (a, b) = (at(table, &parts[i], r)?, at(table, &parts[i + 1], r)?);
+                    ok &= compare(&a, cmp, &b)?;
+                }
+                ok
+            }
+        };
+        out &= holds;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Table {
+        // due, delivered, late (no/yes), band (high/low)
+        let due = vec![10.0, 12.0, 8.0, 20.0, 5.0];
+        let done = vec![12.0, 12.0, 7.0, 25.0, 5.0];
+        let late = vec![1.0, 0.0, 0.0, 1.0, 1.0];
+        let n = 4;
+        Table {
+            names: ["due", "delivered", "late", "n"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            columns: vec![due, done, late, vec![3.0, 4.0, 5.0, 6.0, 7.0]],
+            decimals: vec![None; n],
+            units: Vec::new(),
+            timestamps: Vec::new(),
+            labels: vec![
+                None,
+                None,
+                Some(vec!["no".to_string(), "yes".to_string()]),
+                None,
+            ],
+        }
+    }
+
+    #[test]
+    fn checks_a_comparison_of_two_columns() {
+        let r = check_rule(&table(), None, "late = yes when delivered > due, else no").unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (4, 5));
+        // Row 5 (from 1) is on time but marked late.
+        assert_eq!(r.wrong_rows, [5]);
+        assert_eq!(r.inputs, ["delivered", "due"]);
+    }
+
+    #[test]
+    fn checks_branches_sets_and_formulas() {
+        let t = table();
+        let r = check_rule(&t, Some("late"), "yes when n mod 2 = 1, else no").unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (3, 5));
+        let r = check_rule(
+            &t,
+            None,
+            "late = no when n in {4, 5}; otherwise yes when n >= 3",
+        )
+        .unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
+        let r = check_rule(&t, None, "late = yes when 3 <= n < 4 and due = 10, else no").unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (3, 5));
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        let t = table();
+        assert!(check_rule(&t, None, "lat = yes when n > 3, else no")
+            .unwrap_err()
+            .contains("did you mean late?"));
+        assert!(check_rule(&t, None, "late = yes when n, else no")
+            .unwrap_err()
+            .contains("not a condition"));
+        assert!(is_rule("late = yes when n > 3, else no"));
+        assert!(!is_rule("total = qty * price"));
+    }
+}

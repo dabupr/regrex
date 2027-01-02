@@ -611,12 +611,12 @@ fn tools() -> Value {
         {
             "name": "check_formula",
             "title": "Check a formula against a file",
-            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result).",
+            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result). A rule as scan_dataset gives it for a flag or a category, such as \"late = yes when delivered > due, else no\", is checked too: matched_rows, checked_rows and the wrong_rows that break it.",
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({
                     "target": { "type": "string", "description": "The column the formula should compute (not needed when the formula starts with it, as in \"vat = 0.21 * net\")." },
-                    "formula": { "type": "string", "description": "Formula over column names, such as \"0.21 * net\" or \"vat = 0.21 * net\", or a shape with constants to fit, such as \"a * x^b\"." },
+                    "formula": { "type": "string", "description": "Formula over column names, such as \"0.21 * net\" or \"vat = 0.21 * net\", a shape with constants to fit, such as \"a * x^b\", or a rule, such as \"band = low when income < 20000; high when income >= 20000\"." },
                     "tolerance": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5, "description": "For measured data: a row matches when the formula is within this share of its value (0.01 = 1%), not only within the column's rounding." },
                 })),
                 "required": ["path", "formula"],
@@ -923,10 +923,16 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
             let (_, opened) = load(args, access)?;
             let table = &opened.loaded.table;
             let target = optional_string(args, "target")?;
+            let formula = string(args, "formula")?;
+            if regrex_io::rule_check::is_rule(&formula) {
+                // `late = yes when delivered > due, else no` (#610).
+                let rule = regrex_io::rule_check::check_rule(table, target.as_deref(), &formula)?;
+                return to_value(&rule);
+            }
             let own = regrex_io::own_formula::parse_own_formula(
                 &table.names,
                 target.as_deref(),
-                &string(args, "formula")?,
+                &formula,
             )?;
             let tolerance = number(args, "tolerance")?;
             let config =

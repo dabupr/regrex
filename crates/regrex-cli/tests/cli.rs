@@ -1131,6 +1131,40 @@ fn overtime_pay_has_no_library_name() {
 }
 
 #[test]
+fn a_rule_from_a_scan_is_found_and_checked() {
+    // late = yes when delivered > due, with whole days (#607), and the
+    // rule checked as the scan writes it (#610).
+    let dir = std::env::temp_dir().join("regrex-late");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("late.csv");
+    let mut text = String::from("due,delivered,late\n");
+    for i in 0..120u32 {
+        let due = 1 + i * 7 % 29;
+        let done = due + i * 3 % 11 - 5;
+        let late = if done > due { "yes" } else { "no" };
+        text.push_str(&format!("{due},{done},{late}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", file]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("late = yes when delivered > due, else no"),
+        "{stdout}"
+    );
+    let rule = "late = yes when delivered > due, else no";
+    let (ok, stdout, stderr) = regrex(&["check", file, "--formula", rule]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains(&format!("{rule}   120/120 rows")),
+        "{stdout}"
+    );
+    let (ok, stdout, stderr) = regrex(&["check", file, "--formula", &rule.replace('>', ">=")]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("breaks on row"), "{stdout}");
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).

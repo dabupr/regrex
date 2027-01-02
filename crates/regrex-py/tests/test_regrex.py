@@ -430,6 +430,20 @@ def test_durations_of_whole_days_are_days():
     assert found.get("dur") == "days", found
 
 
+def test_check_takes_a_rule_as_a_scan_writes_it():
+    # A rule for a yes/no column, with a row that breaks it (#610).
+    data = {
+        "due": [10, 12, 8, 20, 5],
+        "delivered": [12, 12, 7, 25, 5],
+        "late": ["yes", "no", "no", "yes", "yes"],
+    }
+    out = regrex.check(data, "late = yes when delivered > due, else no")
+    assert (out["matched_rows"], out["checked_rows"]) == (4, 5)
+    assert out["wrong_rows"] == [5]
+    out = regrex.check(data, "late", "yes when delivered >= due, else no")
+    assert out["matched_rows"] == 4
+
+
 def test_evaluate_takes_a_formula_with_its_column():
     # `total = qty * price`, as a scan writes it (#606).
     data = {"qty": [3, 2], "price": [1.5, 4.0]}

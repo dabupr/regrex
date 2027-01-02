@@ -235,6 +235,32 @@ fn check_json(
     serde_json::to_string(&json).map_err(value_error)
 }
 
+/// is_rule(text) -> bool
+///
+/// Whether `text` is a rule (`yes when a > b, else no`), not a formula.
+#[pyfunction]
+fn is_rule(text: &str) -> bool {
+    regrex_io::rule_check::is_rule(text)
+}
+
+/// check_rule_rows_json(header, rows, target, rule) -> JSON
+///
+/// Checks a rule as a scan writes it (`late = yes when delivered > due,
+/// else no`) on text rows, read as a file is (#610).
+#[pyfunction]
+#[pyo3(signature = (header, rows, target, rule))]
+fn check_rule_rows_json(
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    target: Option<String>,
+    rule: String,
+) -> PyResult<String> {
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    let checked = regrex_io::rule_check::check_rule(&loaded.table, target.as_deref(), &rule)
+        .map_err(value_error)?;
+    serde_json::to_string(&checked).map_err(value_error)
+}
+
 /// evaluate(names, columns, formula) -> values
 ///
 /// The values of a formula over named columns, row by row (NaN where it is
@@ -913,6 +939,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_json, m)?)?;
+    m.add_function(wrap_pyfunction!(check_rule_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(is_rule, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate, m)?)?;
     m.add_function(wrap_pyfunction!(library_json, m)?)?;
     m.add_function(wrap_pyfunction!(split_header, m)?)?;

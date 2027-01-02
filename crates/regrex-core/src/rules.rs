@@ -155,7 +155,9 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
         }
         let rule = ctx
             .one_column()
-            .or_else(|| if flag { ctx.difference() } else { None })
+            // A yes/no label set by one column above another (`late = yes
+            // when delivered > due`) is a flag too (#607).
+            .or_else(|| if k == 2 { ctx.difference() } else { None })
             .or_else(|| if flag { ctx.both() } else { ctx.one_apart() });
         if let Some(rule) = rule {
             out.push(rule);
@@ -756,9 +758,17 @@ impl Ctx<'_> {
                 let Some(cuts) = self.cuts(sorted.into_iter(), None) else {
                     continue;
                 };
-                if cuts.labels.len() != 2 || cuts.thresholds[0] != 0.0 {
-                    // Only `a > b`: other thresholds on a difference are
-                    // rarely meant and often chance.
+                if cuts.labels.len() != 2 {
+                    continue;
+                }
+                // Only `a > b` or `a >= b`: other thresholds on a difference
+                // are rarely meant and often chance. A cut at the smallest
+                // difference above 0 (1 day late, with whole days) is
+                // `a > b` (#607).
+                let t = cuts.thresholds[0];
+                let rows = self.table.n_rows();
+                let strict = t > 0.0 && !(0..rows).any(|r| d(r) > 0.0 && d(r) < t);
+                if t != 0.0 && !strict {
                     continue;
                 }
                 let Some(mut rule) = self.threshold_rule(&cuts, d, String::new(), vec![a, b], None)
@@ -767,10 +777,11 @@ impl Ctx<'_> {
                 };
                 let (yes, no) = self.positive();
                 let (na, nb) = (self.name(a), self.name(b));
-                let cond = if cuts.labels[1] == yes {
-                    format!("{na} >= {nb}")
-                } else {
-                    format!("{nb} > {na}")
+                let cond = match (cuts.labels[1] == yes, strict) {
+                    (true, false) => format!("{na} >= {nb}"),
+                    (false, false) => format!("{nb} > {na}"),
+                    (true, true) => format!("{na} > {nb}"),
+                    (false, true) => format!("{nb} >= {na}"),
                 };
                 rule.text = format!("{} when {cond}, else {}", self.label(yes), self.label(no));
                 if best
@@ -1199,6 +1210,34 @@ mod tests {
         );
         assert!(
             texts(&t).contains(&"reorder = 1 when demand >= stock, else 0".to_string()),
+            "{:?}",
+            texts(&t)
+        );
+    }
+
+    #[test]
+    fn a_yes_no_label_set_by_comparing_whole_numbers() {
+        // late = yes when delivered > due, with whole days: the cut falls
+        // at 1 day late, not at 0 (#607).
+        let mut seed = 9u64;
+        let (mut due, mut done) = (vec![], vec![]);
+        for _ in 0..200 {
+            let d = (1.0 + 29.0 * lcg(&mut seed)).round();
+            due.push(d);
+            done.push(d + (10.0 * lcg(&mut seed)).round() - 5.0);
+        }
+        let late: Vec<f64> = due
+            .iter()
+            .zip(&done)
+            .map(|(d, e)| f64::from(u8::from(e > d)))
+            .collect();
+        let t = table(
+            &["due", "delivered", "late"],
+            vec![due, done, late],
+            vec![None, None, Some(vec!["no", "yes"])],
+        );
+        assert!(
+            texts(&t).contains(&"late = yes when delivered > due, else no".to_string()),
             "{:?}",
             texts(&t)
         );

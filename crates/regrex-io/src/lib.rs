@@ -45,6 +45,7 @@ pub use text_relations::{text_relations, TextRelation};
 pub use text_rows::{Row, TextRows};
 mod json;
 pub mod report;
+pub mod rule_check;
 pub mod shown;
 #[cfg(feature = "sqlite")]
 mod sqlite;

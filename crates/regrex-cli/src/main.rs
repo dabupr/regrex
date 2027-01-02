@@ -138,7 +138,8 @@ enum Command {
         /// Names that are not columns are constants to fit: `vat = rate *
         /// net` finds the rate. Names in another case are read as the
         /// column, and constants that look like a misspelled column are
-        /// warned about.
+        /// warned about. A rule as a scan gives it, such as `late = yes
+        /// when delivered > due, else no`, is checked too.
         #[arg(long)]
         formula: Option<String>,
         /// The column the formula computes, when the formula does not start
@@ -952,6 +953,36 @@ fn run(cli: Cli) -> Result<(), String> {
         } => {
             let opened = load(&file)?;
             let loaded = &opened.loaded;
+            if regrex_io::rule_check::is_rule(&formula) {
+                // A rule as a scan writes it: `late = yes when delivered >
+                // due, else no` (#610).
+                let rule =
+                    regrex_io::rule_check::check_rule(&loaded.table, target.as_deref(), &formula)?;
+                if file.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rule).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!("{}: {} rows\n", shown(&file.file), loaded.table.n_rows());
+                    println!(
+                        "  {} = {}   {}/{} rows",
+                        rule.column, rule.rule, rule.matched_rows, rule.checked_rows
+                    );
+                    if rule.wrong_count > 0 {
+                        let rows: Vec<String> =
+                            rule.wrong_rows.iter().map(ToString::to_string).collect();
+                        let more = if rule.wrong_count > rule.wrong_rows.len() {
+                            ", …"
+                        } else {
+                            ""
+                        };
+                        let s = if rule.wrong_count == 1 { "" } else { "s" };
+                        println!("  breaks on row{s} {}{more}", rows.join(", "));
+                    }
+                }
+                return Ok(());
+            }
             let own = regrex_io::own_formula::parse_own_formula(
                 &loaded.table.names,
                 target.as_deref(),
@@ -976,6 +1007,7 @@ fn run(cli: Cli) -> Result<(), String> {
             // Only the formula asked about.
             report.trends.clear();
             report.not_found.clear();
+            report.rules.clear();
             print!("{}", report.to_text());
             if let Some(constants) = value["constants"].as_object() {
                 let list: Vec<String> = constants
