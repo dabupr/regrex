@@ -608,7 +608,8 @@ impl Writer<'_> {
                     .ok_or_else(|| format!("{name} is not a column of the file"))?];
                 return match self.target {
                     Target::Python => Ok(format!("_minutes(df[{}])", py_string(header))),
-                    _ => Err(format!("{name} holds durations written as text (2h 30m), which {} can't read as numbers", if self.target == Target::Sql { "SQL" } else { "Excel" })),
+                    // The same words for both, so the web names them together.
+                    _ => Err(format!("{name} holds durations written as text (2h 30m), which SQL and Excel can't read as numbers")),
                 };
             }
             return self
