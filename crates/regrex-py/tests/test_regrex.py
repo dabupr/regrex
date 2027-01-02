@@ -462,6 +462,17 @@ def test_fill_gives_a_category_from_its_rule():
     assert out["data"]["late"][5] is (done[5] > due[5])
 
 
+def test_fill_gives_a_text_column_set_by_another():
+    # region from the other rows of its country (#634).
+    codes = ["ES", "FR", "DE", "IT", "US", "CA", "MX", "JP", "CN", "IN", "BR", "AR", "CL"]
+    regions = ["EU"] * 4 + ["AM"] * 3 + ["AS"] * 3 + ["SA"] * 3
+    country = [codes[i * 7 % 13] for i in range(200)]
+    region = [regions[i * 7 % 13] for i in range(200)]
+    region[3] = None
+    out = regrex.fill({"order": list(range(200)), "country": country, "region": region})
+    assert out["data"]["region"][3] == regions[3 * 7 % 13]
+
+
 def test_evaluate_takes_a_formula_with_its_column():
     # `total = qty * price`, as a scan writes it (#606).
     data = {"qty": [3, 2], "price": [1.5, 4.0]}
