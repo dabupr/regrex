@@ -1461,22 +1461,25 @@ fn fixed_amounts(table: &Table, d: &DerivedColumn) -> Vec<AmountJson> {
     if wrong.len() < MIN_FIXED_AMOUNT_ROWS || d.regime.is_some() || d.steps || d.within.is_some() {
         return Vec::new();
     }
-    let mut counts: Vec<(f64, usize)> = Vec::new();
+    // Differences in millionths, so 0.5 and 0.5000001 are one; a map, as a
+    // wrong formula on many rows misses each by another amount.
+    let mut by_amount: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    let mut row = vec![0.0; table.columns.len()];
     for &r in &wrong {
-        let row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
+        for (v, c) in row.iter_mut().zip(&table.columns) {
+            *v = c[r];
+        }
         let actual = table.columns[d.target][r];
         let expected = as_written(table, d.target, d.formula.eval_row(&row, &[]));
-        let diff = actual - expected;
-        if !diff.is_finite() || diff == 0.0 {
-            continue;
-        }
-        // Rounded to what the column writes, so 0.5 and 0.5000001 are one.
-        let diff = (diff * 1e6).round() / 1e6;
-        match counts.iter_mut().find(|(a, _)| (a - diff).abs() <= 1e-9) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((diff, 1)),
+        let diff = ((actual - expected) * 1e6).round();
+        if diff.is_finite() && diff != 0.0 && diff.abs() < 1e15 {
+            *by_amount.entry(diff as i64).or_default() += 1;
         }
     }
+    let mut counts: Vec<(f64, usize)> = by_amount
+        .into_iter()
+        .map(|(a, n)| (a as f64 / 1e6, n))
+        .collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.total_cmp(&b.0)));
     counts.retain(|&(_, n)| n >= 3);
     counts.truncate(6);
