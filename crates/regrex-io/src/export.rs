@@ -793,7 +793,7 @@ impl Writer<'_> {
                     )));
                 }
                 Ok(format!(
-                    "(pd.to_timedelta(df[{}].astype(str).str.strip().str.replace(r\"^(\\d+:\\d\\d)$\", r\"\\1:00\", regex=True).str.replace(r\"^(\\d+:\\d\\d\\.\\d+)$\", r\"0:\\1\", regex=True)) / pd.Timedelta(minutes=1))",
+                    "(pd.to_timedelta(df[{}].astype(str).str.strip().str.replace(r\"^(\\d\\d?)[hH](\\d\\d)$\", r\"\\1:\\2\", regex=True).str.replace(r\"^(\\d+:\\d\\d)$\", r\"\\1:00\", regex=True).str.replace(r\"^(\\d+:\\d\\d\\.\\d+)$\", r\"0:\\1\", regex=True)) / pd.Timedelta(minutes=1))",
                     py_string(header)
                 ))
             }
@@ -1215,6 +1215,11 @@ fn iso_date(cell: &str) -> bool {
 /// `125:00:10.5`: hours, then minutes and maybe seconds of two digits; or a
 /// lap time, `1:24.857`: minutes, then seconds with a fraction.
 fn plain_time(cell: &str) -> bool {
+    // `8h30`, as French and Catalan write a time.
+    if let Some((h, m)) = cell.split_once(['h', 'H']) {
+        let digits = |p: &str| p.bytes().all(|c| c.is_ascii_digit());
+        return (1..=2).contains(&h.len()) && m.len() == 2 && digits(h) && digits(m);
+    }
     if let Some((minutes, seconds)) = cell.split_once(':').filter(|(_, s)| !s.contains(':')) {
         if let Some((whole, fraction)) = seconds.split_once('.') {
             return (1..=3).contains(&minutes.len())

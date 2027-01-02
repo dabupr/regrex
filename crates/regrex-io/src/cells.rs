@@ -929,6 +929,14 @@ fn parse_clock(s: &str) -> Option<f64> {
         Some(rest) => (-1.0, rest),
         None => (1.0, s),
     };
+    // `8h30`, `14h05`, as French, Catalan and Spanish write a time.
+    if let Some((h, m)) = s.split_once(['h', 'H']) {
+        let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+        if (1..=2).contains(&h.len()) && m.len() == 2 && digits(h) && digits(m) {
+            let (h, m): (f64, f64) = (h.parse().ok()?, m.parse().ok()?);
+            return (m < 60.0).then_some(sign * (60.0 * h + m));
+        }
+    }
     let parts: Vec<&str> = s.split(':').collect();
     if !(2..=3).contains(&parts.len()) {
         return None;
@@ -1289,6 +1297,11 @@ mod tests {
         let r = read(&["1:24:00", "0:19:30", "-0:02:00"]).unwrap();
         assert_eq!(r.values, vec![Some(84.0), Some(19.5), Some(-2.0)]);
         assert_eq!(r.decimals, Some(2));
+        // As French and Catalan write a time.
+        let r = read(&["8h30", "14h05", "7H45"]).unwrap();
+        assert_eq!(r.values, vec![Some(510.0), Some(845.0), Some(465.0)]);
+        assert_eq!(r.note, TIMES_NOTE);
+        assert!(read(&["8h75", "9h99"]).is_none_or(|r| r.note != TIMES_NOTE));
     }
 
     #[test]
