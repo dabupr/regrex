@@ -1317,6 +1317,25 @@ pub struct ExceptionJson {
     pub diagnosis: Option<DiagnosisJson>,
 }
 
+impl DerivedJson {
+    /// `most of them are off by a fixed amount: +0.5 on 1510 rows, …`, when
+    /// [`DerivedJson::off_by`] has amounts.
+    pub fn off_by_text(&self) -> Option<String> {
+        if self.off_by.is_empty() {
+            return None;
+        }
+        let amounts: Vec<String> = self
+            .off_by
+            .iter()
+            .map(|a| format!("{} on {} rows", signed(a.amount), a.rows))
+            .collect();
+        Some(format!(
+            "most of them are off by a fixed amount: {} (a term the formula leaves out?)",
+            amounts.join(", ")
+        ))
+    }
+}
+
 /// A well-known formula that a result matches, from the built-in library
 /// (`regrex-formulas`).
 #[derive(Debug, Clone, Serialize)]
@@ -2368,17 +2387,8 @@ impl ScanReport {
                 if more > 0 {
                     let _ = write!(s, " and {more} more");
                 }
-                if !d.off_by.is_empty() {
-                    let amounts: Vec<String> = d
-                        .off_by
-                        .iter()
-                        .map(|a| format!("{} on {} rows", signed(a.amount), a.rows))
-                        .collect();
-                    let _ = write!(
-                        s,
-                        "\n      most of them are off by a fixed amount: {} (a term the formula leaves out?)",
-                        amounts.join(", ")
-                    );
+                if let Some(line) = d.off_by_text() {
+                    let _ = write!(s, "\n      {line}");
                 }
                 // Explain the first few, when there is something to say.
                 for x in d

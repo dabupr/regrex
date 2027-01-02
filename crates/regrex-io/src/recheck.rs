@@ -575,6 +575,10 @@ impl RecheckReport {
                 _ => s.push('\n'),
             }
             if let Some(r) = &c.result {
+                // A surcharge new in this file (#665).
+                if let Some(line) = r.off_by_text() {
+                    let _ = writeln!(s, "      {line}");
+                }
                 for e in r.exceptions.iter().take(3) {
                     let why = e
                         .diagnosis
