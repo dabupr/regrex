@@ -1857,3 +1857,79 @@ fn a_rent_split_by_room_size_is_found() {
         "{scan}"
     );
 }
+
+#[test]
+fn a_price_with_vat_included_shows_the_rate() {
+    // #598: gross, net = gross / 1.21 and vat = gross - net; the rate
+    // shows, with no formulas in a circle.
+    let dir = std::env::temp_dir().join("regrex-vat-598");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("prices.csv");
+    let mut text = String::from("gross,net,vat\n");
+    for i in 0..50u32 {
+        let gross = 5.0 + f64::from((i * 613) % 29_500) / 100.0;
+        let net = (gross / 1.21 * 100.0).round() / 100.0;
+        text.push_str(&format!("{gross:.2},{net:.2},{:.2}\n", gross - net));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(scan.contains("vat   = 0.21 * net"), "{scan}");
+    assert!(scan.contains("gross = net + vat"), "{scan}");
+    assert!(!scan.contains("net = gross - vat"), "{scan}");
+}
+
+#[test]
+fn a_total_with_free_shipping_is_no_copy_of_the_subtotal() {
+    // #600: total = subtotal on most rows, where shipping is free.
+    let dir = std::env::temp_dir().join("regrex-freeship-600");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let mut text = String::from("price,qty,subtotal,shipping,total\n");
+    for i in 0..50u32 {
+        let price = 1.0 + f64::from((i * 379) % 9_900) / 100.0;
+        let qty = 1 + (i * 7) % 20;
+        let subtotal = (price * f64::from(qty) * 100.0).round() / 100.0;
+        let shipping = if subtotal >= 50.0 { 0.0 } else { 4.99 };
+        text.push_str(&format!(
+            "{price:.2},{qty},{subtotal:.2},{shipping},{:.2}\n",
+            subtotal + shipping
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("total    = subtotal + shipping   50/50 rows"),
+        "{scan}"
+    );
+}
+
+#[test]
+fn the_distance_between_two_points_is_found() {
+    // #601: distance = sqrt((x2 - x1)^2 + (y2 - y1)^2).
+    let dir = std::env::temp_dir().join("regrex-distance-601");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("points.csv");
+    let mut text = String::from("x1,y1,x2,y2,distance\n");
+    for i in 0..50i32 {
+        let (x1, y1, x2, y2) = (
+            (i * 37) % 101,
+            (i * 53) % 101,
+            (i * 71 + 13) % 101,
+            (i * 29 + 7) % 101,
+        );
+        let d = f64::from((x2 - x1).pow(2) + (y2 - y1).pow(2)).sqrt();
+        text.push_str(&format!(
+            "{x1},{y1},{x2},{y2},{:.3}\n",
+            (d * 1000.0).round() / 1000.0
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, scan, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        scan.contains("distance = sqrt((x2 - x1)^2 + (y2 - y1)^2)"),
+        "{scan}"
+    );
+}
