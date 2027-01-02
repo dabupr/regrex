@@ -564,6 +564,43 @@ impl Writer<'_> {
                     py_string(header)
                 ));
             }
+            if how == crate::cells::BOOL_NOTE {
+                let position = self
+                    .loaded
+                    .header_position(name)
+                    .ok_or_else(|| format!("{name} is not a column of the file"))?;
+                let header = &self.loaded.header[position];
+                let words = |w: &[&str]| {
+                    w.iter()
+                        .map(|w| format!("'{w}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let (t, f) = (
+                    words(&crate::cells::TRUE_WORDS),
+                    words(&crate::cells::FALSE_WORDS),
+                );
+                return Ok(match self.target {
+                    Target::Python => {
+                        let map = crate::cells::TRUE_WORDS
+                            .iter()
+                            .map(|w| format!("\"{w}\": 1"))
+                            .chain(crate::cells::FALSE_WORDS.iter().map(|w| format!("\"{w}\": 0")))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "df[{}].astype(str).str.strip().str.lower().map({{{map}}})",
+                            py_string(header)
+                        )
+                    }
+                    Target::Sql => format!(
+                        "(CASE WHEN LOWER(TRIM({0})) IN ({t}) THEN 1 WHEN LOWER(TRIM({0})) IN ({f}) THEN 0 END)",
+                        sql_name(header)
+                    ),
+                    // A spreadsheet holds TRUE and FALSE, which count as 1 and 0.
+                    Target::Excel => format!("({} * 1)", self.column_cell(position)),
+                });
+            }
             if how == "durations as minutes" {
                 let header = &self.loaded.header[self
                     .loaded
@@ -1465,6 +1502,25 @@ mod tests {
         // A pandas note, not the one for Excel cells.
         assert_eq!(python.note.as_deref(), Some("a time (pandas Timedelta)"));
         assert!(code(Target::Sql).code.is_none());
+    }
+
+    #[test]
+    fn true_and_false_are_exported_as_1_and_0() {
+        let l = crate::load_bytes(
+            "b.csv",
+            b"price;member;final\n10;VERDADERO;9\n20;FALSO;20\n30;VERDADERO;27\n",
+            None,
+        )
+        .unwrap();
+        let d = derived_on(&l, "price - 0.1 * price * member");
+        let code = |t| export(&l, std::slice::from_ref(&d), t)[0].code.clone();
+        assert!(code(Target::Python)
+            .unwrap()
+            .contains(".str.lower().map({\"true\": 1"));
+        assert!(code(Target::Sql)
+            .unwrap()
+            .contains("IN ('true', 'verdadero'"));
+        assert!(code(Target::Excel).unwrap().contains("(B2 * 1)"));
     }
 
     #[test]

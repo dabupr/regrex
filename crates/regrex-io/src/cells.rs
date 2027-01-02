@@ -85,7 +85,7 @@ pub fn read_column(cells: &[&str], comma_decimal: bool) -> Option<Reading> {
             values: read_all(&parse_bool),
             decimals: Some(0),
             unit_text: None,
-            note: "true/false as 1/0".into(),
+            note: BOOL_NOTE.into(),
             timestamp: false,
         });
     }
@@ -443,11 +443,21 @@ fn parse_duration(s: &str) -> Option<(f64, usize)> {
     (parts > 0).then_some((sign * minutes, parts))
 }
 
+/// TRUE as spreadsheets write it in English, Spanish, Catalan, French,
+/// German and Italian.
+pub(crate) const TRUE_WORDS: [&str; 6] = ["true", "verdadero", "verdader", "vrai", "wahr", "vero"];
+/// FALSE, as [`TRUE_WORDS`].
+pub(crate) const FALSE_WORDS: [&str; 5] = ["false", "falso", "fals", "faux", "falsch"];
+/// How a column of true and false is read.
+pub(crate) const BOOL_NOTE: &str = "true/false as 1/0";
+
 fn parse_bool(s: &str) -> Option<f64> {
     let s = s.trim();
-    if s.eq_ignore_ascii_case("true") {
+    // A spreadsheet's TRUE and FALSE, also as Spanish, Catalan, French,
+    // German and Italian spreadsheets write them.
+    if TRUE_WORDS.iter().any(|t| s.eq_ignore_ascii_case(t)) {
         Some(1.0)
-    } else if s.eq_ignore_ascii_case("false") {
+    } else if FALSE_WORDS.iter().any(|f| s.eq_ignore_ascii_case(f)) {
         Some(0.0)
     } else {
         None
@@ -1197,6 +1207,11 @@ mod tests {
     fn booleans() {
         let r = read(&["true", "false", "TRUE", "-"]).unwrap();
         assert_eq!(r.values, vec![Some(1.0), Some(0.0), Some(1.0), None]);
+        // In other languages, whichever comes first.
+        let r = read(&["FALSO", "VERDADERO", "FALSO"]).unwrap();
+        assert_eq!(r.values, vec![Some(0.0), Some(1.0), Some(0.0)]);
+        let r = read(&["WAHR", "FALSCH"]).unwrap();
+        assert_eq!(r.values, vec![Some(1.0), Some(0.0)]);
     }
 
     #[test]
