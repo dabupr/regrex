@@ -321,6 +321,14 @@ impl Ctx<'_> {
     fn allowed(&self, checked: usize, rarest: usize) -> usize {
         let by_rows = (MAX_WRONG * checked as f64).floor() as usize;
         let by_class = (MAX_WRONG_OF_CLASS * rarest as f64).floor() as usize;
+        // One typo among 100 rows or more is allowed even when a label has
+        // fewer than 10 rows (8 A's among 300 grades), so that the rule is
+        // found and the row that breaks it shown (#624).
+        let by_class = if checked >= MIN_ROWS_TWO {
+            by_class.max(1)
+        } else {
+            by_class
+        };
         by_rows.min(by_class)
     }
 
@@ -1303,6 +1311,39 @@ mod tests {
             "{:?}",
             texts(&t)
         );
+        // One grade typed wrong, with 6 A's: the rule is still found, with
+        // its row (#624).
+        let mut seed = 23u64;
+        let total: Vec<f64> = (0..150)
+            .map(|i| {
+                if i % 25 == 5 {
+                    91.0 + (i % 7) as f64
+                } else {
+                    (40.0 + 49.0 * lcg(&mut seed)).round()
+                }
+            })
+            .collect();
+        let mut grade: Vec<f64> = total
+            .iter()
+            .map(|&t| {
+                if t >= 90.0 {
+                    0.0
+                } else if t >= 60.0 {
+                    1.0
+                } else {
+                    2.0
+                }
+            })
+            .collect();
+        grade[10] = if grade[10] == 1.0 { 2.0 } else { 1.0 };
+        let one_wrong = table(
+            &["total", "grade"],
+            vec![total, grade],
+            vec![None, Some(vec!["A", "B", "F"])],
+        );
+        let rules = find_rules(&one_wrong, &[]);
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].wrong, [10]);
         // Labels that are no cuts of the total, with a rare one, say nothing.
         let mut seed = 3u64;
         let noise: Vec<f64> = (0..150)

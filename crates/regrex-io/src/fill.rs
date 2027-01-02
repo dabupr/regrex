@@ -422,14 +422,15 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
 
 /// The rules of a saved report (its `rules`, as `(column, rule)`), or,
 /// with none, those found in `loaded`: what [`fill_rules`] fills from.
-/// Only rules that hold on every row, unless `min_confidence` is
-/// doubtful.
+/// A scan keeps a rule only when it breaks on at most 1% of the rows (cells
+/// typed wrong); with `min_confidence` sure, only rules that hold on every
+/// row fill.
 pub fn rules_to_fill(
     loaded: &Loaded,
     saved: Option<&serde_json::Value>,
     min_confidence: Confidence,
 ) -> Vec<(String, String)> {
-    let any = min_confidence == Confidence::Doubtful;
+    let any = min_confidence != Confidence::Sure;
     match saved {
         Some(saved) => saved["rules"]
             .as_array()
@@ -882,8 +883,13 @@ impl Filled {
                         } else {
                             (format!("{} cells break", c.breaks), "rows")
                         };
+                        let what = if c.formula.contains(" when ") {
+                            "rule"
+                        } else {
+                            "formula"
+                        };
                         parts.push(format!(
-                            "{count} the formula (data {label} {}{more})",
+                            "{count} the {what} (data {label} {}{more})",
                             rows.join(", ")
                         ));
                     }
