@@ -70,6 +70,11 @@ pub struct RecheckJson {
     /// report): there it is an extrapolation, whether it holds or not.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub outside_range: Vec<usize>,
+    /// For a rule of a flag or a category (`grade = A when total >= 90;
+    /// …`), its check on the new file, with the rows that break it
+    /// (#621).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<crate::report::RuleJson>,
 }
 
 /// A formula read from a saved report.
@@ -200,6 +205,7 @@ pub fn recheck(
             match_ratio: None,
             result: None,
             outside_range: Vec::new(),
+            rule: None,
         };
         if let Some(why) = s.unsupported {
             check.reason = Some(why.into());
@@ -279,6 +285,50 @@ pub fn recheck(
         check.match_ratio = Some(ratio);
         check.outside_range = outside_range(table, &s.range);
         check.result = Some(DerivedJson::new(table, &found));
+        checks.push(check);
+    }
+    // The rules of flags and categories (#621).
+    for item in report
+        .get("rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = |k: &str| item.get(k).and_then(Value::as_str);
+        let (Some(column), Some(rule)) = (text("column"), text("rule")) else {
+            continue;
+        };
+        let count = |k: &str| item.get(k).and_then(Value::as_f64);
+        let before = match (count("matched_rows"), count("checked_rows")) {
+            (Some(m), Some(c)) if c > 0.0 => Some(m / c),
+            _ => None,
+        };
+        let mut check = RecheckJson {
+            column: column.to_string(),
+            formula: rule.to_string(),
+            status: "missing_columns",
+            reason: None,
+            match_ratio_before: before,
+            match_ratio: None,
+            result: None,
+            outside_range: Vec::new(),
+            rule: None,
+        };
+        match crate::rule_check::check_rule(table, Some(column), rule) {
+            Ok(r) => {
+                let ratio = r.matched_rows as f64 / r.checked_rows.max(1) as f64;
+                check.status = if ratio < BROKEN_SHARE {
+                    "broken"
+                } else if before.is_some_and(|b| ratio < b - WORSE_DROP) {
+                    "worse"
+                } else {
+                    "holds"
+                };
+                check.match_ratio = Some(ratio);
+                check.rule = Some(r);
+            }
+            Err(e) => check.reason = Some(missing(e)),
+        }
         checks.push(check);
     }
     Ok(RecheckReport {
@@ -468,6 +518,16 @@ impl RecheckReport {
                     let _ = writeln!(s, "      and {more} more rows");
                 }
             }
+            if let Some(r) = c.rule.as_ref().filter(|r| r.wrong_count > 0) {
+                let rows: Vec<String> = r.wrong_rows.iter().map(ToString::to_string).collect();
+                let more = if r.wrong_count > r.wrong_rows.len() {
+                    ", …"
+                } else {
+                    ""
+                };
+                let label = if r.wrong_count == 1 { "row" } else { "rows" };
+                let _ = writeln!(s, "      breaks on {label} {}{more}", rows.join(", "));
+            }
             if !c.outside_range.is_empty() {
                 let n = c.outside_range.len();
                 let _ = writeln!(
@@ -510,5 +570,32 @@ mod tests {
         });
         let r = recheck("t.csv", &loaded, &saved, "saved.json").unwrap();
         assert_eq!(r.checks[0].status, "holds", "{:?}", r.checks[0].reason);
+    }
+
+    #[test]
+    fn saved_rules_are_checked_too() {
+        // late = yes when delivered > due, broken on one row of four
+        // (#621).
+        let text = format!(
+            "due,delivered,late\n{}",
+            "3,5,yes\n4,2,no\n6,6,no\n8,9,yes\n".repeat(5) + "1,1,yes\n"
+        );
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        let saved = serde_json::json!({
+            "derived": [],
+            "rules": [{ "column": "late", "rule": "yes when delivered > due, else no",
+                        "matched_rows": 20, "checked_rows": 20 }]
+        });
+        let r = recheck("t.csv", &loaded, &saved, "saved.json").unwrap();
+        assert_eq!(r.checks.len(), 1);
+        // 20 of 21 rows, down from all of them.
+        assert_eq!(r.checks[0].status, "worse");
+        assert_eq!(r.checks[0].rule.as_ref().unwrap().wrong_rows, [21]);
+        let saved = serde_json::json!({
+            "derived": [],
+            "rules": [{ "column": "late_flag", "rule": "yes when delivered > due, else no" }]
+        });
+        let r = recheck("t.csv", &loaded, &saved, "saved.json").unwrap();
+        assert_eq!(r.checks[0].status, "missing_columns");
     }
 }

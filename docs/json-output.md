@@ -217,6 +217,7 @@ Returned by `regrex check FILE --report SAVED.json --json`, the `check_report` t
 | `checks[].match_ratio_before`, `checks[].match_ratio` | Share of rows the formula matched in the saved report, and now. |
 | `checks[].outside_range` | Data rows of the new file with an input outside the `checked_range` the saved report gives for the formula: whether or not the formula holds there, it was never checked on such values. Absent when there are none, or when the saved report has no `checked_range`. |
 | `checks[].result` | The check on the new file, with the same fields as a derived column of a scan report: the rows that break the formula and their diagnosis (`used 0.23 instead of 0.21`). |
+| `checks[].rule` | For a saved rule of a flag or a category (listed after the formulas, with the rule as `formula`): its check on the new file, as an entry of `rules` (`matched_rows`, `checked_rows`, `wrong_count`, `wrong_rows`). |
 
 ## Fill summary
 
