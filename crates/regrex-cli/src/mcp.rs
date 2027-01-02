@@ -1113,10 +1113,17 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
             numbers(values).ok_or_else(|| format!("input {name:?} must be a list of numbers"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let target = args
-        .get("target")
-        .and_then(numbers)
-        .ok_or_else(|| "\"target\" must be a list of numbers".to_string())?;
+    // The target may be named as the inputs are: {"cost": [...]} (#666).
+    let (target_name, target) = match args.get("target") {
+        Some(Value::Object(one)) if one.len() == 1 => {
+            let (name, values) = one.iter().next().expect("one entry");
+            (name.as_str(), numbers(values))
+        }
+        other => ("y", other.and_then(numbers)),
+    };
+    let target = target.ok_or_else(|| {
+        "\"target\" must be a list of numbers, or an object of its name to them".to_string()
+    })?;
     if columns.iter().any(|c| c.len() != target.len()) {
         return Err("every input needs as many values as the target"
             .to_string()
@@ -1146,9 +1153,9 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
     if call.stop.is_stopped() {
         return Err("cancelled".to_string().into());
     }
-    let mut report =
-        FitReport::new("y", &names, target.len(), &found).ranked_within_1pct(config.relative);
-    report.rule = regrex_io::fit::rule_for_values(&names, &columns, &target, "y");
+    let mut report = FitReport::new(target_name, &names, target.len(), &found)
+        .ranked_within_1pct(config.relative);
+    report.rule = regrex_io::fit::rule_for_values(&names, &columns, &target, target_name);
     to_value(&report)
 }
 
@@ -1580,6 +1587,17 @@ mod tests {
             r["structuredContent"]["candidates"][0]["formula"],
             "4.905 * t^2"
         );
+        // The target named as the inputs are (#666).
+        let r = call(
+            "fit_values",
+            json!({
+                "inputs": { "weight": [1, 2, 3, 5, 10] },
+                "target": { "cost": [5.5, 7, 8.5, 11.5, 19] },
+            }),
+        );
+        let out = &r["structuredContent"];
+        assert_eq!(out["target"], "cost", "{r}");
+        assert_eq!(out["candidates"][0]["formula"], "1.5 * weight + 4", "{r}");
     }
 
     #[test]
