@@ -532,7 +532,7 @@ impl Writer<'_> {
             if let Some(code) = self.date_column(name, how) {
                 return code;
             }
-            if how == "values without their ± uncertainty" && self.target == Target::Python {
+            if how == "values without their ± part" && self.target == Target::Python {
                 let header = &self.loaded.header[self
                     .loaded
                     .header_position(name)

@@ -290,3 +290,22 @@ fn a_rearranged_formula_is_not_exported_as_a_circular_reference() {
     assert!(!columns.contains(&"net"), "{columns:?}");
     assert!(columns.contains(&"gross"), "{columns:?}");
 }
+
+#[test]
+fn excel_durations_are_read_as_minutes() {
+    // A column formatted [h]:mm holds days; 26:30 is read as 1590 minutes.
+    let loaded = regrex_io::load_bytes(
+        "durations.xlsx",
+        include_bytes!("data/durations.xlsx"),
+        None,
+    )
+    .unwrap();
+    let c = loaded
+        .table
+        .names
+        .iter()
+        .position(|n| n == "hours_worked")
+        .unwrap();
+    assert_eq!(loaded.table.columns[c][0], 150.0);
+    assert_eq!(loaded.table.columns[c][2], 1590.0);
+}

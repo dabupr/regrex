@@ -141,7 +141,15 @@ impl Library {
                         let out = output_name.filter(|n| n.chars().count() > 1);
                         self::name_score(formula, &assignment, &words, out) >= 2
                     };
-                    if plausible(&m) && (!plain || (m.name_score >= 2 && m.is_exact() && worded()))
+                    // A common shape (`a * b`) is named only when the
+                    // computed column is named like the formula's output
+                    // too: `Cost = Duration * Rate` is no traffic in erlangs.
+                    let output_agrees = output_name.is_none_or(|o| {
+                        let q = &formula.output;
+                        names_agree(o, &q.symbol, &q.name, &q.aliases)
+                    });
+                    if plausible(&m, output_agrees)
+                        && (!plain || (m.name_score >= 2 && m.is_exact() && worded()))
                     {
                         out.push(m);
                     }
@@ -391,7 +399,7 @@ fn replace_constant(e: &Expr, id: &str, value: f64) -> Expr {
 /// of a payback period and `m * g * z` that of the heat to warm a body. So
 /// every match needs column names that agree with the formula, and more of
 /// them the more common its shape.
-fn plausible(m: &Match<'_>) -> bool {
+fn plausible(m: &Match<'_>, output_agrees: bool) -> bool {
     let inputs = m
         .variables
         .iter()
@@ -417,7 +425,14 @@ fn plausible(m: &Match<'_>) -> bool {
         // "total" is not enough to call it "capacitors in parallel", and
         // each column of a product of three must be named like the
         // formula's.
-        return m.name_score >= inputs.max(2);
+        // With two inputs, every column and the output must agree:
+        // `Cost = Duration * Rate` is neither traffic in erlangs
+        // (duration, rate) nor an inventory's carrying cost (cost, rate).
+        return if inputs > 2 {
+            m.name_score >= inputs
+        } else {
+            output_agrees && m.name_score > inputs
+        };
     }
     m.name_score >= 1
 }
@@ -661,6 +676,21 @@ mod tests {
     fn a_plain_rate_names_the_tax_on_a_net_price() {
         let found = lib().identify(&|x| 0.21 * x[0], &["price"], Some("vat"));
         assert_eq!(found[0].formula.id, "tax_amount");
+    }
+
+    #[test]
+    fn a_common_shape_needs_the_output_named_too() {
+        // "duration" and "rate" are aliases of the erlang formula's inputs,
+        // but a cost is no traffic.
+        let found = lib().identify(&|x| x[0] * x[1], &["Duration", "Rate"], Some("Cost"));
+        assert!(
+            found
+                .iter()
+                .all(|m| m.formula.id != "erlang_traffic"
+                    && m.formula.id != "inventory_carrying_cost"),
+            "{:?}",
+            found.iter().map(|m| &m.formula.id).collect::<Vec<_>>()
+        );
     }
 
     #[test]
