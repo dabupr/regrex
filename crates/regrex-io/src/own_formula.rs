@@ -73,7 +73,7 @@ pub fn as_regrex_writes(text: &str) -> String {
     let text = without_frame(&sql_alias(text))
         .replace("**", "^")
         .replace("np.vectorize(round)(", "round(");
-    let text = two_argument_calls(&text);
+    let text = two_argument_calls(&pandas_dates(&text));
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     'scan: while !rest.is_empty() {
@@ -163,6 +163,44 @@ pub fn without_frame(text: &str) -> String {
     out
 }
 
+/// The date arithmetic `--export python` writes, as the columns it reads
+/// (#683): `(pd.to_datetime(start) - pd.Timestamp("1970-01-01")) /
+/// pd.Timedelta(minutes=1)` is `start` in minutes, as Regrex reads a date,
+/// and `pd.Timestamp("1970-01-01") + pd.to_timedelta(x, unit="min")` is `x`.
+fn pandas_dates(text: &str) -> String {
+    let mut text = text.to_string();
+    for unit in ["minutes=1", "days=1"] {
+        let tail = format!(" - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta({unit})");
+        while let Some(i) = text.find("(pd.to_datetime(") {
+            let open = i + "(pd.to_datetime(".len();
+            let Some(close) = crate::rule_check::closing(&text, open) else {
+                break;
+            };
+            if !text[close + 1..].starts_with(&tail) {
+                break;
+            }
+            let name = text[open..close].to_string();
+            text = format!("{}{name}{}", &text[..i], &text[close + 1 + tail.len()..]);
+        }
+    }
+    for head in ["pd.Timestamp(\"1970-01-01\") + pd.to_timedelta("] {
+        while let Some(i) = text.find(head) {
+            let open = i + head.len();
+            let Some(close) = crate::rule_check::closing(&text, open) else {
+                break;
+            };
+            let Some(args) = crate::rule_check::top_level_args(&text[open..close]) else {
+                break;
+            };
+            let Some(first) = args.first() else {
+                break;
+            };
+            text = format!("{}({}){}", &text[..i], first.trim(), &text[close + 1..]);
+        }
+    }
+    text
+}
+
 /// `POWER(a, b)`, `np.power(a, b)` and `pow(a, b)` as `(a)^(b)`, and
 /// `MOD(a, b)` and `np.mod(a, b)` as `(a) mod (b)`, as SQL, a spreadsheet
 /// and NumPy write them (#683).
@@ -237,7 +275,11 @@ pub fn sql_alias(text: &str) -> String {
 /// `formula` without a `round(…)` around all of it, and the round taken
 /// out.
 fn without_round(formula: &str) -> (&str, Option<&str>) {
-    let f = formula.trim();
+    let mut f = formula.trim();
+    // `(round(x, 2))`, as a date column's export wraps it.
+    while f.starts_with('(') && crate::rule_check::closing(f, 1) == Some(f.len() - 1) {
+        f = f[1..f.len() - 1].trim();
+    }
     let Some(inner) = f.strip_prefix("round").map(str::trim_start) else {
         return (formula, None);
     };
@@ -665,6 +707,10 @@ mod tests {
         assert_eq!(
             as_regrex_writes("y = POWER(\"r\", 2) + np.mod(a + 4, 5)"),
             "y = (\"r\")^(2) + (a + 4) mod (5)"
+        );
+        assert_eq!(
+            as_regrex_writes("df[\"end_regrex\"] = pd.Timestamp(\"1970-01-01\") + pd.to_timedelta(np.vectorize(round)(((pd.to_datetime(df[\"start\"]) - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta(minutes=1)) + 90, 0), unit=\"min\")"),
+            "end_regrex = (round((start) + 90, 0))"
         );
         // A column whose name holds a function's stays.
         assert_eq!(as_regrex_writes("y = maxlen * 2"), "y = maxlen * 2");
