@@ -2208,6 +2208,14 @@ fn agent_report_measures_a_formula_per_category_by_its_pieces() {
         "{fee}"
     );
     assert!(fee["max_error"].as_f64().unwrap() <= 0.0051, "{fee}");
+    // No range of codes 0, 1, 2 for the text category (#672).
+    let ranged: Vec<&str> = fee["checked_range"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["column"].as_str().unwrap())
+        .collect();
+    assert!(!ranged.contains(&"segment"), "{fee}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

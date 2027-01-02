@@ -946,6 +946,10 @@ fn checked_range(table: &Table, d: &DerivedColumn) -> Vec<RangeJson> {
         .collect();
     columns
         .iter()
+        // A text category is read as codes 0, 1, 2… in the order its labels
+        // come: no range to extrapolate from, and another file numbers them
+        // in another order (#672).
+        .filter(|&&c| table.labels.get(c).is_none_or(Option::is_none))
         .filter_map(|&c| {
             let values = rows.iter().map(|&r| table.columns[c][r]);
             let min = values.clone().fold(f64::INFINITY, f64::min);
