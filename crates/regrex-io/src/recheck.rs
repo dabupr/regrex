@@ -84,6 +84,9 @@ struct Saved {
     rounding: Option<String>,
     match_ratio: Option<f64>,
     unsupported: Option<&'static str>,
+    /// A formula per regime as the rule it is: `3 when class = Third; 1
+    /// when class = First; …`.
+    as_rule: Option<String>,
     /// The `checked_range` of each input: column, smallest and largest value.
     range: Vec<(String, f64, f64)>,
 }
@@ -107,7 +110,10 @@ fn saved_formulas(report: &Value) -> Result<Vec<Saved>, String> {
                 _ => None,
             }
         });
-        let unsupported = if item.get("regime").is_some_and(|v| !v.is_null()) {
+        let as_rule = item.get("regime").and_then(regime_rule);
+        let unsupported = if as_rule.is_some() {
+            None
+        } else if item.get("regime").is_some_and(|v| !v.is_null()) {
             Some("a formula per regime is not checked again from its text")
         } else if item.get("between_rows").and_then(Value::as_bool) == Some(true) {
             Some("a formula between consecutive rows is not checked again from its text")
@@ -136,10 +142,83 @@ fn saved_formulas(report: &Value) -> Result<Vec<Saved>, String> {
             rounding: text("rounding"),
             match_ratio,
             unsupported,
+            as_rule,
             range,
         });
     }
     Ok(out)
+}
+
+/// Checks the saved `rule` of `column` on `table` into `check`: its
+/// status against the share it held on before, or why it cannot be
+/// checked.
+fn rule_status(
+    table: &regrex_core::Table,
+    column: &str,
+    rule: &str,
+    check: &mut RecheckJson,
+    missing: &dyn Fn(String) -> String,
+) {
+    match crate::rule_check::recheck_rule(table, column, rule) {
+        Ok(r) => {
+            let ratio = r.matched_rows as f64 / r.checked_rows.max(1) as f64;
+            check.status = if ratio < BROKEN_SHARE {
+                "broken"
+            } else if check
+                .match_ratio_before
+                .is_some_and(|b| ratio < b - WORSE_DROP)
+            {
+                "worse"
+            } else {
+                "holds"
+            };
+            check.match_ratio = Some(ratio);
+            check.rule = Some(r);
+        }
+        Err(e) => {
+            check.status = "missing_columns";
+            check.reason = Some(missing(e));
+        }
+    }
+}
+
+/// The saved formulas per regime of `report` as rules, `(column, rule)`:
+/// what `fill --report` fills them from.
+pub(crate) fn saved_regime_rules(report: &Value) -> Vec<(String, String)> {
+    saved_formulas(report)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| Some((s.column, s.as_rule?)))
+        .collect()
+}
+
+/// A saved regime (`by class: Third: 3; …`, one formula per value of a
+/// column) as the rule it is: `3 when class = Third; 1 when class = First;
+/// …`, checked as rules are. `None` for constants fitted per run of rows,
+/// which a new file does not have.
+fn regime_rule(regime: &Value) -> Option<String> {
+    let column = regime.get("column")?.as_str()?;
+    let pieces = regime.get("pieces")?.as_array()?;
+    let mut branches = Vec::new();
+    for p in pieces {
+        if p.get("per_run").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        let formula = p.get("formula")?.as_str()?;
+        let value = match p.get("value")? {
+            Value::String(v) if v.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)) => {
+                v.clone()
+            }
+            Value::String(v) if !v.contains('\'') => format!("'{v}'"),
+            Value::Number(n) => n.to_string(),
+            _ => return None,
+        };
+        if formula.contains([';', ',']) || formula.contains(" when ") {
+            return None;
+        }
+        branches.push(format!("{formula} when {column} = {value}"));
+    }
+    (!branches.is_empty()).then(|| branches.join("; "))
 }
 
 /// Checks every formula of the saved `report` (named `report_name`) on the
@@ -209,6 +288,11 @@ pub fn recheck(
         };
         if let Some(why) = s.unsupported {
             check.reason = Some(why.into());
+            checks.push(check);
+            continue;
+        }
+        if let Some(rule) = &s.as_rule {
+            rule_status(table, &s.column, rule, &mut check, &missing);
             checks.push(check);
             continue;
         }
@@ -314,21 +398,7 @@ pub fn recheck(
             outside_range: Vec::new(),
             rule: None,
         };
-        match crate::rule_check::recheck_rule(table, column, rule) {
-            Ok(r) => {
-                let ratio = r.matched_rows as f64 / r.checked_rows.max(1) as f64;
-                check.status = if ratio < BROKEN_SHARE {
-                    "broken"
-                } else if before.is_some_and(|b| ratio < b - WORSE_DROP) {
-                    "worse"
-                } else {
-                    "holds"
-                };
-                check.match_ratio = Some(ratio);
-                check.rule = Some(r);
-            }
-            Err(e) => check.reason = Some(missing(e)),
-        }
+        rule_status(table, column, rule, &mut check, &missing);
         checks.push(check);
     }
     Ok(RecheckReport {
@@ -363,9 +433,10 @@ pub fn saved_derived(loaded: &Loaded, report: &Value) -> Result<Vec<DerivedColum
     let names: Vec<&str> = table.names.iter().map(String::as_str).collect();
     let mut out = Vec::new();
     let saved = saved_formulas(report)?;
-    let any_saved = !saved.is_empty();
+    // A regime fills as the rule it is (see `saved_regime_rules`).
+    let any_saved = saved.iter().any(|s| s.as_rule.is_none());
     for s in saved {
-        if s.unsupported.is_some() {
+        if s.unsupported.is_some() || s.as_rule.is_some() {
             continue;
         }
         let Some(target) = table.names.iter().position(|n| *n == s.column) else {
@@ -597,5 +668,47 @@ mod tests {
         });
         let r = recheck("t.csv", &loaded, &saved, "saved.json").unwrap();
         assert_eq!(r.checks[0].status, "missing_columns");
+    }
+
+    #[test]
+    fn a_saved_formula_per_regime_is_checked_and_fills() {
+        // fee = by segment: staff: 0; retail: 0.1 * amount (#651), with a
+        // broken row and a gap in the new file.
+        let text = format!(
+            "segment,amount,fee\n{}",
+            "staff,120,0.0\nretail,45,4.5\nretail,200,20.0\nstaff,80,0.0\n".repeat(6)
+                + "retail,10,9.0\nretail,30,\n"
+        );
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        let piece = |value: &str, formula: &str| serde_json::json!({ "value": value, "formula": formula, "per_run": false });
+        let saved = serde_json::json!({
+            "derived": [{
+                "column": "fee", "formula": "by segment: staff: 0; retail: 0.1 * amount",
+                "match_ratio": 1.0,
+                "regime": { "column": "segment",
+                            "pieces": [piece("staff", "0"), piece("retail", "0.1 * amount")] },
+            }],
+        });
+        let r = recheck("t.csv", &loaded, &saved, "saved.json").unwrap();
+        // 24 of 25 rows, down from all of them.
+        assert_eq!(r.checks[0].status, "worse", "{:?}", r.checks[0].reason);
+        assert_eq!(r.checks[0].rule.as_ref().unwrap().wrong_rows, [25]);
+        let rules = crate::fill::rules_to_fill(
+            &loaded,
+            Some(&saved),
+            regrex_core::confidence::Confidence::Likely,
+        );
+        let derived = saved_derived(&loaded, &saved).unwrap();
+        let filled = crate::fill::fill_with_rules(
+            &loaded,
+            &derived,
+            &rules,
+            crate::fill::FillOptions {
+                flag: false,
+                overwrite: false,
+                min_confidence: regrex_core::confidence::Confidence::Likely,
+            },
+        );
+        assert_eq!(filled.rows[25][2], "3.0", "{:?}", filled.rows[25]);
     }
 }

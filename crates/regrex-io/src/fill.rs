@@ -680,6 +680,9 @@ pub fn rules_to_fill(
                     r["rule"].as_str()?.to_string(),
                 ))
             })
+            // A formula per regime (`fee = by segment: …`) fills as the
+            // rule it is (#651).
+            .chain(crate::recheck::saved_regime_rules(saved))
             .collect(),
         None => crate::report::RuleJson::all(&loaded.table)
             .into_iter()
@@ -777,7 +780,9 @@ pub fn fill_rules(
                 .find(|&r| loaded.table.columns[c][r] == v)
                 .and_then(|r| loaded.rows.get(r).and_then(|row| row.get(position)))
                 .map(|cell| cell.trim().to_string())
-                .filter(|cell| !cell.is_empty() && cell.parse::<f64>().is_err())
+                // `TRUE` for 1, and `0.0` for 0 where the column writes
+                // it so.
+                .filter(|cell| !cell.is_empty())
                 .unwrap_or_else(|| label.to_string())
         };
         let mut seen: std::collections::HashMap<String, String> = Default::default();
