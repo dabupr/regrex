@@ -92,11 +92,11 @@ pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec
     out
 }
 
-/// The columns `d` reads: those of its formula, of its other formulas,
-/// and of its regime with the pieces' formulas.
-
 /// Most decimals a column is rounded to in exported code (#670).
 const MAX_ROUNDED: u32 = 9;
+
+/// The columns `d` reads: those of its formula, of its other formulas,
+/// and of its regime with the pieces' formulas.
 fn reads_of(d: &DerivedColumn) -> Vec<usize> {
     let mut out = d.formula.vars();
     for o in d.other_formulas() {
