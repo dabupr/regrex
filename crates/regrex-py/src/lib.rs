@@ -173,6 +173,7 @@ fn loaded_from(table: Table) -> regrex_io::Loaded {
         rows_with_extra_cells: Vec::new(),
         sheet_origin: (0, 0),
         file_columns: Vec::new(),
+        pandas_names: Vec::new(),
         second_header_line: false,
         ignored: Vec::new(),
         sheet_read: None,

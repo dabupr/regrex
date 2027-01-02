@@ -77,6 +77,19 @@ pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec
     out
 }
 
+/// The key pandas reads file column `header` by, quoted: `"net"`, or
+/// `"Unnamed: 0"` for a column the file left unnamed (#656).
+fn py_key(loaded: &Loaded, header: &str) -> String {
+    let renamed = loaded.header_position(header).and_then(|i| {
+        loaded
+            .pandas_names
+            .iter()
+            .find(|(c, _)| *c == i)
+            .map(|(_, n)| n.as_str())
+    });
+    py_string(renamed.unwrap_or(header))
+}
+
 /// Values a lookup may have to be written out (`CASE … END` with one
 /// branch per value).
 const MAX_LOOKUP: usize = 60;
@@ -147,7 +160,7 @@ pub fn export_lookups(loaded: &Loaded, target: Target) -> Vec<Exported> {
                     .collect();
                 format!(
                     "df[{}].astype(str).str.strip().map({{{}}})",
-                    py_string(header),
+                    py_key(loaded, header),
                     items.join(", ")
                 )
             }
@@ -693,7 +706,7 @@ impl Writer<'_> {
                     .ok_or_else(|| format!("{name} is not a column of the file"))?];
                 return Ok(format!(
                     "pd.to_numeric(df[{}].astype(str).str.split(r\"±|\\+/?-\").str[0].str.strip(\" (\"), errors=\"coerce\")",
-                    py_string(header)
+                    py_key(self.loaded, header)
                 ));
             }
             if how == "durations as minutes" {
@@ -702,7 +715,7 @@ impl Writer<'_> {
                     .header_position(name)
                     .ok_or_else(|| format!("{name} is not a column of the file"))?];
                 return match self.target {
-                    Target::Python => Ok(format!("_minutes(df[{}])", py_string(header))),
+                    Target::Python => Ok(format!("_minutes(df[{}])", py_key(self.loaded, header))),
                     _ => Err(format!("{name} holds durations written as text (2h 30m), which {} can't read as numbers", if self.target == Target::Sql { "SQL" } else { "Excel" })),
                 };
             }
@@ -723,10 +736,11 @@ impl Writer<'_> {
             .flatten()
         {
             return match self.target {
-                Target::Python if self.comma_decimal() => {
-                    Ok(format!("_number(df[{}], \",\")", py_string(header)))
-                }
-                Target::Python => Ok(format!("_number(df[{}])", py_string(header))),
+                Target::Python if self.comma_decimal() => Ok(format!(
+                    "_number(df[{}], \",\")",
+                    py_key(self.loaded, header)
+                )),
+                Target::Python => Ok(format!("_number(df[{}])", py_key(self.loaded, header))),
                 Target::Sql | Target::Excel => Err(format!(
                     "{name} is written as text, such as {example:?}: convert it to numbers first"
                 )),
@@ -734,7 +748,7 @@ impl Writer<'_> {
         }
         Ok(match self.target {
             Target::Sql => sql_name(header),
-            Target::Python => format!("df[{}]", py_string(header)),
+            Target::Python => format!("df[{}]", py_key(self.loaded, header)),
             Target::Excel => self.column_cell(position),
         })
     }
@@ -817,7 +831,7 @@ impl Writer<'_> {
                 let unit = if minutes { "minutes" } else { "days" };
                 Ok(format!(
                     "((pd.to_datetime(df[{}]) - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta({unit}=1))",
-                    py_string(header)
+                    py_key(self.loaded, header)
                 ))
             }
             Target::Excel => {
@@ -854,7 +868,7 @@ impl Writer<'_> {
                 }
                 Ok(format!(
                     "(pd.to_timedelta(df[{}].astype(str).str.strip().str.replace(r\"^(\\d+:\\d\\d)$\", r\"\\1:00\", regex=True).str.replace(r\"^(\\d+:\\d\\d\\.\\d+)$\", r\"0:\\1\", regex=True)) / pd.Timedelta(minutes=1))",
-                    py_string(header)
+                    py_key(self.loaded, header)
                 ))
             }
             Target::Excel => Ok(format!("({} * 1440)", self.column_cell(position))),
@@ -881,7 +895,7 @@ impl Writer<'_> {
             ),
             Target::Python => format!(
                 "pd.to_numeric({}.astype(str).str.replace({}, \"\", regex=False).str.strip(), errors=\"coerce\")",
-                format_args!("df[{}]", py_string(header)),
+                format_args!("df[{}]", py_key(self.loaded, header)),
                 py_string(unit)
             ),
             Target::Excel => format!(
@@ -1204,7 +1218,7 @@ impl Writer<'_> {
         let header = &self.loaded.header[position];
         Ok(match self.target {
             Target::Sql => sql_name(header),
-            Target::Python => format!("df[{}]", py_string(header)),
+            Target::Python => format!("df[{}]", py_key(self.loaded, header)),
             Target::Excel => self.column_cell(position),
         })
     }
@@ -1247,7 +1261,7 @@ impl Writer<'_> {
         let header = &self.loaded.header[position];
         Some(match self.target {
             Target::Sql => sql_name(header),
-            Target::Python => format!("pd.to_datetime(df[{}])", py_string(header)),
+            Target::Python => format!("pd.to_datetime(df[{}])", py_key(self.loaded, header)),
             Target::Excel => self.column_cell(position),
         })
     }
@@ -1568,6 +1582,7 @@ mod tests {
             rows_with_extra_cells: Vec::new(),
             sheet_origin: (0, 0),
             file_columns: Vec::new(),
+            pandas_names: Vec::new(),
             second_header_line: false,
             ignored: Vec::new(),
             sheet_read: None,
@@ -1670,6 +1685,47 @@ mod tests {
             code.starts_with("IF(AND(ISNUMBER(A2), A2 < 16), \"child\""),
             "{code}"
         );
+    }
+
+    #[test]
+    fn python_reads_unnamed_and_repeated_columns_as_pandas_names_them() {
+        // A blank name (the index pandas writes) and a name given twice
+        // (#656).
+        let mut text = String::from(",a,a,b\n");
+        for i in 0..30 {
+            text.push_str(&format!("{i},{},{},{}\n", i + 1, 2 * (i + 1), 3 * i));
+        }
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        assert_eq!(
+            loaded.pandas_names,
+            [(0, "Unnamed: 0".to_string()), (2, "a.1".to_string())]
+        );
+        let table = &loaded.table;
+        let col = |n: &str| table.names.iter().position(|x| x == n).unwrap();
+        let (unnamed, second) = (col("column1"), col("a_2"));
+        let d = |target: usize, formula: Expr| {
+            regrex_core::check_formula(table, target, &formula, &regrex_core::ScanConfig::default())
+        };
+        let times = |k: f64, c: usize| {
+            Expr::Binary(
+                regrex_core::expr::BinaryOp::Mul,
+                Box::new(Expr::Const(k)),
+                Box::new(Expr::Var(c)),
+            )
+        };
+        let derived = [
+            d(col("b"), times(3.0, unnamed)),
+            d(second, times(2.0, col("a"))),
+        ];
+        let code: Vec<String> = export_on(&loaded, table, &derived, Target::Python)
+            .into_iter()
+            .map(|e| e.code.unwrap_or_default())
+            .collect();
+        assert!(code[0].contains(r#"df["Unnamed: 0"]"#), "{code:?}");
+        assert!(code[1].contains(r#"df["a"]"#), "{code:?}");
+        let reads_second = [d(col("b"), times(1.5, second))];
+        let code = export_on(&loaded, table, &reads_second, Target::Python).remove(0);
+        assert!(code.code.unwrap_or_default().contains(r#"df["a.1"]"#));
     }
 
     #[test]

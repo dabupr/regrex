@@ -102,6 +102,10 @@ pub struct Loaded {
     /// The position in the file of each column of `header`, when empty
     /// columns of the file were left out; empty when none was.
     pub file_columns: Vec<usize>,
+    /// Columns of `header` renamed because the file left their name blank
+    /// (`column1`) or gave it twice (`a_2`), with the name pandas reads
+    /// them by (`Unnamed: 0`, `a.1`): what exported Python code uses.
+    pub pandas_names: Vec<(usize, String)>,
     /// Whether the header takes two lines, the first naming groups of
     /// columns (`Sales,,Costs,`) and the second the columns (`Q1,Q2,Q1,Q2`),
     /// joined in the names (`Sales Q1`).
@@ -1227,12 +1231,31 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         Some((header, rows)) => (header, rows, true),
         None => (header, rows, false),
     };
+    // What pandas calls the columns renamed: `Unnamed: 0` for a blank
+    // name, `a.1` for the second `a`.
+    let mut pandas: Vec<Option<String>> = Vec::with_capacity(header.len());
+    let mut times: std::collections::HashMap<&str, usize> = Default::default();
+    for (c, raw) in header.iter().enumerate() {
+        if raw.trim().is_empty() {
+            pandas.push(Some(format!("Unnamed: {c}")));
+            continue;
+        }
+        let n = times.entry(raw.as_str()).or_insert(0);
+        pandas.push((*n > 0).then(|| format!("{raw}.{n}")));
+        *n += 1;
+    }
     let header = unique_header(header);
     let mut table = Table::default();
     let mut skipped = Vec::new();
     let mut categories = Vec::new();
     let mut converted = Vec::new();
     let (header, rows, file_columns) = without_blank_columns(header, rows);
+    let pandas_names: Vec<(usize, String)> = (0..header.len())
+        .filter_map(|i| {
+            let at = file_columns.get(i).copied().unwrap_or(i);
+            Some((i, pandas.get(at)?.clone()?))
+        })
+        .collect();
     // If any cell in the file clearly uses a decimal comma, they all do.
     let comma_decimal = rows.iter().any(|r| r.iter().any(clearly_decimal_comma));
     let lines_below_data = notes_below(&rows, header.len());
@@ -1359,6 +1382,7 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         rows_with_extra_cells,
         sheet_origin: (0, 0),
         file_columns,
+        pandas_names,
         second_header_line,
         ignored: Vec::new(),
         sheet_read: None,
