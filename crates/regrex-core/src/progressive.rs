@@ -120,7 +120,7 @@ pub fn scan_quick(
             derived.push(c.clone());
         }
     }
-    let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
+    let skip: Vec<bool> = crate::scan::skipped_as_copies(&copies);
     let stop = &config.search.stop;
     // Each formula confirmed, and whether its search was stopped.
     let confirm = |d: &DerivedColumn| {

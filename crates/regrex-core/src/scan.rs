@@ -561,10 +561,19 @@ pub fn explain_column_in(
     copies: &[Option<DerivedColumn>],
     profile: &crate::profile::Profile,
 ) -> Option<DerivedColumn> {
+    // A copy on only some rows gives way to a formula of more (#600).
     if let Some(copy) = copies.get(target).and_then(Option::as_ref) {
+        if copy.matched < copy.checked {
+            let mut without = copies.to_vec();
+            without[target] = None;
+            let found = explain_column_in(table, target, config, &without, profile);
+            return found
+                .filter(|f| f.matched > copy.matched)
+                .or_else(|| Some(copy.clone()));
+        }
         return Some(copy.clone());
     }
-    let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
+    let skip: Vec<bool> = crate::scan::skipped_as_copies(copies);
     let explain = |config: &ScanConfig| {
         let go_on = || !config.search.stop.is_stopped();
         let found = explain_column_skipping(table, target, config, &skip);
@@ -685,6 +694,24 @@ pub fn explain_column_detailed_in(
     profile: &crate::profile::Profile,
     on_event: &dyn Fn(ScanEvent),
 ) -> Explanation {
+    // A copy on only some rows gives way to a formula of more (#600).
+    let partial = copies
+        .get(target)
+        .and_then(Option::as_ref)
+        .filter(|c| c.matched < c.checked)
+        .cloned();
+    if let Some(copy) = partial {
+        let mut without = copies.to_vec();
+        without[target] = None;
+        let e = explain_column_detailed_in(table, target, config, &without, profile, on_event);
+        if e.found.as_ref().is_some_and(|f| f.matched > copy.matched) {
+            return e;
+        }
+        return Explanation {
+            found: Some(copy),
+            near_misses: Vec::new(),
+        };
+    }
     if let Some(copy) = copies.get(target).and_then(Option::as_ref) {
         on_event(ScanEvent::Done {
             target,
@@ -696,7 +723,7 @@ pub fn explain_column_detailed_in(
             near_misses: Vec::new(),
         };
     }
-    let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
+    let skip: Vec<bool> = crate::scan::skipped_as_copies(copies);
     // Done is told once, at the end, with what was finally found.
     let quiet = |event: ScanEvent| {
         if !matches!(event, ScanEvent::Done { .. }) {
@@ -1039,6 +1066,16 @@ fn untangle(
             None => i += 1,
         }
     }
+}
+
+/// The columns left out of the inputs as copies of another: a copy on only
+/// some rows (`subtotal = total` where shipping is free) is still an input
+/// (`total = subtotal + shipping`, #600).
+pub(crate) fn skipped_as_copies(copies: &[Option<DerivedColumn>]) -> Vec<bool> {
+    copies
+        .iter()
+        .map(|c| c.as_ref().is_some_and(|d| d.matched == d.checked))
+        .collect()
 }
 
 /// Searches one column again, with some columns left out as copies.
@@ -1408,7 +1445,7 @@ pub fn inputs_tried(
     if !searched {
         return Vec::new();
     }
-    let skip: Vec<bool> = copies.iter().map(Option::is_some).collect();
+    let skip: Vec<bool> = crate::scan::skipped_as_copies(copies);
     select_inputs(table, target, config.max_inputs, &skip)
 }
 
@@ -2116,6 +2153,20 @@ fn explain_column_inner(
             {
                 formula = share;
                 matched = share_rows;
+            }
+        }
+    }
+    // The distance between two points given by their coordinates
+    // (`sqrt((x2 - x1)^2 + (y2 - y1)^2)`): too long for the search (#601).
+    if short(matched.len()) && !stopped() {
+        if let Some((d, d_rows)) =
+            distance_of_points(table, &candidates_cols, target, &rows, config)
+        {
+            if more(d_rows.len(), &d, matched.len(), &formula)
+                && !matches_by_chance(table, target, config, &d, &rows, d_rows.len())
+            {
+                formula = d;
+                matched = d_rows;
             }
         }
     }
@@ -4648,6 +4699,60 @@ fn longer_plain_of(
 /// `a * b * (k0 + k1 * c)` for three inputs, with short constants: a net
 /// amount from units, a price and a discount in percent (#464). The line
 /// is fitted to `target / (a * b)` on a spread of rows.
+/// `sqrt((a - b)^2 + (c - d)^2)` for two pairs of the top candidates, the
+/// distance between points `(b, d)` and `(a, c)`; the one that holds on the
+/// most rows, if enough (#601).
+fn distance_of_points(
+    table: &Table,
+    candidates: &[usize],
+    target: usize,
+    rows: &[usize],
+    config: &ScanConfig,
+) -> Option<(Expr, Vec<usize>)> {
+    let y = &table.columns[target];
+    let tolerance = row_tolerance(table, target, config);
+    let inputs: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&c| c != target && !table.is_category(c) && !table.is_timestamp(c))
+        .take(SHARE_INPUTS)
+        .collect();
+    let pairs: Vec<(usize, usize)> = inputs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &a)| inputs[i + 1..].iter().map(move |&b| (b, a)))
+        .collect();
+    let sample = spread(rows, 20.min(rows.len()));
+    let square = |(a, b): (usize, usize)| {
+        Expr::unary(
+            UnaryOp::Square,
+            Expr::binary(BinaryOp::Sub, Expr::Var(a), Expr::Var(b)),
+        )
+    };
+    let mut best: Option<(Expr, Vec<usize>)> = None;
+    for (i, &p) in pairs.iter().enumerate() {
+        for &q in &pairs[i + 1..] {
+            if p.0 == q.0 || p.0 == q.1 || p.1 == q.0 || p.1 == q.1 {
+                continue;
+            }
+            let f = Expr::unary(
+                UnaryOp::Sqrt,
+                Expr::binary(BinaryOp::Add, square(p), square(q)),
+            );
+            if matching_rows(&f, table, &sample, y, &tolerance).len() * 10 < sample.len() * 9 {
+                continue;
+            }
+            let m = matching_rows(&f, table, rows, y, &tolerance);
+            if (m.len() as f64) >= config.min_match * rows.len() as f64
+                && best.as_ref().is_none_or(|b| m.len() > b.1.len())
+            {
+                best = Some((f, m));
+            }
+        }
+    }
+    best
+}
+
 /// Inputs tried by [`proportional_share`].
 const SHARE_INPUTS: usize = 6;
 
