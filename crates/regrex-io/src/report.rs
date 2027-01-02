@@ -523,6 +523,40 @@ impl RuleJson {
             .collect()
     }
 
+    /// [`RuleJson::all`], with the labels of a flag written `True` and
+    /// `False` in the file given as the file writes them, not as 1 and 0
+    /// (#671).
+    pub fn of(loaded: &crate::Loaded) -> Vec<Self> {
+        let mut rules = Self::all(&loaded.table);
+        for rule in &mut rules {
+            let Some(words) = flag_words(loaded, &rule.column) else {
+                continue;
+            };
+            let word = |label: &str| match label {
+                "1" => words.0.clone(),
+                "0" => words.1.clone(),
+                other => other.to_string(),
+            };
+            let (cases, otherwise) = match rule.rule.rsplit_once(", else ") {
+                Some((cases, last)) => (cases, Some(last)),
+                None => (rule.rule.as_str(), None),
+            };
+            let mut text: Vec<String> = cases
+                .split("; ")
+                .map(|case| match case.split_once(" when ") {
+                    Some((label, condition)) => format!("{} when {condition}", word(label)),
+                    None => case.to_string(),
+                })
+                .collect();
+            if let Some(last) = otherwise {
+                let cases = text.join("; ");
+                text = vec![format!("{cases}, else {}", word(last))];
+            }
+            rule.rule = text.join("; ");
+        }
+        rules
+    }
+
     /// One line of text: `alone = 1 when sibsp = 0 and parch = 0, else 0`,
     /// with the rows that break it.
     pub fn text(&self) -> String {
@@ -544,6 +578,46 @@ impl RuleJson {
                 rows.join(", ")
             )
         }
+    }
+}
+
+/// How column `name` writes true and false, when every filled cell is one
+/// of the two words (`True`, `FALSE`, `true`).
+fn flag_words(loaded: &crate::Loaded, name: &str) -> Option<(String, String)> {
+    let position = loaded.header_position(name)?;
+    let (mut yes, mut no) = (None, None);
+    for r in 0..loaded.rows.len() {
+        let cell = loaded.rows.cell(r, position).trim();
+        if crate::cells::is_missing(cell) {
+            continue;
+        }
+        if cell.eq_ignore_ascii_case("true") {
+            yes.get_or_insert_with(|| cell.to_string());
+        } else if cell.eq_ignore_ascii_case("false") {
+            no.get_or_insert_with(|| cell.to_string());
+        } else {
+            return None;
+        }
+    }
+    // A column of one word still names the other the same way.
+    match (yes, no) {
+        (None, None) => None,
+        (Some(y), None) => Some((y.clone(), same_case(&y, "false"))),
+        (None, Some(n)) => Some((same_case(&n, "true"), n)),
+        (Some(y), Some(n)) => Some((y, n)),
+    }
+}
+
+/// `word` in the case `like` is written in: `TRUE` gives `FALSE`.
+fn same_case(like: &str, word: &str) -> String {
+    if like.chars().all(|c| c.is_ascii_uppercase()) {
+        word.to_ascii_uppercase()
+    } else if like.starts_with(|c: char| c.is_ascii_uppercase()) {
+        let mut w = word.to_string();
+        w[..1].make_ascii_uppercase();
+        w
+    } else {
+        word.to_string()
     }
 }
 
@@ -1798,7 +1872,7 @@ impl ScanReport {
         let (text_relations, not_found, rules, (profile, trends)) = side_by_side(
             || TextRelationJson::all(loaded),
             || not_found(table, derived, stopped, &unrelated),
-            || RuleJson::all(table),
+            || RuleJson::of(loaded),
             || {
                 let profile = regrex_core::profile(table);
                 let trends = TrendJson::with_profile(table, derived, &profile);

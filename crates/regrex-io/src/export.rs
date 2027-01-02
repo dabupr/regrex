@@ -1094,6 +1094,14 @@ impl Writer<'_> {
         };
         // A flag the file writes as true and false is a boolean: `TRUE`,
         // not 1, in Excel, where `TRUE = 1` does not hold (#654).
+        // `1`, or `True` as a rule on such a column may say (#671).
+        let flag_value = |t: &str| -> Option<f64> {
+            match t.trim().to_ascii_lowercase().as_str() {
+                "true" => Some(1.0),
+                "false" => Some(0.0),
+                other => other.parse().ok(),
+            }
+        };
         let truth = |v: f64| -> Option<String> {
             let yes = match v {
                 1.0 => true,
@@ -1177,6 +1185,9 @@ impl Writer<'_> {
                             Operand::Number(v) if flag => {
                                 truth(*v).map_or_else(|| operand(p, text), Ok)
                             }
+                            Operand::Text(t) if flag => flag_value(t)
+                                .and_then(truth)
+                                .map_or_else(|| operand(p, text), Ok),
                             _ => operand(p, text),
                         })
                         .collect::<Result<Vec<_>, String>>()?;
@@ -1217,16 +1228,12 @@ impl Writer<'_> {
                     let flag = matches!(o, Operand::Column(c) if self.boolean(*c));
                     let items: Vec<String> = set
                         .iter()
-                        .map(|v| {
-                            match v
-                                .parse::<f64>()
-                                .ok()
-                                .and_then(|x| truth(x).filter(|_| flag))
-                            {
+                        .map(
+                            |v| match flag_value(v).and_then(|x| truth(x).filter(|_| flag)) {
                                 Some(t) => t,
                                 None => value(v, text),
-                            }
-                        })
+                            },
+                        )
                         .collect();
                     Ok(match (self.target, negated) {
                         (Target::Sql, false) => format!("{left} IN ({})", items.join(", ")),
@@ -1256,10 +1263,7 @@ impl Writer<'_> {
         let label = |l: &Label| -> Code {
             match &l.formula {
                 Some(e) => self.expr(e),
-                None => Ok(l
-                    .text
-                    .parse::<f64>()
-                    .ok()
+                None => Ok(flag_value(&l.text)
                     .and_then(|v| truth(v).filter(|_| flag))
                     .unwrap_or_else(|| value(&l.text, text))),
             }

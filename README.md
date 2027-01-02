@@ -92,7 +92,7 @@ CSV (comma, semicolon, tab or `|`, or columns lined up with spaces as `numpy.sav
 | Command | What it does |
 |---|---|
 | `regrex scan FILE` | Finds the derived columns, their formulas and the rows that break them. |
-| `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations, and the conditions that set yes/no columns and categories (`alone = 1 when sibsp = 0 and parch = 0`). Takes about as long as reading the file. |
+| `regrex describe FILE` | Tells what the table holds without searching: each column's role, values and range, groups, order, text relations, and the conditions that set yes/no columns and categories (`alone = True when sibsp = 0 and parch = 0`). Takes about as long as reading the file. |
 | `regrex fit FILE --target y` | Lists candidate formulas for one column, ranked by error and complexity. |
 | `regrex check NEW_FILE --report SAVED.json` | Checks the formulas of a saved scan on new data, without searching again. |
 | `regrex check FILE --formula "vat = rate * net"` | Checks a formula you suspect: the rows that follow it and those that break it. Names that are not columns are constants to fit (here the rate); one that looks like a misspelled column is warned about. A rule as the scan writes it (`late = yes when delivered > due, else no`) is checked too. `--export sql` (or `python`, `excel`) prints the formula or rule checked as code instead. |

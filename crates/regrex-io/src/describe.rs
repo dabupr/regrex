@@ -118,7 +118,7 @@ impl Description {
                 })
                 .collect(),
             text_relations: TextRelationJson::all(loaded),
-            rules: crate::report::RuleJson::all(&loaded.table),
+            rules: crate::report::RuleJson::of(loaded),
             joined: joined.cloned(),
         }
     }

@@ -406,7 +406,7 @@ impl AgentReport {
             columns: out_columns,
             structure: StructureJson::with_profile(table, &profile),
             text_relations: TextRelationJson::all(loaded),
-            rules: crate::report::RuleJson::all(table),
+            rules: crate::report::RuleJson::of(loaded),
             placeholders: crate::report::PlaceholderJson::with_profile(table, &profile),
             joined: None,
             quick: None,

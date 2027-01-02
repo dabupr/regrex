@@ -2346,6 +2346,54 @@ fn export_does_not_round_a_column_of_full_floats() {
     std::fs::write(&path, &csv).unwrap();
     let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--export", "sql"]);
     assert!(ok, "{stderr}");
-    assert!(stdout.contains("  \"a\" * 1.0 / \"b\" AS \"ratio_regrex\""), "{stdout}");
+    assert!(
+        stdout.contains("  \"a\" * 1.0 / \"b\" AS \"ratio_regrex\""),
+        "{stdout}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_rule_on_a_true_false_column_says_true_and_false() {
+    // Not 1 and 0, and the rule fills and exports as written (#671).
+    let dir = std::env::temp_dir().join(format!("regrex-true-false-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let gaps = dir.join("gaps.csv");
+    let (mut csv, mut with_gaps) = (
+        String::from("due,delivered,late\n"),
+        String::from("due,delivered,late\n"),
+    );
+    for i in 0..60 {
+        let (due, delivered) = (i * 3 % 50, (i * 3 % 50) + (i % 5) - 2);
+        let late = if delivered > due { "TRUE" } else { "FALSE" };
+        csv.push_str(&format!("{due},{delivered},{late}\n"));
+        let cell = if i == 7 { "" } else { late };
+        with_gaps.push_str(&format!("{due},{delivered},{cell}\n"));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    std::fs::write(&gaps, &with_gaps).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", file]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("late = TRUE when delivered > due, else FALSE"),
+        "{stdout}"
+    );
+    let report = dir.join("report.json");
+    let (_, json, _) = regrex(&["scan", file, "--json"]);
+    std::fs::write(&report, json).unwrap();
+    let (ok, stdout, stderr) = regrex(&[
+        "fill",
+        gaps.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.lines().nth(8), csv.lines().nth(8), "{stdout}");
+    let rule = "late = TRUE when delivered > due, else FALSE";
+    let (ok, stdout, _) = regrex(&["check", file, "--formula", rule, "--export", "sql"]);
+    assert!(ok);
+    assert!(stdout.contains("THEN TRUE ELSE FALSE END"), "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

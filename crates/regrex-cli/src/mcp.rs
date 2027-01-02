@@ -568,7 +568,7 @@ fn tools() -> Value {
         {
             "name": "describe_table",
             "title": "Describe a table",
-            "description": "Tells what a table holds without searching for formulas, in about the time it takes to read it: every column (text or number, distinct values, range, missing cells, how it was read), how the table is laid out (columns that split the rows into groups, the column that orders them, and the role of each column: group key, order, regime, code, identifier, flag, constant or measurement) the relations between text columns, and the rules that set flags and categories (adult_male = 1 when who = man; alone = 1 when sibsp = 0 and parch = 0). Call it first on a large or unknown file to decide which columns to scan.",
+            "description": "Tells what a table holds without searching for formulas, in about the time it takes to read it: every column (text or number, distinct values, range, missing cells, how it was read), how the table is laid out (columns that split the rows into groups, the column that orders them, and the role of each column: group key, order, regime, code, identifier, flag, constant or measurement) the relations between text columns, and the rules that set flags and categories (adult_male = True when who = man; alone = True when sibsp = 0 and parch = 0). Call it first on a large or unknown file to decide which columns to scan.",
             "inputSchema": {
                 "type": "object",
                 "properties": file.clone(),

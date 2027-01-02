@@ -102,7 +102,7 @@ class TextRelation(TypedDict):
 
 class Rule(TypedDict, total=False):
     """A flag or a category set by a condition on other columns, such as
-    ``adult_male = 1 when who = man, else 0``."""
+    ``adult_male = True when who = man, else False``."""
 
     column: str
     rule: str
