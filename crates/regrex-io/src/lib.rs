@@ -941,8 +941,19 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
     if s.is_empty() {
         return None;
     }
-    if let Some(plain) = plain_number(s) {
-        return Some(plain);
+    // `12.000` among decimal commas groups thousands with a dot.
+    let dotted = comma_decimal && s.contains('.') && !s.contains(',') && {
+        let digits = s.trim_start_matches(['-', '+']);
+        let mut groups = digits.split('.');
+        groups
+            .next()
+            .is_some_and(|g| (1..=3).contains(&g.len()) && g != "0")
+            && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if !dotted {
+        if let Some(plain) = plain_number(s) {
+            return Some(plain);
+        }
     }
     // The minus sign of typeset text (U+2212), as word processors and
     // web pages write it: −5%.
@@ -1005,6 +1016,22 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
                 s.replace(',', "")
             } else {
                 s.replace(',', ".")
+            }
+        }
+        // `1.234.567`, or `12.000` in a file of decimal commas: thousands.
+        (None, Some(d)) => {
+            let after = &s[d + 1..];
+            let grouped = s
+                .split('.')
+                .skip(1)
+                .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()));
+            if grouped
+                && (s.matches('.').count() > 1
+                    || comma_decimal && after.len() == 3 && !s.starts_with("0."))
+            {
+                s.replace('.', "")
+            } else {
+                s.to_string()
             }
         }
         _ => s.to_string(),
@@ -1654,6 +1681,13 @@ mod tests {
         assert_eq!(parse_number(""), None);
         assert_eq!(parse_number("inf"), None);
         assert_eq!(parse_number_with("1,234", true), Some((1.234, 3)));
+        // Among decimal commas a dot groups thousands: 12.000 is twelve thousand.
+        assert_eq!(parse_number_with("12.000", true), Some((12000.0, 0)));
+        assert_eq!(parse_number_with("1.234.567", true), Some((1234567.0, 0)));
+        assert_eq!(parse_number_with("12.000", false), Some((12.0, 3)));
+        assert_eq!(parse_number_with("0.500", true), Some((0.5, 3)));
+        assert_eq!(parse_number_with("1.5", true), Some((1.5, 1)));
+        assert_eq!(parse_number_with("1.234.567", false), Some((1234567.0, 0)));
     }
 
     #[test]

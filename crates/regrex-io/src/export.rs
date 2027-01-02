@@ -353,6 +353,13 @@ impl Writer<'_> {
     /// each database counts dates and times in its own way.
     fn as_written(&self, code: &str, how: &str) -> Option<Result<(String, &'static str), String>> {
         use crate::cells::{DATES_NOTE, DATE_TIMES_NOTE, MIN_SEC_NOTE, TIMES_NOTE};
+        // `48,09 €`: the number, without its unit.
+        if how.starts_with("numbers in ") {
+            return Some(Ok((
+                code.to_string(),
+                "a number, without the unit the file writes after it",
+            )));
+        }
         if how == MIN_SEC_NOTE {
             return Some(match self.target {
                 Target::Python => Ok((
@@ -749,22 +756,33 @@ impl Writer<'_> {
     fn without_unit(&self, name: &str, how: &str) -> Option<String> {
         let unit = how.strip_prefix("numbers in ")?;
         let position = self.loaded.header_position(name)?;
-        let cells = (0..self.loaded.rows.len()).map(|r| self.loaded.rows.cell(r, position));
-        if cells.clone().any(|c| c.contains(',')) {
-            return None;
-        }
+        let mut cells = (0..self.loaded.rows.len()).map(|r| self.loaded.rows.cell(r, position));
+        let comma_decimal = self.comma_decimal();
+        let commas = cells.any(|c| c.contains(',') || comma_decimal && c.contains('.'));
+        // In Python a comma is the file's decimal comma (`0,163 €/kWh`, dots
+        // then group thousands) or a thousands separator (`12,000 kWh`).
+        let python_commas = match (commas, comma_decimal) {
+            (false, _) => "",
+            (true, true) => {
+                ".str.replace(\".\", \"\", regex=False).str.replace(\",\", \".\", regex=False)"
+            }
+            (true, false) => ".str.replace(\",\", \"\", regex=False)",
+        };
         let header = &self.loaded.header[position];
         Some(match self.target {
+            Target::Sql if commas => return None,
             Target::Sql => format!(
                 "CAST(TRIM(REPLACE({}, {}, '')) AS REAL)",
                 sql_name(header),
                 sql_string(unit)
             ),
             Target::Python => format!(
-                "pd.to_numeric({}.astype(str).str.replace({}, \"\", regex=False).str.strip(), errors=\"coerce\")",
+                "pd.to_numeric({}.astype(str).str.replace({}, \"\", regex=False).str.strip(){python_commas}, errors=\"coerce\")",
                 format_args!("df[{}]", py_string(header)),
                 py_string(unit)
             ),
+            // A spreadsheet reads `0,163` in the user's language, as it
+            // reads the plain numbers of the file.
             Target::Excel => format!(
                 "VALUE(TRIM(SUBSTITUTE({}2, {}, \"\")))",
                 column_letters(position),
@@ -1481,14 +1499,33 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("VALUE(TRIM(SUBSTITUTE(A2, \"kg\", \"\")))"));
-        // With a decimal comma the code would read 2,5 wrong.
-        let l =
-            crate::load_bytes("w.csv", b"weight;price\n2,5 kg;5\n1 kg;2\n3 kg;6\n", None).unwrap();
+        // With a decimal comma Python turns it into a dot; SQL can't.
+        let l = crate::load_bytes(
+            "w.csv",
+            b"weight;price\n2,5 kg;5\n1.200 kg;2400\n3 kg;6\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(l.table.columns[0][1], 1200.0);
+        let python = export(&l, &[derived_on(&l, "2 * weight")], Target::Python)[0].clone();
         assert!(
-            export(&l, &[derived_on(&l, "2 * weight")], Target::Python)[0]
-                .code
-                .is_none()
+            python.code.as_deref().unwrap().contains(
+                ".str.replace(\".\", \"\", regex=False).str.replace(\",\", \".\", regex=False)"
+            ),
+            "{python:?}"
         );
+        assert!(export(&l, &[derived_on(&l, "2 * weight")], Target::Sql)[0]
+            .code
+            .is_none());
+        // A computed column with a unit is written as the number.
+        let l = crate::load_bytes(
+            "c.csv",
+            b"kWh,rate,cost\n10,2,20 EUR\n4,3,12 EUR\n5,2,10 EUR\n",
+            None,
+        )
+        .unwrap();
+        let cost = export(&l, &[derived_on(&l, "kWh * rate")], Target::Python)[0].clone();
+        assert!(cost.code.is_some(), "{cost:?}");
     }
 
     #[test]

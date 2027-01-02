@@ -600,3 +600,18 @@ test("a pace of 5:28 under min/km is minutes and seconds, and found as time over
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator('article[data-column="Pace"]')).toContainText("Pace = Time / Distance", { timeout: 45_000 });
 });
+
+test("a bill with decimal commas reads 12.000 kWh as twelve thousand", async ({ page }) => {
+  await page.goto("./");
+  const rows = [
+    ["12.000", "12.295", 295],
+    ["12.295", "12.674", 379],
+    ["12.674", "13.072", 398],
+    ["13.072", "13.300", 228],
+    ["13.300", "13.612", 312],
+    ["13.612", "13.850", 238],
+  ].map(([a, b, c], i) => `m${i};${a} kWh;${b} kWh;${c} kWh;0,15${i} €`);
+  await open(page, "llum.csv", `Mes;Lectura anterior;Lectura actual;Consum;Preu\n${rows.join("\n")}\n`);
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator("#cards")).toContainText("Consum = Lectura actual - Lectura anterior", { timeout: 45_000 });
+});
