@@ -1589,6 +1589,47 @@ fn fill_from_formulas_and_rules_given() {
 }
 
 #[test]
+fn fill_a_rule_from_a_label_another_rule_gave() {
+    // #647: `adult = 1 when who = man, else 0` sees the `who` that its own
+    // rule just filled, and `class` is looked up by `pclass`, the number
+    // set by it.
+    let dir = std::env::temp_dir().join(format!("regrex-fill-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("people.csv");
+    let mut csv = String::from("age,sex,who,adult,class,pclass\n");
+    let classes = ["First", "Second", "Third"];
+    for i in 0..240 {
+        let age = (i * 7) % 70 + 1;
+        let sex = if (i / 3) % 2 == 0 { "male" } else { "female" };
+        let who = match (age < 16, sex) {
+            (true, _) => "child",
+            (false, "male") => "man",
+            _ => "woman",
+        };
+        let adult = u8::from(who == "man");
+        let p = (i * 5) % 3;
+        let (who, adult, class) = match i {
+            48 => ("", String::new(), classes[p]),
+            11 => (who, adult.to_string(), ""),
+            _ => (who, adult.to_string(), classes[p]),
+        };
+        csv.push_str(&format!("{age},{sex},{who},{adult},{class},{}\n", p + 1));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    let rows: Vec<&str> = stdout.lines().collect();
+    // Row 48: a man of 57, so adult is 1.
+    assert_eq!(rows[49], "57,male,man,1,First,1", "{stdout}\n{stderr}");
+    assert_eq!(rows[12], "8,female,child,0,Second,2", "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("class = one to one with pclass: 1 filled"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn fill_uses_a_saved_report_and_refuses_two_files() {
     let (path, original) = damaged_invoices("report");
     let report = path.with_file_name("report.json");

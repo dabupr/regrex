@@ -432,7 +432,7 @@ pub fn fill_with_rules(
     let mut filled = fill(loaded, derived, options);
     let formulas = filled.columns.len();
     fill_rules(&mut filled, loaded, rules, options);
-    fill_lookups(&mut filled, loaded, options);
+    fill_lookups(&mut filled, loaded, derived, options);
     let by_rules: usize = filled.columns[formulas..].iter().map(|c| c.filled).sum();
     if by_rules == 0 || derived.is_empty() {
         return filled;
@@ -498,7 +498,14 @@ pub fn fill_with_rules(
 /// Fills the empty cells of a text column set by another (`region = set
 /// by country`, a relation that holds on every row) from the rows with the
 /// same value of that other column (#634).
-pub fn fill_lookups(filled: &mut Filled, loaded: &Loaded, options: FillOptions) {
+pub fn fill_lookups(
+    filled: &mut Filled,
+    loaded: &Loaded,
+    derived: &[DerivedColumn],
+    options: FillOptions,
+) {
+    // (the column filled, the column it is looked up by, what it says)
+    let mut lookups: Vec<(String, String, String)> = Vec::new();
     for relation in crate::text_relations(loaded) {
         let Some(key) = relation
             .formula
@@ -510,9 +517,41 @@ pub fn fill_lookups(filled: &mut Filled, loaded: &Loaded, options: FillOptions) 
         if relation.matched != relation.checked || relation.checked == 0 {
             continue;
         }
+        lookups.push((
+            relation.column.clone(),
+            key.to_string(),
+            relation.formula.clone(),
+        ));
+    }
+    // A category a number is set by (`pclass = by class: Third: 3; …`) is
+    // also looked up by the number, where each number is one label.
+    let table = &loaded.table;
+    for d in derived {
+        let Some(name) = d
+            .formula_text
+            .strip_prefix("by ")
+            .and_then(|t| t.split_once(':'))
+            .map(|(n, _)| n.trim())
+        else {
+            continue;
+        };
+        let is_text = |n: &str| {
+            let c = table.names.iter().position(|x| x == n);
+            c.is_some_and(|c| table.labels.get(c).is_some_and(Option::is_some))
+        };
+        let target = &table.names[d.target];
+        if is_text(name) && !lookups.iter().any(|(c, _, _)| c == name) {
+            lookups.push((
+                name.to_string(),
+                target.clone(),
+                format!("one to one with {target}"),
+            ));
+        }
+    }
+    for (column, key, formula) in lookups {
         let (Some(at), Some(by)) = (
-            loaded.header_position(&relation.column),
-            loaded.header_position(key),
+            loaded.header_position(&column),
+            loaded.header_position(&key),
         ) else {
             continue;
         };
@@ -531,8 +570,8 @@ pub fn fill_lookups(filled: &mut Filled, loaded: &Loaded, options: FillOptions) 
             }
         }
         let mut report = FillColumn {
-            column: relation.column.clone(),
-            formula: relation.formula.clone(),
+            column: column.clone(),
+            formula,
             filled: 0,
             breaks: 0,
             breaks_rows: Vec::new(),
@@ -561,7 +600,7 @@ pub fn fill_lookups(filled: &mut Filled, loaded: &Loaded, options: FillOptions) 
             continue;
         }
         if options.flag {
-            let name = format!("{}_regrex", relation.column);
+            let name = format!("{column}_regrex");
             if !filled.header.contains(&name) {
                 filled.header.push(name);
                 for (row, flag) in filled.rows.iter_mut().zip(flags) {
@@ -650,6 +689,30 @@ pub fn rules_to_fill(
     }
 }
 
+/// `rules` with each after the rules that set the columns it reads (a
+/// rule names its inputs as words), else in their order.
+fn in_fill_order(rules: &[(String, String)]) -> Vec<&(String, String)> {
+    let reads = |rule: &str, column: &str| {
+        rule.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == column)
+    };
+    let mut left: Vec<&(String, String)> = rules.iter().collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        // The first rule that reads no column another rule left sets.
+        let next = (0..left.len())
+            .find(|&i| {
+                !left
+                    .iter()
+                    .enumerate()
+                    .any(|(j, (c, _))| j != i && reads(&left[i].1, c))
+            })
+            .unwrap_or(0);
+        out.push(left.remove(next));
+    }
+    out
+}
+
 /// Fills the empty cells of columns set by a rule (`grade = A when total >=
 /// 90; …`), after [`fill`] filled the formulas, so that a filled `total`
 /// gives its grade (#612). Cells that break a rule are counted, not
@@ -664,27 +727,32 @@ pub fn fill_rules(
         return;
     }
     let width = loaded.header.len();
-    // The table as filled: read again when a formula filled cells.
-    let reread = filled
-        .columns
-        .iter()
-        .any(|c| c.filled + c.replaced > 0)
-        .then(|| {
-            let rows: Vec<Vec<String>> = filled
-                .rows
-                .iter()
-                .map(|r| r.iter().take(width).cloned().collect())
-                .collect();
-            crate::load_rows(loaded.header.clone(), rows).ok()
-        });
-    let table = match reread.flatten() {
-        Some(l) if l.table.n_rows() == loaded.table.n_rows() => l.table,
-        _ => loaded.table.clone(),
+    // The table as filled: read again when a formula or a rule filled
+    // cells, so that `adult_male = 1 when who = man` sees the `who` a rule
+    // just gave.
+    let reread = |filled: &Filled| -> Table {
+        let rows: Vec<Vec<String>> = filled
+            .rows
+            .iter()
+            .map(|r| r.iter().take(width).cloned().collect())
+            .collect();
+        match crate::load_rows(loaded.header.clone(), rows) {
+            Ok(l) if l.table.n_rows() == loaded.table.n_rows() => l.table,
+            _ => loaded.table.clone(),
+        }
     };
-    for (column, rule) in rules {
+    let mut table = if filled.columns.iter().any(|c| c.filled + c.replaced > 0) {
+        reread(filled)
+    } else {
+        loaded.table.clone()
+    };
+    for (column, rule) in in_fill_order(rules) {
         let Some(position) = loaded.header_position(column) else {
             continue;
         };
+        if filled.columns.last().is_some_and(|c| c.filled > 0) {
+            table = reread(filled);
+        }
         let Ok(labels) = crate::rule_check::labels(&table, column, rule) else {
             continue;
         };
