@@ -578,3 +578,25 @@ test("own formula: a spreadsheet formula with times counts them in days, as the 
   await expect(page.locator("#own-result")).toContainText("counts dates and times in days");
   await expect(page.locator("#own-result")).toContainText("all 6 rows");
 });
+
+test("a pace of 5:28 under min/km is minutes and seconds, and found as time over distance", async ({ page }) => {
+  await page.goto("./");
+  const runs = [
+    [6.62, "0:36:13", "5:28"],
+    [14.08, "1:15:27", "5:22"],
+    [10.66, "1:04:32", "6:03"],
+    [6.85, "0:34:05", "4:59"],
+    [9.95, "0:54:31", "5:29"],
+    [11.03, "0:53:24", "4:50"],
+    [13.55, "1:13:40", "5:26"],
+    [11.39, "0:53:34", "4:42"],
+    [7.31, "0:33:59", "4:39"],
+    [9.2, "0:52:54", "5:45"],
+    [11.86, "1:12:02", "6:04"],
+    [12.01, "1:06:20", "5:31"],
+  ];
+  await open(page, "runs.csv", `Distance (km),Time,Pace (min/km)\n${runs.map((r) => r.join(",")).join("\n")}\n`);
+  await expect(page.locator("#data")).toContainText("minutes and seconds as minutes");
+  await page.getByRole("button", { name: "Find derived columns" }).click();
+  await expect(page.locator('article[data-column="Pace"]')).toContainText("Pace = Time / Distance", { timeout: 45_000 });
+});

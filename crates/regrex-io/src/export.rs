@@ -313,7 +313,10 @@ impl Writer<'_> {
             code = rounded;
             notes.extend(note);
         } else if let Some(decimals) = self.table.decimals[d.target] {
-            code = self.round(&code, decimals);
+            // Minutes and seconds are rounded to the second when written back.
+            if target_how != Some(crate::cells::MIN_SEC_NOTE) {
+                code = self.round(&code, decimals);
+            }
         }
         if d.within.is_some() {
             notes.push("an approximate relation".into());
@@ -349,7 +352,16 @@ impl Writer<'_> {
     /// for columns read from text in another way; an error in SQL, where
     /// each database counts dates and times in its own way.
     fn as_written(&self, code: &str, how: &str) -> Option<Result<(String, &'static str), String>> {
-        use crate::cells::{DATES_NOTE, DATE_TIMES_NOTE, TIMES_NOTE};
+        use crate::cells::{DATES_NOTE, DATE_TIMES_NOTE, MIN_SEC_NOTE, TIMES_NOTE};
+        if how == MIN_SEC_NOTE {
+            return Some(match self.target {
+                Target::Python => Ok((
+                    format!("pd.to_timedelta(np.round(np.asarray({code}, dtype=float) * 60), unit=\"s\")"),
+                    "minutes and seconds (pandas Timedelta)",
+                )),
+                _ => Err("holds minutes and seconds, such as 5:28, which a spreadsheet reads as hours and minutes".into()),
+            });
+        }
         let (python, excel, excel_note, python_note) = match how {
             DATES_NOTE => (
                 format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"D\")"),
@@ -364,7 +376,7 @@ impl Writer<'_> {
                 "a date and time (pandas Timestamp)",
             ),
             TIMES_NOTE => (
-                format!("pd.to_timedelta({code}, unit=\"min\").round(\"ms\")"),
+                format!("pd.to_timedelta(np.round(np.asarray({code}, dtype=float) * 60000), unit=\"ms\")"),
                 format!("{code} / 1440"),
                 "a time: format the Excel cells as times",
                 "a time (pandas Timedelta)",
@@ -645,6 +657,7 @@ impl Writer<'_> {
             crate::cells::DATES_NOTE => false,
             crate::cells::DATE_TIMES_NOTE => true,
             crate::cells::TIMES_NOTE => return self.time_column(name),
+            crate::cells::MIN_SEC_NOTE => return self.minutes_seconds_column(name),
             _ => return None,
         };
         let position = self.loaded.header_position(name)?;
@@ -707,6 +720,25 @@ impl Writer<'_> {
                 ))
             }
             Target::Excel => Ok(format!("({} * 1440)", self.column_cell(position))),
+        })
+    }
+
+    /// A column of minutes and seconds (`5:28`), read as minutes. A
+    /// spreadsheet reads such a cell as hours and minutes, so it is left out.
+    fn minutes_seconds_column(&self, name: &str) -> Option<Code> {
+        let position = self.loaded.header_position(name)?;
+        let header = &self.loaded.header[position];
+        Some(match self.target {
+            Target::Sql => Err(format!(
+                "{name} holds minutes and seconds, which each database reads in its own way"
+            )),
+            Target::Excel => Err(format!(
+                "{name} holds minutes and seconds, such as 5:28, which a spreadsheet reads as hours and minutes"
+            )),
+            Target::Python => Ok(format!(
+                "(pd.to_timedelta(\"0:\" + df[{}].astype(str).str.strip()) / pd.Timedelta(minutes=1))",
+                py_string(header)
+            )),
         })
     }
 
@@ -1357,6 +1389,33 @@ mod tests {
         // A pandas note, not the one for Excel cells.
         assert_eq!(python.note.as_deref(), Some("a time (pandas Timedelta)"));
         assert!(code(Target::Sql).code.is_none());
+    }
+
+    #[test]
+    fn a_pace_in_minutes_and_seconds_is_read_and_written_back_as_such() {
+        let csv = b"Distance (km),Time,Pace (min/km)\n6.62,0:36:13,5:28\n14.08,1:15:27,5:22\n10.66,1:04:32,6:03\n6.85,0:34:05,4:59\n";
+        let l = crate::load_bytes("runs.csv", csv, None).unwrap();
+        let pace = l.table.names.iter().position(|n| n == "Pace").unwrap();
+        assert!((l.table.columns[pace][0] - (5.0 + 28.0 / 60.0)).abs() < 1e-9);
+        assert_eq!(
+            crate::cells::written_as_read(l.table.columns[pace][0], crate::cells::MIN_SEC_NOTE)
+                .as_deref(),
+            Some("5:28")
+        );
+        let d = derived_on(&l, "Time / Distance");
+        let python = export(&l, std::slice::from_ref(&d), Target::Python)[0].clone();
+        let code = python.code.unwrap();
+        assert!(code.ends_with(" * 60), unit=\"s\")"), "{code}");
+        assert!(
+            !code.contains("round(("),
+            "rounded to the second only: {code}"
+        );
+        assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
+            .code
+            .is_none());
+        // Without a header that says minutes, `5:28` is a time of day.
+        let l = crate::load_bytes("t.csv", b"a,b\n5:28,1\n6:03,2\n", None).unwrap();
+        assert_eq!(l.table.columns[0][0], 328.0);
     }
 
     #[test]

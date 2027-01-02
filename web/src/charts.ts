@@ -34,6 +34,7 @@ export function short(x: number | null): string {
 const TIMES = "times as minutes";
 const DATES = "dates as days since 1970-01-01";
 const DATE_TIMES = "dates and times as minutes since 1970-01-01";
+const MIN_SEC = "minutes and seconds as minutes";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -55,6 +56,11 @@ export function asRead(x: number | null, readAs: string | null | undefined, seco
     }
     const m = Math.round(Math.abs(x));
     return `${sign}${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  }
+  if (readAs === MIN_SEC) {
+    // A pace or a lap: 5.47 minutes is 5:28.
+    const s = Math.round(Math.abs(x) * 60);
+    return `${x < 0 ? "-" : ""}${Math.floor(s / 60)}:${pad(s % 60)}`;
   }
   if (readAs === DATES || readAs === DATE_TIMES) {
     const ms = readAs === DATES ? Math.round(x) * 86_400_000 : Math.round(x) * 60_000;

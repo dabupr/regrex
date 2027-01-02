@@ -1948,11 +1948,18 @@ function copyMenu(d: Derived): HTMLElement | null {
   });
   // Why some languages can't be copied, naming them when others can.
   const off = EXPORT_TARGETS.filter(([t]) => ex[t] && !ex[t]!.code);
-  const note = off.map(([t]) => ex[t]!.note).find(Boolean);
+  // Languages left out for the same reason are named together.
+  const why = new Map<string, string[]>();
+  for (const [t, label] of off) {
+    const n = ex[t]!.note?.replace(/^not exportable: /, "");
+    if (n) why.set(n, [...(why.get(n) ?? []), label]);
+  }
   const reason =
-    note && off.length < EXPORT_TARGETS.length
-      ? `${off.map(([, label]) => label).join(" and ")}: ${note.replace(/^not exportable: /, "")}`
-      : note;
+    why.size === 0
+      ? undefined
+      : why.size === 1 && off.length === EXPORT_TARGETS.length
+        ? ex[off[0][0]]!.note
+        : [...why].map(([n, labels]) => `${labels.join(" and ")}: ${n}`).join("; ");
   return el(
     "div",
     { class: "copy-as" },

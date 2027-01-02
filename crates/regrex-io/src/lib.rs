@@ -1375,7 +1375,28 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
                 parsed.iter().flatten().map(|(_, d)| *d).max(),
                 false,
             )
-        } else if let Some(reading) = cells::read_column(&cells, comma_decimal) {
+        } else if let Some(mut reading) = cells::read_column(&cells, comma_decimal) {
+            // `5:28` under `Pace (min/km)` is 5 minutes 28 seconds, not 5 hours.
+            if reading.note == cells::TIMES_NOTE && cells::minutes_header(header_name) {
+                let values: Option<Vec<Option<f64>>> = cells
+                    .iter()
+                    .map(|s| {
+                        if cells::is_missing(s) {
+                            Some(None)
+                        } else {
+                            cells::minutes_seconds(s).map(Some)
+                        }
+                    })
+                    .collect();
+                if let Some(values) = values {
+                    reading.values = values;
+                    // Whole seconds are 1/60 of a minute: a tenth of a minute
+                    // is the closest tolerance in decimals.
+                    reading.decimals = Some(1);
+                    reading.note = cells::MIN_SEC_NOTE.to_string();
+                    reading.timestamp = false;
+                }
+            }
             if unit.is_none() {
                 unit = reading
                     .unit_text

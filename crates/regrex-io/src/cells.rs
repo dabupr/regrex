@@ -514,6 +514,39 @@ struct Stamp {
 pub(crate) const DATES_NOTE: &str = "dates as days since 1970-01-01";
 /// How a column of times (or durations) without dates is read.
 pub(crate) const TIMES_NOTE: &str = "times as minutes";
+/// How a column of `5:28`, minutes and seconds (a pace in min/km, a lap),
+/// is read.
+pub(crate) const MIN_SEC_NOTE: &str = "minutes and seconds as minutes";
+
+/// Whether a header says its `M:SS` cells are minutes and seconds, not hours
+/// and minutes: `Pace (min/km)`, `pace`, `Lap [min]`.
+pub(crate) fn minutes_header(header: &str) -> bool {
+    let h = header.to_lowercase();
+    h.contains("pace")
+        || ["(min", "[min", "min/", "mm:ss", "m:ss", "min:s"]
+            .iter()
+            .any(|m| h.contains(m))
+}
+
+/// `M:SS` or `MM:SS`, minutes and seconds, as minutes (`5:28` is 5.47).
+pub(crate) fn minutes_seconds(cell: &str) -> Option<f64> {
+    let t = cell.trim();
+    let (sign, t) = match t.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, t),
+    };
+    let (m, sec) = t.split_once(':')?;
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if !digits(m) || m.len() > 3 || !digits(sec) || sec.len() != 2 {
+        return None;
+    }
+    let seconds: f64 = sec.parse().ok()?;
+    if seconds >= 60.0 {
+        return None;
+    }
+    Some(sign * (m.parse::<f64>().ok()? + seconds / 60.0))
+}
+
 /// `value` of a column read as `read_as`, written as the file writes it:
 /// `14:15` for times read as minutes, `2024-03-01` (with the time, when
 /// there is one) for dates read as days or minutes since 1970. `None` for
@@ -544,6 +577,11 @@ pub fn written_as_read(value: f64, read_as: &str) -> Option<String> {
         let year = yoe + era * 400 + i64::from(month <= 2);
         format!("{year:04}-{month:02}-{day:02}")
     };
+    if read_as == MIN_SEC_NOTE {
+        let s = (value.abs() * 60.0).round() as i64;
+        let sign = if value < 0.0 { "-" } else { "" };
+        return Some(format!("{sign}{}:{:02}", s / 60, s % 60));
+    }
     let v = value.round() as i64;
     match read_as {
         TIMES_NOTE => Some(format!(
