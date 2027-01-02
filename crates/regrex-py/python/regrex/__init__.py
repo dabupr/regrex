@@ -1078,46 +1078,62 @@ def _repaired(original: Any, data: Any, result: Dict[str, Any]) -> Any:
         out = out.copy()
         # Columns the index became (see _table) come first.
         moved = len(data.columns) - len(out.columns)
-        for c in changes:
-            j = header.index(c["column"]) - moved
-            if j < 0:
-                continue
+        # One column at a time: cell by cell took seconds on 200,000 rows.
+        for j, group in _by_column(changes, header, moved).items():
             column = out.iloc[:, j]
             like = next((v for v in column if v == v and v is not None), None)
-            value = _cell(c["after"], like) if like is not None else c["after"]
-            if column.dtype.kind in "iu" and isinstance(value, float):
+            values = [_cell(c["after"], like) if like is not None else c["after"] for c in group]
+            if column.dtype.kind in "iu" and any(isinstance(v, float) for v in values):
                 out[out.columns[j]] = column.astype(float)
-            elif column.dtype.kind in "iuf" and isinstance(value, str):
+            elif column.dtype.kind in "iuf" and any(isinstance(v, str) for v in values):
                 out[out.columns[j]] = column.astype(object)
-            out.iloc[c["row"] - 1, j] = value
+            rows = [c["row"] - 1 for c in group]
+            if len(set(type(v) for v in values)) == 1:
+                out.iloc[rows, j] = values
+            else:
+                for r, v in zip(rows, values):
+                    out.iloc[r, j] = v
         return out
     if kind == "DataFrame" and module.startswith("polars"):
         columns = {name: data[name].to_list() for name in data.columns}
-        for c in changes:
-            name = data.columns[header.index(c["column"])]
-            values = columns[name]
+        for j, group in _by_column(changes, header, 0).items():
+            values = columns[data.columns[j]]
             like = next((v for v in values if v is not None and v == v), None)
-            values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
+            for c in group:
+                values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
         return type(data)(columns, schema=data.schema, strict=False)
     if isinstance(original, Mapping):
         out = {k: list(v) for k, v in original.items()}
         keys = list(out)
-        for c in changes:
-            values = out[keys[header.index(c["column"])]]
+        for j, group in _by_column(changes, header, 0).items():
+            values = out[keys[j]]
             like = next((v for v in values if v is not None and v == v), None)
-            values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
+            for c in group:
+                values[c["row"] - 1] = _cell(c["after"], like) if like is not None else c["after"]
         return out
     if isinstance(original, list) and all(isinstance(r, Mapping) for r in original):
         out = [dict(r) for r in original]
-        for c in changes:
-            row = out[c["row"] - 1]
-            like = next(
-                (r.get(c["column"]) for r in original if r.get(c["column"]) is not None),
-                None,
-            )
-            row[c["column"]] = _cell(c["after"], like) if like is not None else c["after"]
+        for j, group in _by_column(changes, header, 0).items():
+            name = header[j]
+            like = next((r.get(name) for r in original if r.get(name) is not None), None)
+            for c in group:
+                out[c["row"] - 1][name] = _cell(c["after"], like) if like is not None else c["after"]
         return out
     return None
+
+
+def _by_column(
+    changes: Sequence[Dict[str, Any]], header: Sequence[str], moved: int
+) -> Dict[int, List[Dict[str, Any]]]:
+    """The changes by the position of their column (less ``moved``
+    columns the index became), leaving out those columns."""
+    where = {name: i - moved for i, name in enumerate(header)}
+    out: Dict[int, List[Dict[str, Any]]] = {}
+    for c in changes:
+        j = where.get(c["column"], -1)
+        if j >= 0:
+            out.setdefault(j, []).append(c)
+    return out
 
 
 def describe_file(
