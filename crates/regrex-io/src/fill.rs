@@ -699,7 +699,7 @@ pub fn rules_to_fill(
             // rule it is (#651).
             .chain(crate::recheck::saved_regime_rules(saved))
             .collect(),
-        None => crate::report::RuleJson::all(&loaded.table)
+        None => crate::report::RuleJson::of(loaded)
             .into_iter()
             .filter(|r| any || r.wrong_count == 0)
             .map(|r| (r.column, r.rule))

@@ -71,7 +71,7 @@ pub struct Exported {
 /// table's flags and categories follow (#617).
 pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec<Exported> {
     let mut out = export_on(loaded, &loaded.table, derived, target);
-    let rules = crate::report::RuleJson::all(&loaded.table);
+    let rules = crate::report::RuleJson::of(loaded);
     // Excel formulas go into the columns themselves; SQL and Python add
     // `_regrex` columns that read the file's, and make no loop.
     let (rules, circular) = if target == Target::Excel {
