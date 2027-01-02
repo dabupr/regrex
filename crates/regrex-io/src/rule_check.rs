@@ -130,17 +130,23 @@ pub(crate) struct Branch {
 }
 
 /// A rule read against a table.
-pub(crate) struct Parsed<'a> {
+pub(crate) struct Parsed {
     pub(crate) column: usize,
-    body: &'a str,
+    body: String,
     pub(crate) branches: Vec<Branch>,
     pub(crate) otherwise: Option<Label>,
     inputs: Vec<usize>,
 }
 
-impl<'a> Parsed<'a> {
-    pub(crate) fn new(table: &Table, target: Option<&str>, text: &'a str) -> Result<Self, String> {
-        let (named, body) = split_rule(text);
+impl Parsed {
+    pub(crate) fn new(table: &Table, target: Option<&str>, text: &str) -> Result<Self, String> {
+        // `≥`, `≤` and `≠`, and `&&`, as an assistant may write them.
+        let text = text
+            .replace('≥', ">=")
+            .replace('≤', "<=")
+            .replace('≠', "!=")
+            .replace(" && ", " and ");
+        let (named, body) = split_rule(&text);
         let name = named
             .or(target)
             .ok_or("give the column the rule sets: `late = yes when delivered > due, else no`")?;
@@ -174,7 +180,7 @@ impl<'a> Parsed<'a> {
         let otherwise = otherwise.map(|e| Label::new(table, column, e, &mut inputs));
         Ok(Parsed {
             column,
-            body: body.trim(),
+            body: body.trim().to_string(),
             branches,
             otherwise,
             inputs,
@@ -226,7 +232,7 @@ pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<Rul
     }
     Ok(RuleJson {
         column: table.names[rule.column].clone(),
-        rule: rule.body.to_string(),
+        rule: rule.body.clone(),
         inputs: rule
             .inputs
             .iter()
@@ -624,6 +630,9 @@ mod tests {
         assert!(check_rule(&t, None, "late = yes when n, else no")
             .unwrap_err()
             .contains("not a condition"));
+        // `≥` and `&&` as an assistant may write them.
+        let r = check_rule(&t, None, "late = yes when 3 ≤ n < 4 && due = 10, else no").unwrap();
+        assert_eq!(r.rule, "yes when 3 <= n < 4 and due = 10, else no");
         assert!(is_rule("late = yes when n > 3, else no"));
         assert!(!is_rule("total = qty * price"));
     }
