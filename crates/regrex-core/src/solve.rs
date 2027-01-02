@@ -82,7 +82,16 @@ fn solve_linear(formula: &Expr, target: usize, x: usize) -> Option<Expr> {
         top,
         crate::simplify::canonicalize(&a),
     )));
-    Some(solved)
+    // `net / (1 + rate)`, as people write it, not `net / (rate + 1)`.
+    Some(match solved {
+        Expr::Binary(BinaryOp::Div, top, bottom) => match *bottom {
+            Expr::Binary(BinaryOp::Add, x, k) if matches!(*k, Expr::Const(_)) => {
+                Expr::binary(BinaryOp::Div, *top, Expr::Binary(BinaryOp::Add, k, x))
+            }
+            bottom => Expr::Binary(BinaryOp::Div, top, Box::new(bottom)),
+        },
+        solved => solved,
+    })
 }
 
 /// `e` as `a * x + b`, with `a` and `b` free of `x` (`None` for 0).
@@ -398,6 +407,9 @@ mod tests {
         let row = [90.0, 0.0, 0.1];
         assert!((g.eval_row(&row, &[]) - 100.0).abs() < 1e-9);
         assert_eq!(g.display_with(&names).to_string(), "net / (1 - discount)");
+        let f = parse_expr("price + price * discount", &["net", "price", "discount"]).unwrap();
+        let g = solve_for(&f, 0, 1).unwrap();
+        assert_eq!(g.display_with(&names).to_string(), "net / (1 + discount)");
         let f = parse_expr("price * price - discount", &["net", "price", "discount"]).unwrap();
         assert!(solve_for(&f, 0, 1).is_none());
     }
