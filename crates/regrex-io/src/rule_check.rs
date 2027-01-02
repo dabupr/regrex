@@ -32,8 +32,9 @@ fn normalized(text: &str) -> String {
         .replace('≠', "!=")
         .replace(" && ", " and ")
         .replace(",else ", ", else ");
+    let text = crate::own_formula::without_frame(&crate::own_formula::sql_alias(&text));
     let text = condition_words(&sql_words(&text));
-    if let Some(rule) = case_as_rule(&text) {
+    if let Some(rule) = case_as_rule(&text).or_else(|| select_as_rule(&text)) {
         return rule;
     }
     if let Some(rule) = call_as_rule(&text) {
@@ -215,6 +216,55 @@ fn case_as_rule(text: &str) -> Option<String> {
         return None;
     }
     let else_part = otherwise.map(|o| format!(", else {o}")).unwrap_or_default();
+    Some(format!("{named}{}{else_part}", branches.join("; ")))
+}
+
+/// NumPy's `np.select([c1, c2], [a, b], default=d)`, as `--export python`
+/// writes a rule, as `a when c1; b when c2, else d` (#682).
+fn select_as_rule(text: &str) -> Option<String> {
+    let (named, body) = match split_rule(text) {
+        (Some(name), body) => (format!("{name} = "), body),
+        (None, body) => (String::new(), body),
+    };
+    let body = body.trim();
+    let open = ["np.select(", "numpy.select(", "select("]
+        .iter()
+        .find_map(|f| body.starts_with(f).then_some(f.len()))?;
+    if closing(body, open)? != body.len() - 1 {
+        return None;
+    }
+    let args = top_level_args(&body[open..body.len() - 1])?;
+    let list = |a: &str| -> Option<Vec<String>> {
+        let inner = a.trim().strip_prefix('[')?.strip_suffix(']')?;
+        top_level_args(inner)
+    };
+    let conditions = list(args.first()?)?;
+    let labels = list(args.get(1)?)?;
+    if conditions.len() != labels.len() || conditions.is_empty() {
+        return None;
+    }
+    let default = args.get(2).map(|d| {
+        let d = d.trim();
+        d.strip_prefix("default")
+            .map_or(d, |r| r.trim_start().trim_start_matches('=').trim())
+    });
+    let branches: Vec<String> = labels
+        .iter()
+        .zip(&conditions)
+        .map(|(l, c)| {
+            let c = c.trim();
+            let c = c
+                .strip_prefix('(')
+                .and_then(|x| x.strip_suffix(')'))
+                .filter(|_| closing(c, 1) == Some(c.len() - 1))
+                .unwrap_or(c);
+            format!("{} when {}", l.trim(), c.trim())
+        })
+        .collect();
+    let else_part = match default {
+        Some(d) if d != "None" && d != "np.nan" => format!(", else {d}"),
+        _ => String::new(),
+    };
     Some(format!("{named}{}{else_part}", branches.join("; ")))
 }
 
@@ -696,6 +746,10 @@ fn find_column(table: &Table, name: &str) -> Result<usize, String> {
     {
         return Ok(i);
     }
+    // `shipping_regrex`, as `--export` names the column it computes (#683).
+    if let Some(bare) = name.strip_suffix("_regrex") {
+        return find_column(table, bare);
+    }
     let hint = crate::own_formula::likely_column(name, &table.names)
         .map(|c| format!(" (did you mean {c}?)"))
         .unwrap_or_default();
@@ -1111,6 +1165,10 @@ mod tests {
         assert_eq!(
             normalized("late = CASE WHEN n IN (3, 6) AND due <> 5 THEN 'yes' WHEN n = 7 THEN 'yes' ELSE 'no' END"),
             "late = 'yes' when n in (3, 6) and due != 5; 'yes' when n = 7, else 'no'"
+        );
+        assert_eq!(
+            normalized("late = np.select([(n >= 6), n == 3], ['yes', 'yes'], default='no')"),
+            "late = 'yes' when n >= 6; 'yes' when n == 3, else 'no'"
         );
         // A formula with no `if` is left as it is.
         assert!(!is_rule("late = 0.5 * n"));

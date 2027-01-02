@@ -69,7 +69,10 @@ const FUNCTIONS: [(&str, &str); 12] = [
 /// `np.sqrt`, `math.floor`, `SQRT` and `np.maximum` as `sqrt`, `floor`,
 /// `sqrt` and `max` (#676).
 pub fn as_regrex_writes(text: &str) -> String {
-    let text = text.replace("**", "^");
+    // `np.vectorize(round)(x, 2)`, as `--export python` rounds (#683).
+    let text = without_frame(&sql_alias(text))
+        .replace("**", "^")
+        .replace("np.vectorize(round)(", "round(");
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
     'scan: while !rest.is_empty() {
@@ -109,6 +112,84 @@ pub fn as_regrex_writes(text: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+/// `text` with pandas' `df["net"]`, `df['net']` and `df.net` as the column
+/// `net` (a name with spaces in backticks), as pandas code writes a column
+/// (#683).
+pub fn without_frame(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("df") {
+        let before = rest[..i].chars().last().or_else(|| out.chars().last());
+        let before_ok = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        let after = &rest[i + 2..];
+        let taken = before_ok
+            .then(|| {
+                for q in ['"', '\''] {
+                    let open = format!("[{q}");
+                    if let Some(inner) = after.strip_prefix(open.as_str()) {
+                        let end = inner.find(&format!("{q}]"))?;
+                        return Some((inner[..end].to_string(), 2 + end + 2));
+                    }
+                }
+                let name = after.strip_prefix('.')?;
+                let len = name
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(name.len());
+                // `df.loc`, `df.groupby(`: not a column.
+                (len > 0 && !name[len..].starts_with('('))
+                    .then(|| (name[..len].to_string(), 1 + len))
+            })
+            .flatten();
+        match taken {
+            Some((name, len)) => {
+                out.push_str(&rest[..i]);
+                if name.contains(' ') {
+                    out.push_str(&format!("`{name}`"));
+                } else {
+                    out.push_str(&name);
+                }
+                rest = &after[len..];
+            }
+            None => {
+                out.push_str(&rest[..i + 2]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// SQL's `expression AS "name"` as `name = expression` (#683); other text
+/// as it is.
+pub fn sql_alias(text: &str) -> String {
+    let t = text.trim().trim_end_matches(',').trim_end();
+    let upper = t.to_ascii_uppercase();
+    let Some(i) = upper.rfind(" AS ") else {
+        return text.to_string();
+    };
+    let name = t[i + 4..].trim();
+    let bare = name.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
+    // `vat = …` already names its column.
+    let named = t.split_once('=').is_some_and(|(left, right)| {
+        !right.starts_with('=')
+            && !left.trim().is_empty()
+            && left
+                .trim()
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_`\"".contains(c))
+    });
+    if named || bare.is_empty() || bare.contains(['(', ')', '=', '\'']) {
+        return text.to_string();
+    }
+    let name = if bare.contains(' ') {
+        format!("`{bare}`")
+    } else {
+        bare.to_string()
+    };
+    format!("{name} = {}", t[..i].trim())
 }
 
 /// `formula` without a `round(…)` around all of it, and the round taken
@@ -171,6 +252,8 @@ fn find_column(names: &[String], name: &str) -> Option<usize> {
     find_named(names, name).or_else(|| {
         let (bare, unit) = regrex_core::units::split_header(name);
         unit.and_then(|_| find_named(names, &bare))
+            // `vat_regrex`, as `--export` names the column it computes (#683).
+            .or_else(|| find_named(names, name.strip_suffix("_regrex")?))
     })
 }
 
@@ -523,6 +606,20 @@ mod tests {
             as_regrex_writes("y = np.sqrt(x**2) + math.floor(z) + SQRT(w) + np.maximum(a, b)"),
             "y = sqrt(x^2) + floor(z) + sqrt(w) + max(a, b)"
         );
+        // pandas columns (#683).
+        assert_eq!(
+            without_frame("df['vat'] = df[\"net\"] * 0.21 + df.fee + pdf.x"),
+            "vat = net * 0.21 + fee + pdf.x"
+        );
+        assert_eq!(
+            without_frame("df['unit price'] * qty"),
+            "`unit price` * qty"
+        );
+        assert_eq!(
+            sql_alias("ROUND(0.21 * \"net\", 2) AS \"vat_regrex\","),
+            "vat_regrex = ROUND(0.21 * \"net\", 2)"
+        );
+        assert_eq!(sql_alias("vat = net AS x"), "vat = net AS x");
         // A column whose name holds a function's stays.
         assert_eq!(as_regrex_writes("y = maxlen * 2"), "y = maxlen * 2");
         let names: Vec<String> = ["net", "vat"].iter().map(|s| s.to_string()).collect();

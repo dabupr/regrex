@@ -1058,6 +1058,12 @@ fn run(cli: Cli) -> Result<(), String> {
             report.trends.clear();
             report.not_found.clear();
             report.rules.clear();
+            // Nor the sums and text relations of other columns (#683).
+            let checked = &loaded.table.names[found.target];
+            report.offsets.retain(|o| &o.column == checked);
+            report.text_relations.clear();
+            report.near_misses.retain(|n| &n.column == checked);
+            report.placeholders.retain(|p| &p.column == checked);
             print!("{}", report.to_text());
             if let Some(constants) = value["constants"].as_object() {
                 let list: Vec<String> = constants

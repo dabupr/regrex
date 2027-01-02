@@ -2405,3 +2405,44 @@ fn a_rule_on_a_true_false_column_says_true_and_false() {
     assert!(stdout.contains("THEN TRUE ELSE FALSE END"), "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn exported_sql_and_python_check_back() {
+    // What `--export` writes is a formula `check` reads (#683).
+    let dir = std::env::temp_dir().join(format!("regrex-round-trip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let mut csv = String::from("net,vat,channel,shipping\n");
+    for i in 0..60 {
+        let net = f64::from(i * 7 % 50 + 10) + 0.25;
+        let (channel, shipping) = if i % 3 == 0 {
+            ("store", 0.0)
+        } else {
+            ("web", 4.95)
+        };
+        csv.push_str(&format!(
+            "{net:.2},{:.2},{channel},{shipping}\n",
+            net * 0.21
+        ));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let file = path.to_str().unwrap();
+    for (formula, lang) in [
+        ("vat = 0.21 * net", "sql"),
+        ("vat = 0.21 * net", "python"),
+        ("shipping = 0 when channel = store, else 4.95", "sql"),
+        ("shipping = 0 when channel = store, else 4.95", "python"),
+    ] {
+        let (ok, code, stderr) = regrex(&["check", file, "--formula", formula, "--export", lang]);
+        assert!(ok, "{stderr}");
+        let line = code
+            .lines()
+            .find(|l| l.contains("_regrex\""))
+            .unwrap_or_else(|| panic!("{code}"))
+            .trim();
+        let (ok, stdout, stderr) = regrex(&["check", file, "--formula", line]);
+        assert!(ok, "{line}: {stderr}");
+        assert!(stdout.contains("60/60 rows"), "{line}: {stdout}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
