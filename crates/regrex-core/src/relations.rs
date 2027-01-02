@@ -237,6 +237,29 @@ fn better(table: &Table, a: &DerivedColumn, b: &DerivedColumn) -> bool {
         (false, true) => return false,
         _ => {}
     }
+    // A whole-number column (a height in cm) is more often measured than
+    // computed: a form for a column with decimals (`bmi = 10000 *
+    // weight_kg / height_cm^2`) is shown over one that only holds within
+    // its ±0.5.
+    // Not a time or a date, read as a whole number of minutes or days.
+    let whole = |d: &DerivedColumn| {
+        !table.is_timestamp(d.target) && table.decimals.get(d.target).copied().flatten() == Some(0)
+    };
+    let decimal = |d: &DerivedColumn| {
+        table
+            .decimals
+            .get(d.target)
+            .copied()
+            .flatten()
+            .is_some_and(|k| k > 0)
+    };
+    let dated = table.is_timestamp(a.target) || table.is_timestamp(b.target);
+    if !dated && decimal(a) && whole(b) {
+        return true;
+    }
+    if !dated && whole(a) && decimal(b) {
+        return false;
+    }
     (a.complexity, std::cmp::Reverse(a.target)) < (b.complexity, std::cmp::Reverse(b.target))
 }
 

@@ -93,6 +93,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A running balance that adds a fixed amount held in a column of its own is found: `balance = previous balance + interest + deposit` for a deposit of 200 every month.
+- A body mass index is found from a height in whole centimetres, `bmi = 10000 * weight_kg / height_cm^2`, instead of a cosine curve: a constant fitted on a subset (`9999`) is written shorter before the formulas are compared, long whole-number constants are written shorter too, and a form for a column with decimals is shown over one for a whole-number column that only holds within its ±0.5 (`height_cm = 100 * sqrt(weight_kg / bmi)`).
+
+- A fit no longer keeps a scale outside a sum that has constants of its own: `total = subtotal * (1 - 0.01 * discount_pct)`, not `-0.272479 * subtotal * (0.0367 * discount_pct - 3.67)`, and the small shifts a fit on rounded values leaves (`0.01 * (subtotal - 0.02) * (100 - discount_pct) + 0.019`) are dropped when it fits as well without them; a formula written twice after tidying is listed once.
+
+- A column's share of another column's total is found: `Share % = 100 * Sales / total of Sales`, instead of `0.00965 * (Sales + exp(-Rank)) + 0.003`, and the total's column is no longer read back from its share ([#592](https://github.com/dabupr/regrex/issues/592)).
+
+- The order of the rows (a month 1 to 60) no longer gets a curve of fitted constants that only matches it within its ±0.5, such as `Month = -0.1 * max(0, Interest - 67.3) - 0.464 * Interest + 61.58` in a loan table.
+
 - A loan's payment over a number of years paid monthly is found: `monthly_payment = principal * annual_rate / 12 / (1 - (1 + annual_rate / 12)^(-(12 * years)))` ([#584](https://github.com/dabupr/regrex/issues/584)).
 
 - The interest of a loan is found as a share of the balance the month before, `Interest = 0.05 / 12 * previous Balance`, instead of a fitted curve of the balance and the month; a formula with fitted constants also gives way to a link to the rows before that holds as often, such as `Balance = previous Balance - Principal` ([#567](https://github.com/dabupr/regrex/issues/567)).

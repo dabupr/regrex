@@ -97,7 +97,7 @@ fn skip_reason(loaded: &Loaded, d: &DerivedColumn, min: Confidence) -> Option<St
     } else if loaded.converted.iter().any(|(c, _)| c == name) {
         Some("its values are text read as numbers (dates, times, units)".to_string())
     } else if d.steps {
-        Some("it links each row to the previous one".to_string())
+        Some("it reads other rows (the previous one, a rank or a total)".to_string())
     } else if d
         .regime
         .as_ref()

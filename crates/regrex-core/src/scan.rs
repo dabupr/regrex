@@ -527,6 +527,7 @@ pub(crate) fn scan_until(table: &Table, config: &ScanConfig) -> (Vec<DerivedColu
         }
     }
     drop_rounded_restatements(table, &mut found);
+    drop_read_back_from_shares(table, &mut found);
     break_cycles(table, config, &copies, &profile, &mut found, &|t, skip| {
         explain_column_in(table, t, config, skip, &profile)
     });
@@ -802,6 +803,7 @@ pub fn scan_detailed(
         }
     }
     drop_rounded_restatements(table, &mut out.derived);
+    drop_read_back_from_shares(table, &mut out.derived);
     break_cycles(
         table,
         config,
@@ -813,6 +815,30 @@ pub fn scan_detailed(
     solve_for_the_result(table, config, &profile, &mut out.derived);
     drop_restated_near_misses(&out.derived, &mut out.near_misses);
     out
+}
+
+/// Leaves out a formula for a column read back from its share of the
+/// total (`sales = 11473 * sin(0.01 * share)` or `sales = 99 * share` for
+/// `share = 100 * sales / total of sales`, #592): the share is the
+/// computed one.
+fn drop_read_back_from_shares(table: &Table, found: &mut Vec<DerivedColumn>) {
+    let shares: Vec<(usize, usize)> = found
+        .iter()
+        .filter(|e| {
+            e.steps
+                && e.inputs.len() == 1
+                && e.formula_text
+                    .ends_with(&format!("/ total of {}", table.names[e.inputs[0]]))
+        })
+        .map(|e| (e.target, e.inputs[0]))
+        .collect();
+    found.retain(|d| {
+        d.steps
+            || d.copy
+            || !shares
+                .iter()
+                .any(|&(share, of)| of == d.target && d.inputs.contains(&share))
+    });
 }
 
 /// Leaves out a near miss over exactly the columns of a formula found
@@ -2480,8 +2506,15 @@ fn has_constant(e: &Expr) -> bool {
     }
 }
 
+/// Median error above which a curve for the order of the rows only holds
+/// within their rounding: see [`carried_over_instead`].
+const ORDER_FIT_ERROR: f64 = 0.05;
+
 /// `found`, or the value of one of its inputs on the previous row when
-/// that gives every step (`start_balance = previous end_balance`, #545).
+/// that gives every step (`start_balance = previous end_balance`, #545),
+/// a share of a column on the row before (#567) or another link to the
+/// rows before for a formula of fitted constants; none for a curve of
+/// the order of the rows that only holds within its rounding.
 fn carried_over_instead(
     table: &Table,
     target: usize,
@@ -2490,7 +2523,35 @@ fn carried_over_instead(
     skip: &[bool],
     found: Option<DerivedColumn>,
 ) -> Option<DerivedColumn> {
+    // A share of a column's total (#592), over a formula with fitted
+    // constants or none.
+    let fitted = found
+        .as_ref()
+        .is_none_or(|d| !d.steps && !d.copy && crate::confidence::fitted_constants(&d.formula) > 0);
+    if fitted {
+        if let Some(s) = crate::steps::share_of_total(table, target) {
+            return Some(s);
+        }
+    }
     let d = found?;
+    // The order of the rows (a month 1 to 60) matched by a curve of
+    // fitted constants only within its ±0.5 is a coincidence of a
+    // measurement that moves steadily along it, not its formula.
+    let order = profile
+        .columns
+        .get(target)
+        .is_some_and(|p| p.role == crate::profile::Role::Order);
+    if order
+        && !d.steps
+        && table.decimals.get(target).copied().flatten() == Some(0)
+        && crate::confidence::fitted_constants(&d.formula) >= 2
+    {
+        let y = &table.columns[target];
+        let rows: Vec<usize> = (0..table.n_rows()).filter(|&r| y[r].is_finite()).collect();
+        if crate::linear::median_error(&d.formula, table, &rows, y) > ORDER_FIT_ERROR {
+            return None;
+        }
+    }
     // A formula with fitted constants may stand for a share of a column
     // on the row before (#567).
     if !d.steps && !d.copy && crate::confidence::fitted_constants(&d.formula) > 0 {
@@ -2636,8 +2697,18 @@ fn shorter_constants(
     constants(&formula, &mut values);
     let tolerance = row_tolerance(table, target, config);
     let y = &table.columns[target];
+    // A whole number of many digits may be fitted too (`9997` for 10000).
+    let long_whole = |c: f64| {
+        c.fract() == 0.0 && c.abs() >= 1000.0 && {
+            let mut k = c.abs() as u64;
+            while k % 10 == 0 {
+                k /= 10;
+            }
+            k >= 100
+        }
+    };
     for c in values {
-        if c == 0.0 || !c.is_finite() || crate::expr::constant_complexity(c) < 3 {
+        if c == 0.0 || !c.is_finite() || crate::expr::constant_complexity(c) < 3 && !long_whole(c) {
             continue;
         }
         let magnitude = c.abs().log10().floor() as i32;
@@ -3021,6 +3092,14 @@ fn best_formula(
             }
         }
         let matched = matching_rows(&formula, table, &rows, y_all, &tolerance);
+        // A constant fitted on a subset takes in its noise (`9999 *
+        // weight_kg / height_cm^2`, two rows off): the shorter one it
+        // stands for may hold on more rows.
+        let (formula, matched) = if matched.len() < rows.len() {
+            shorter_constants(table, target, formula, &rows, matched, config)
+        } else {
+            (formula, matched)
+        };
         if !matched.is_empty()
             && !exact(&formula, &matched)
             && (row_number
@@ -7204,6 +7283,101 @@ mod tests {
         };
         assert_eq!(text(2).as_deref(), Some("0.079 / 12 * previous Balance"));
         assert_eq!(text(4).as_deref(), Some("previous Balance - Principal"));
+        // Nor is the month a curve of the interest within its ±0.5.
+        assert_eq!(text(0), None);
+    }
+
+    #[test]
+    fn a_share_of_the_column_total_is_found_and_not_read_back() {
+        // Share % = 100 * Sales / total of Sales, to 2 decimals (#592).
+        let sales: Vec<f64> = (0..20u32)
+            .map(|i| f64::from(150 + (i * 397 + 61) % 750))
+            .collect();
+        let total: f64 = sales.iter().sum();
+        let share: Vec<f64> = sales
+            .iter()
+            .map(|s| (10000.0 * s / total).round() / 100.0)
+            .collect();
+        let table = Table {
+            names: ["Sales", "Share %"].map(String::from).to_vec(),
+            columns: vec![sales, share],
+            decimals: vec![Some(0), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let texts: Vec<(usize, &str)> = found
+            .iter()
+            .map(|d| (d.target, d.formula_text.as_str()))
+            .collect();
+        assert_eq!(texts, vec![(1, "100 * Sales / total of Sales")]);
+    }
+
+    #[test]
+    fn a_body_mass_index_is_found_from_a_height_in_whole_centimetres() {
+        // bmi = 10000 * weight / height^2 to 1 decimal: the search fits 9999
+        // on a subset, which misses two rows, and a cosine curve beat it.
+        let mut seed = 11u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 3];
+        for _ in 0..50 {
+            let height = 150.0 + next(50) as f64;
+            let weight = (450.0 + next(650) as f64) / 10.0;
+            let bmi = (100000.0 * weight / (height * height)).round() / 10.0;
+            for (c, v) in [height, weight, bmi].into_iter().enumerate() {
+                cols[c].push(v);
+            }
+        }
+        let table = Table {
+            names: ["height_cm", "weight_kg", "bmi"].map(String::from).to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(1), Some(1)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let d = found.iter().find(|d| d.target == 2).expect("bmi");
+        assert_eq!(d.formula_text, "10000 * weight_kg / height_cm^2");
+    }
+
+    #[test]
+    fn a_savings_balance_adds_its_interest_and_a_fixed_deposit() {
+        // 200 a month at 3 % a year: the deposit is a constant column.
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); 4];
+        let mut balance: f64 = 0.0;
+        for month in 1..=48 {
+            let interest = (balance * 0.03 / 12.0 * 100.0).round() / 100.0;
+            balance = ((balance + interest + 200.0) * 100.0).round() / 100.0;
+            for (c, v) in [f64::from(month), 200.0, interest, balance]
+                .into_iter()
+                .enumerate()
+            {
+                cols[c].push(v);
+            }
+        }
+        let table = Table {
+            names: ["month", "deposit", "interest", "balance"]
+                .map(String::from)
+                .to_vec(),
+            columns: cols,
+            decimals: vec![Some(0), Some(0), Some(2), Some(2)],
+            ..Table::default()
+        };
+        let found = scan(&table, &ScanConfig::default());
+        let text = |t: usize| {
+            found
+                .iter()
+                .find(|d| d.target == t)
+                .map(|d| d.formula_text.clone())
+        };
+        assert_eq!(
+            text(3).as_deref(),
+            Some("previous balance + interest + deposit")
+        );
+        assert_eq!(text(2).as_deref(), Some("0.03 / 12 * previous balance"));
     }
 
     #[test]

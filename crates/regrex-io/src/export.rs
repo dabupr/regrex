@@ -251,7 +251,7 @@ impl Writer<'_> {
     /// The code of a derived column and a note on what it leaves out.
     fn derived(&self, d: &DerivedColumn) -> Result<(String, Option<String>), String> {
         if d.steps {
-            return Err("it links each row to the previous one".into());
+            return Err("it reads other rows (the previous one, a rank or a total)".into());
         }
         // A date or a time computed as a number is days or minutes since
         // 1970 (or since midnight): it is turned back into a date or a time
@@ -276,7 +276,7 @@ impl Writer<'_> {
                     }
                     if piece.steps {
                         return Err(format!(
-                            "for {} it links each row to the previous one",
+                            "for {} it reads other rows (the previous one, a rank or a total)",
                             piece.label
                         ));
                     }
