@@ -773,6 +773,11 @@ def test_date_columns_are_checked_as_scan_reads_them():
     by_column = {r["column"]: r["min"] for d in ranges for r in d["checked_range"]}
     assert by_column["start"] == regrex._values(df.start)[0]
     assert by_column["t"] == regrex._values(df.t)[0]
+    # Seconds are a fraction of a minute, as in a file (#667).
+    s = pd.DataFrame({"a": pd.to_datetime(["2025-01-01 10:00:09", "2025-01-01 11:30:50"] * 10)})
+    s["b"] = s.a + pd.to_timedelta([6.25, 7.5] * 10, unit="min")
+    s["minutes"] = [6.25, 7.5] * 10
+    assert regrex.check(s, "minutes = b - a")["matched_rows"] == 20
 
 
 def test_fit_a_data_frame():

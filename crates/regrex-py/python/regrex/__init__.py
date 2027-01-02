@@ -335,7 +335,9 @@ def _values(column: Any) -> "list[float]":
         # Dates as scan reads them: days since 1970-01-01, or minutes since
         # then when any of them has a time.
         missing = column != column
-        minutes = column.astype("datetime64[m]").astype("int64").astype("float64")
+        # Seconds are a fraction of a minute, as scan reads `20:21:09` in a
+        # file: whole minutes made `dropoff - pickup` miss (#667).
+        minutes = column.astype("datetime64[ms]").astype("int64").astype("float64") / 60000
         minutes[missing] = float("nan")
         filled = minutes[~missing]
         if filled.size and (filled % 1440 == 0).all():
