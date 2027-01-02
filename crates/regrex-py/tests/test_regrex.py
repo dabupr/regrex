@@ -465,6 +465,21 @@ def test_fill_gives_a_category_from_its_rule():
     assert out["data"]["late"][5] is (done[5] > due[5])
 
 
+def test_check_a_formula_as_the_scan_prints_it():
+    # #660: a formula per category, and a rounding after a formula.
+    data = {
+        "segment": ["a", "b"] * 30,
+        "amount": list(range(60)),
+        "fee": [round(i * 0.1, 1) if i % 2 == 0 else 0 for i in range(60)],
+    }
+    r = regrex.check(data, "fee", "by segment: a: 0.1 * amount; b: 0")
+    assert r["matched_rows"] == 60
+    net = list(range(1, 41))
+    r = regrex.check({"net": net, "vat": [round(0.21 * n, 2) for n in net]}, "vat",
+                     "0.21 * net, rounded to 2 decimals")
+    assert r["matched_rows"] == 40
+
+
 def test_fill_from_formulas_given():
     # #643: fill from the formula and the rule given, not from a scan.
     due = [(i * 7) % 29 + 1 for i in range(60)]

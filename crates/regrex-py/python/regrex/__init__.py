@@ -1237,7 +1237,7 @@ def check(
     and the ``wrong_rows`` (from 1) that break it.
     """
     text = column if formula is None else formula
-    if " when " in text and _native.is_rule(text):
+    if _native.is_rule(text):
         # A rule as a scan writes it (#610).
         header, rows = _all_text(data)
         target = None if formula is None else column
