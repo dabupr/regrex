@@ -1394,12 +1394,14 @@ mod tests {
             "t"
         )
         .contains("import pandas as pd"));
-        // Dates written day first could be read the other way round by pandas.
+        // Dates written day first are read day first by pandas too.
         let l = crate::load_bytes("t.csv", b"start,end,days\n31/01/2024,02/02/2024,2\n28/02/2024,05/03/2024,6\n15/03/2024,16/03/2024,1\n", None).unwrap();
         let d = derived_on(&l, "end - start");
         assert!(export(&l, std::slice::from_ref(&d), Target::Python)[0]
             .code
-            .is_none());
+            .as_deref()
+            .unwrap()
+            .contains("dayfirst=True"));
         assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
             .code
             .is_some());
