@@ -541,7 +541,7 @@ fn tools() -> Value {
         {
             "name": "scan_dataset",
             "title": "Find computed columns",
-            "description": "Finds the columns of a table that are computed from other columns, with their formula and the rows that break it (rows are counted from 1 after the header). near_misses lists formulas that hold on many rows but too few to report, or only where another column has some values (holds_when): good places to look next.",
+            "description": "Finds the columns of a table that are computed from other columns, with their formula and the rows that break it (rows are counted from 1 after the header). near_misses lists formulas that hold on many rows but too few to report, or only where another column has some values (holds_when): good places to look next. rules lists the flags and categories set by conditions (grade = A when total >= 90; ...), which check_formula, fill_table and check_report also take.",
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({
