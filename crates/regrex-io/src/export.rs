@@ -1000,8 +1000,28 @@ impl Writer<'_> {
             Ok(v) if !text => number(v),
             _ => literal(t),
         };
+        // A flag the file writes as true and false is a boolean: `TRUE`,
+        // not 1, in Excel, where `TRUE = 1` does not hold (#654).
+        let truth = |v: f64| -> Option<String> {
+            let yes = match v {
+                1.0 => true,
+                0.0 => false,
+                _ => return None,
+            };
+            Some(
+                match (self.target, yes) {
+                    (Target::Python, true) => "True",
+                    (Target::Python, false) => "False",
+                    (_, true) => "TRUE",
+                    (_, false) => "FALSE",
+                }
+                .to_string(),
+            )
+        };
         let operand = |o: &Operand, text: bool| -> Code {
             match o {
+                // Compared with TRUE or FALSE as the file writes it.
+                Operand::Column(c) if self.boolean(*c) => self.flag_column(*c),
                 Operand::Column(c) => self.column(*c),
                 Operand::Number(v) if text => Ok(literal(&regrex_core::expr::format_number(*v))),
                 Operand::Number(v) => Ok(number(*v)),
@@ -1056,9 +1076,17 @@ impl Writer<'_> {
                     let text = parts
                         .iter()
                         .any(|p| matches!(p, Operand::Column(c) if text_column(*c)));
+                    let flag = parts
+                        .iter()
+                        .any(|p| matches!(p, Operand::Column(c) if self.boolean(*c)));
                     let codes = parts
                         .iter()
-                        .map(|p| operand(p, text))
+                        .map(|p| match p {
+                            Operand::Number(v) if flag => {
+                                truth(*v).map_or_else(|| operand(p, text), Ok)
+                            }
+                            _ => operand(p, text),
+                        })
                         .collect::<Result<Vec<_>, String>>()?;
                     let each: Vec<String> = cmps
                         .iter()
@@ -1076,7 +1104,20 @@ impl Writer<'_> {
                 Atom::In(o, set, negated) => {
                     let text = matches!(o, Operand::Column(c) if text_column(*c));
                     let left = operand(o, text)?;
-                    let items: Vec<String> = set.iter().map(|v| value(v, text)).collect();
+                    let flag = matches!(o, Operand::Column(c) if self.boolean(*c));
+                    let items: Vec<String> = set
+                        .iter()
+                        .map(|v| {
+                            match v
+                                .parse::<f64>()
+                                .ok()
+                                .and_then(|x| truth(x).filter(|_| flag))
+                            {
+                                Some(t) => t,
+                                None => value(v, text),
+                            }
+                        })
+                        .collect();
                     Ok(match (self.target, negated) {
                         (Target::Sql, false) => format!("{left} IN ({})", items.join(", ")),
                         (Target::Sql, true) => format!("{left} NOT IN ({})", items.join(", ")),
@@ -1101,10 +1142,16 @@ impl Writer<'_> {
             }
         };
         let text = text_column(rule.column);
+        let flag = self.boolean(rule.column);
         let label = |l: &Label| -> Code {
             match &l.formula {
                 Some(e) => self.expr(e),
-                None => Ok(value(&l.text, text)),
+                None => Ok(l
+                    .text
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(|v| truth(v).filter(|_| flag))
+                    .unwrap_or_else(|| value(&l.text, text))),
             }
         };
         let cases = rule
@@ -1122,6 +1169,40 @@ impl Writer<'_> {
             None => self.missing(),
         };
         Ok(self.cases(&cases, &otherwise))
+    }
+
+    /// Column `c`, a flag written as true and false, as it is in the file.
+    fn flag_column(&self, c: usize) -> Code {
+        let name = &self.table.names[c];
+        let position = self
+            .loaded
+            .header_position(name)
+            .ok_or_else(|| format!("{name} is not a column of the file"))?;
+        let header = &self.loaded.header[position];
+        Ok(match self.target {
+            Target::Sql => sql_name(header),
+            Target::Python => format!("df[{}]", py_string(header)),
+            Target::Excel => self.column_cell(position),
+        })
+    }
+
+    /// Whether the file writes column `c` as `true` and `false` (any case).
+    fn boolean(&self, c: usize) -> bool {
+        let Some(position) = self.loaded.header_position(&self.table.names[c]) else {
+            return false;
+        };
+        let mut any = false;
+        for r in 0..self.loaded.rows.len() {
+            let cell = self.loaded.rows.cell(r, position).trim();
+            if crate::cells::is_missing(cell) {
+                continue;
+            }
+            if !cell.eq_ignore_ascii_case("true") && !cell.eq_ignore_ascii_case("false") {
+                return false;
+            }
+            any = true;
+        }
+        any
     }
 
     /// Column `c` as dates that compare as such, when it holds dates
@@ -1470,6 +1551,60 @@ mod tests {
             sheet: None,
             formulas_without_values: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_flag_written_true_and_false_is_a_boolean() {
+        // alone = TRUE when sibsp = 0 and parch = 0 (#654), and a rule
+        // that reads it.
+        let mut text = String::from("sibsp,parch,alone,label\n");
+        for i in 0..40usize {
+            let (s, p) = (i % 3, i % 2);
+            let alone = s == 0 && p == 0;
+            let label = if alone { "solo" } else { "group" };
+            text.push_str(&format!(
+                "{s},{p},{},{label}\n",
+                if alone { "True" } else { "False" }
+            ));
+        }
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        let rule = |column: &str, rule: &str| crate::report::RuleJson {
+            column: column.into(),
+            rule: rule.into(),
+            inputs: Vec::new(),
+            matched_rows: 40,
+            checked_rows: 40,
+            wrong_count: 0,
+            wrong_rows: Vec::new(),
+            wrong: Vec::new(),
+        };
+        let rules = [
+            rule("alone", "1 when sibsp = 0 and parch = 0, else 0"),
+            rule("label", "solo when alone = 1, else group"),
+        ];
+        let code = |t: Target| {
+            export_rules(&loaded, &loaded.table, &rules, t)
+                .into_iter()
+                .map(|e| e.code.unwrap_or_else(|| panic!("{:?}", e.note)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            code(Target::Excel),
+            [
+                "IF(AND(A2 = 0, B2 = 0), TRUE, FALSE)",
+                "IF(C2 = TRUE, \"solo\", \"group\")"
+            ]
+        );
+        assert!(
+            code(Target::Python)[0].ends_with("[True], default=False)"),
+            "{:?}",
+            code(Target::Python)
+        );
+        assert!(
+            code(Target::Sql)[1].contains("\"alone\" = TRUE"),
+            "{:?}",
+            code(Target::Sql)
+        );
     }
 
     #[test]
