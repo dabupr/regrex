@@ -2066,7 +2066,12 @@ impl ScanReport {
             );
             return s;
         } else if self.derived.is_empty() {
-            let _ = writeln!(s, "No derived columns found.");
+            // A column set by a rule is found, just not by a formula.
+            if self.rules.is_empty() && self.text_relations.is_empty() {
+                let _ = writeln!(s, "No derived columns found.");
+            } else {
+                let _ = writeln!(s, "No formulas found.");
+            }
             s += &self.text_relations_text();
             s += &self.rules_text();
             s += &self.offsets_text();
