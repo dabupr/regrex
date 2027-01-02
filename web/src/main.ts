@@ -8,6 +8,7 @@ import { zipEntries } from "./zip";
 import { columnarFormat, readColumnar } from "./formats";
 import type {
   DatasetInfo,
+  ExceptionDetail,
   Derived,
   ExplainOptions,
   Exported,
@@ -1479,7 +1480,7 @@ async function findSuspects(derived: Derived[]): Promise<Suspect[]> {
       const why = x
         ? x.diagnosis?.kind === "other_cell"
           ? `${d.column}: ${x.diagnosis.description}`
-          : `${d.column} is ${fmtIn(x.actual, d.column)}, the formula gives ${fmtIn(toDecimals(x.expected, d), d.column)}${x.diagnosis ? `: ${x.diagnosis.description}` : ""}`
+          : `${d.column} is ${fmtIn(x.actual, d.column)}, the formula gives ${fmtIn(toDecimals(x.expected, d), d.column)}${diagnosisOf(x, d.column) ? `: ${diagnosisOf(x, d.column)}` : ""}`
         : `${d.column} breaks ${d.column} = ${d.formula}`;
       const blamed = x?.diagnosis?.kind !== "other_cell";
       reasons.set(row, [...(reasons.get(row) ?? []), { column: d.column, text: why, blamed }]);
@@ -1865,7 +1866,7 @@ function derivedCard(d: Derived): HTMLElement {
         el("td", {}, String(x.row)),
         el("td", {}, fmtIn(x.actual, d.column)),
         el("td", {}, fmtIn(toDecimals(x.expected, d), d.column)),
-        el("td", { class: "muted" }, x.diagnosis ? x.diagnosis.description : ""),
+        el("td", { class: "muted" }, diagnosisOf(x, d.column) ?? ""),
       ),
     );
     if (d.exceptions.length === 0) {
@@ -2220,10 +2221,26 @@ function fmt(x: number | null): string {
 }
 
 /** [`fmt`] for a value of `column`: dates and times as the file writes them (14:15, 2024-03-01). */
+/** Whether a column was read from dates, times or minutes and seconds. */
+const CLOCK = /^(times as|dates|minutes and seconds)/;
+
 function fmtIn(x: number | null, column: string): string {
   const readAs = state?.info.columns.find((c) => c.name === column)?.read_as;
-  if (x === null || !Number.isFinite(x) || !/^(times as|dates)/.test(readAs ?? "")) return fmt(x);
+  if (x === null || !Number.isFinite(x) || !CLOCK.test(readAs ?? "")) return fmt(x);
   return asRead(x, readAs);
+}
+
+/**
+ * Why a row breaks the formula of `column`, if Regrex can tell. A wrong
+ * digit or a rounding says nothing of a time, which is not written in
+ * decimals: `5:42` for `5:24` is no typo of `5.7` for `5.4`.
+ */
+function diagnosisOf(x: ExceptionDetail, column: string): string | null {
+  const d = x.diagnosis;
+  if (!d) return null;
+  const readAs = state?.info.columns.find((c) => c.name === column)?.read_as;
+  if (CLOCK.test(readAs ?? "") && (d.kind === "typo" || d.kind === "rounding")) return null;
+  return d.description;
 }
 
 const STATUS_TEXT: Record<Recheck["status"], string> = {

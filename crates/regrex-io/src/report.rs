@@ -2129,16 +2129,30 @@ impl ScanReport {
             let read_as = self
                 .converted_columns
                 .iter()
-                .find(|c| c.column == d.column)
+                // The file may write the column with its unit: `Pace (min/km)`.
+                .find(|c| {
+                    c.column == d.column
+                        || regrex_core::units::split_header(&c.column).0.trim() == d.column
+                })
                 .map(|c| c.read_as.as_str());
             let value = |v: f64| {
                 read_as
                     .and_then(|how| crate::cells::written_as_read(v, how))
                     .unwrap_or_else(|| format_number(v))
             };
+            // A wrong digit or a rounding says nothing of a time, which is
+            // not written in decimals.
             let why = |x: &ExceptionJson| {
                 x.diagnosis
                     .as_ref()
+                    .filter(|m| {
+                        let clock = read_as.is_some_and(|how| {
+                            how.starts_with("times")
+                                || how.starts_with("dates")
+                                || how == crate::cells::MIN_SEC_NOTE
+                        });
+                        !clock || !["typo", "rounding"].contains(&m.kind.as_str())
+                    })
                     .map(|m| format!(" ({})", m.description))
                     .unwrap_or_default()
             };
