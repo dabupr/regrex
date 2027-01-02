@@ -692,13 +692,15 @@ pub fn rules_to_fill(
     }
 }
 
+/// Whether `rule` reads column `column` (names it as a word).
+fn reads(rule: &str, column: &str) -> bool {
+    rule.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| w == column)
+}
+
 /// `rules` with each after the rules that set the columns it reads (a
 /// rule names its inputs as words), else in their order.
 fn in_fill_order(rules: &[(String, String)]) -> Vec<&(String, String)> {
-    let reads = |rule: &str, column: &str| {
-        rule.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|w| w == column)
-    };
     let mut left: Vec<&(String, String)> = rules.iter().collect();
     let mut out = Vec::with_capacity(left.len());
     while !left.is_empty() {
@@ -749,12 +751,15 @@ pub fn fill_rules(
     } else {
         loaded.table.clone()
     };
+    // Columns rules filled since the table was last read.
+    let mut stale: Vec<String> = Vec::new();
     for (column, rule) in in_fill_order(rules) {
         let Some(position) = loaded.header_position(column) else {
             continue;
         };
-        if filled.columns.last().is_some_and(|c| c.filled > 0) {
+        if stale.iter().any(|c| reads(rule, c)) {
             table = reread(filled);
+            stale.clear();
         }
         let Ok(labels) = crate::rule_check::labels(&table, column, rule) else {
             continue;
@@ -839,6 +844,9 @@ pub fn fill_rules(
                     }
                 }
             }
+        }
+        if report.filled > 0 {
+            stale.push(column.clone());
         }
         filled.columns.push(report);
     }
