@@ -1524,6 +1524,7 @@ mod tests {
             checked_rows: 3,
             wrong_count: 0,
             wrong_rows: Vec::new(),
+            wrong: Vec::new(),
         };
         let rules = [
             rule(

@@ -11,7 +11,7 @@
 use regrex_core::parse::parse_expr;
 use regrex_core::Table;
 
-use crate::report::RuleJson;
+use crate::report::{RuleJson, RuleMiss};
 
 /// Whether `text` (after an optional `column =`) is a rule rather than a
 /// formula: it has `label when condition`.
@@ -256,7 +256,39 @@ pub fn check_rule(table: &Table, target: Option<&str>, text: &str) -> Result<Rul
             .take(crate::agent::MAX_ROWS)
             .map(|w| w + 1)
             .collect(),
+        wrong: wrong
+            .iter()
+            .take(MAX_SHOWN)
+            .map(|&r| RuleMiss {
+                row: r + 1,
+                actual: value(table, rule.column, r).map_or_else(String::new, |v| shown(&v)),
+                expected: rule
+                    .said(table, r)
+                    .map_or_else(String::new, |(text, number)| {
+                        number.map_or_else(|| text.to_string(), |y| shown(&Value::Number(y)))
+                    }),
+                values: rule
+                    .inputs
+                    .iter()
+                    .filter_map(|&i| Some((table.names[i].clone(), shown(&value(table, i, r)?))))
+                    .collect(),
+            })
+            .collect(),
     })
+}
+
+/// How many breaking rows a checked rule shows with their values.
+const MAX_SHOWN: usize = 5;
+
+/// A value as the file writes it (whole numbers without `.0`).
+fn shown(v: &Value) -> String {
+    match v {
+        Value::Text(t) => (*t).to_string(),
+        Value::Number(x) => {
+            let x = (x * 1e9).round() / 1e9;
+            format!("{x}")
+        }
+    }
 }
 
 /// The label a rule gives a row (`None` where it gives none), and whether

@@ -479,6 +479,24 @@ pub struct RuleJson {
     /// header).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wrong_rows: Vec<usize>,
+    /// For a rule that was checked (`check --formula`): what the first
+    /// rows that break it hold, what the rule says they should, and the
+    /// values the rule reads there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrong: Vec<RuleMiss>,
+}
+
+/// A row that breaks a checked rule.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleMiss {
+    /// The row, from 1 (the first row after the header).
+    pub row: usize,
+    /// What the column holds.
+    pub actual: String,
+    /// What the rule says.
+    pub expected: String,
+    /// The values the rule reads on the row, by column.
+    pub values: std::collections::BTreeMap<String, String>,
 }
 
 impl RuleJson {
@@ -499,6 +517,7 @@ impl RuleJson {
                     .take(crate::agent::MAX_ROWS)
                     .map(|w| w + 1)
                     .collect(),
+                wrong: Vec::new(),
             })
             .collect()
     }

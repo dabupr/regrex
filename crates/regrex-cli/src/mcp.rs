@@ -611,7 +611,7 @@ fn tools() -> Value {
         {
             "name": "check_formula",
             "title": "Check a formula against a file",
-            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result). A rule as scan_dataset gives it for a flag or a category, such as \"late = yes when delivered > due, else no\", is checked too: matched_rows, checked_rows and the wrong_rows that break it.",
+            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result). A rule as scan_dataset gives it for a flag or a category, such as \"late = yes when delivered > due, else no\", is checked too: matched_rows, checked_rows, the wrong_rows that break it, and for the first of them wrong: what the column holds (actual), what the rule says (expected) and the values it reads.",
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({

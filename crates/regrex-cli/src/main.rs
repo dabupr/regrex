@@ -980,6 +980,18 @@ fn run(cli: Cli) -> Result<(), String> {
                         };
                         let s = if rule.wrong_count == 1 { "" } else { "s" };
                         println!("  breaks on row{s} {}{more}", rows.join(", "));
+                        for w in rule.wrong.iter().take(3) {
+                            let values: Vec<String> =
+                                w.values.iter().map(|(c, v)| format!("{c} = {v}")).collect();
+                            println!(
+                                "    row {}: {} = {}, the rule says {} ({})",
+                                w.row,
+                                rule.column,
+                                w.actual,
+                                w.expected,
+                                values.join(", ")
+                            );
+                        }
                     }
                 }
                 return Ok(());
