@@ -241,7 +241,10 @@ fn better(table: &Table, a: &DerivedColumn, b: &DerivedColumn) -> bool {
     // computed: a form for a column with decimals (`bmi = 10000 *
     // weight_kg / height_cm^2`) is shown over one that only holds within
     // its ±0.5.
-    let whole = |d: &DerivedColumn| table.decimals.get(d.target).copied().flatten() == Some(0);
+    // Not a time or a date, read as a whole number of minutes or days.
+    let whole = |d: &DerivedColumn| {
+        !table.is_timestamp(d.target) && table.decimals.get(d.target).copied().flatten() == Some(0)
+    };
     let decimal = |d: &DerivedColumn| {
         table
             .decimals
@@ -250,10 +253,11 @@ fn better(table: &Table, a: &DerivedColumn, b: &DerivedColumn) -> bool {
             .flatten()
             .is_some_and(|k| k > 0)
     };
-    if decimal(a) && whole(b) {
+    let dated = table.is_timestamp(a.target) || table.is_timestamp(b.target);
+    if !dated && decimal(a) && whole(b) {
         return true;
     }
-    if whole(a) && decimal(b) {
+    if !dated && whole(a) && decimal(b) {
         return false;
     }
     (a.complexity, std::cmp::Reverse(a.target)) < (b.complexity, std::cmp::Reverse(b.target))
