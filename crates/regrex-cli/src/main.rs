@@ -30,8 +30,10 @@ enum Command {
     Scan {
         #[command(flatten)]
         file: FileArgs,
-        /// Only check these columns (comma separated).
-        #[arg(long, value_delimiter = ',', value_parser = trimmed)]
+        /// Only check these columns (comma separated). `--target` and
+        /// `--column` are read the same way, as `fit` and `check` name the
+        /// column (#692).
+        #[arg(long, alias = "target", alias = "column", value_delimiter = ',', value_parser = trimmed)]
         columns: Vec<String>,
         /// Report a column when its formula matches at least this fraction
         /// of rows (0 to 1).

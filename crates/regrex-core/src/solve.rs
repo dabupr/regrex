@@ -11,7 +11,13 @@ use crate::expr::{BinaryOp, Expr, UnaryOp};
 /// `x = g(…)` from `target = formula`, where `formula` reads column `x`
 /// exactly once through operations that can be undone. `None` otherwise.
 pub(crate) fn solve_for(formula: &Expr, target: usize, x: usize) -> Option<Expr> {
-    if count(formula, x) != 1 || count(formula, target) != 0 {
+    if count(formula, target) != 0 {
+        return None;
+    }
+    if count(formula, x) > 1 {
+        return solve_linear(formula, target, x);
+    }
+    if count(formula, x) != 1 {
         return None;
     }
     let mut rhs = Expr::Var(target);
@@ -58,6 +64,67 @@ pub(crate) fn solve_for(formula: &Expr, target: usize, x: usize) -> Option<Expr>
             }
             _ => return None,
         }
+    }
+}
+
+/// `x = (target - b) / a` from `target = formula` where `formula` is
+/// `a * x + b`, reading `x` in more than one term: `net = price - price *
+/// discount` gives `price = net / (1 - discount)` (#691).
+fn solve_linear(formula: &Expr, target: usize, x: usize) -> Option<Expr> {
+    let (a, b) = linear_in(formula, x)?;
+    let a = a?;
+    let top = match b {
+        Some(b) => Expr::binary(BinaryOp::Sub, Expr::Var(target), b),
+        None => Expr::Var(target),
+    };
+    let solved = tidy(&crate::simplify::canonicalize(&Expr::binary(
+        BinaryOp::Div,
+        top,
+        crate::simplify::canonicalize(&a),
+    )));
+    Some(solved)
+}
+
+/// `e` as `a * x + b`, with `a` and `b` free of `x` (`None` for 0).
+#[allow(clippy::type_complexity)]
+fn linear_in(e: &Expr, x: usize) -> Option<(Option<Expr>, Option<Expr>)> {
+    if count(e, x) == 0 {
+        return Some((None, Some(e.clone())));
+    }
+    let scaled =
+        |p: Option<Expr>, op: BinaryOp, k: &Expr| p.map(|p| Expr::binary(op, p, k.clone()));
+    let joined = |p: Option<Expr>, q: Option<Expr>, op: BinaryOp| match (p, q) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(q)) if op == BinaryOp::Sub => Some(Expr::unary(UnaryOp::Neg, q)),
+        (None, Some(q)) => Some(q),
+        (Some(p), Some(q)) => Some(Expr::binary(op, p, q)),
+    };
+    match e {
+        Expr::Var(v) if *v == x => Some((Some(Expr::Const(1.0)), None)),
+        Expr::Unary(UnaryOp::Neg, a) => {
+            let (p, q) = linear_in(a, x)?;
+            let neg = |e: Option<Expr>| e.map(|e| Expr::unary(UnaryOp::Neg, e));
+            Some((neg(p), neg(q)))
+        }
+        Expr::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) => {
+            let (pa, qa) = linear_in(a, x)?;
+            let (pb, qb) = linear_in(b, x)?;
+            Some((joined(pa, pb, *op), joined(qa, qb, *op)))
+        }
+        Expr::Binary(BinaryOp::Mul, a, b) if count(b, x) == 0 => {
+            let (p, q) = linear_in(a, x)?;
+            Some((scaled(p, BinaryOp::Mul, b), scaled(q, BinaryOp::Mul, b)))
+        }
+        Expr::Binary(BinaryOp::Mul, a, b) if count(a, x) == 0 => {
+            let (p, q) = linear_in(b, x)?;
+            Some((scaled(p, BinaryOp::Mul, a), scaled(q, BinaryOp::Mul, a)))
+        }
+        Expr::Binary(BinaryOp::Div, a, b) if count(b, x) == 0 => {
+            let (p, q) = linear_in(a, x)?;
+            Some((scaled(p, BinaryOp::Div, b), scaled(q, BinaryOp::Div, b)))
+        }
+        _ => None,
     }
 }
 
@@ -320,5 +387,18 @@ mod tests {
         };
         assert_eq!(text("0.01 * bill * pct", 0, 2), "100 * tip / bill");
         assert_eq!(text("2 * (w + l)", 5, 3), "0.5 * perimeter - l");
+    }
+
+    #[test]
+    fn a_column_read_twice_is_solved_when_the_formula_is_a_line_in_it() {
+        // net = price - price * discount for price (#691).
+        let names = ["net", "price", "discount"].map(String::from);
+        let f = parse_expr("price - price * discount", &["net", "price", "discount"]).unwrap();
+        let g = solve_for(&f, 0, 1).unwrap();
+        let row = [90.0, 0.0, 0.1];
+        assert!((g.eval_row(&row, &[]) - 100.0).abs() < 1e-9);
+        assert_eq!(g.display_with(&names).to_string(), "net / (1 - discount)");
+        let f = parse_expr("price * price - discount", &["net", "price", "discount"]).unwrap();
+        assert!(solve_for(&f, 0, 1).is_none());
     }
 }

@@ -2498,3 +2498,11 @@ fn check_warns_about_dividing_a_percent_column_by_100() {
     assert!(!stdout.contains("Warning"), "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn scan_takes_target_for_columns() {
+    // As `fit --target` names the column (#692).
+    let (ok, stdout, stderr) = regrex(&["scan", "tests/invoices.csv", "--target", "vat"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("vat = 0.21 * net"), "{stdout}");
+}

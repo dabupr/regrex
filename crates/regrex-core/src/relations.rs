@@ -275,12 +275,28 @@ pub fn solved_form_text(
     let config = crate::scan::ScanConfig::default();
     let tolerance = crate::scan::row_tolerance(table, t, &config);
     let matched = crate::scan::matching_rows(&solved, table, &rows, y, &tolerance);
-    if matched.len() < form.matched {
+    let text = solved.display_with(&table.names).to_string();
+    let (plain, fitted) = (
+        plainness(&solved, &text),
+        plainness(&form.formula, &form.formula_text),
+    );
+    // A fit whose constants only soak up the rounding of the other columns
+    // (`price = 0.999968 * net / (0.99997 - discount)`) may hold on a row
+    // or 1% more than the formula solved (`net / (1 - discount)`), whose
+    // row misses by a cent of that rounding (#691).
+    let slack = if plain + FITTED_CONSTANT <= fitted {
+        (form.matched / 100).max(1)
+    } else {
+        0
+    };
+    if matched.len() + slack < form.matched {
         return None;
     }
-    let text = solved.display_with(&table.names).to_string();
-    (plainness(&solved, &text) < plainness(&form.formula, &form.formula_text)).then_some(text)
+    (plain < fitted).then_some(text)
 }
+
+/// What [`plainness`] adds for a constant that looks fitted (`0.5554`).
+const FITTED_CONSTANT: usize = 20;
 
 /// How hard a formula is to read, lower is plainer: its length, with
 /// fitted-looking constants (`0.5554`, `99.99`) and divisions by a
@@ -300,7 +316,7 @@ fn plainness(e: &Expr, text: &str) -> usize {
                     (p - p.round()).abs() <= 1e-9 * p.abs().max(1.0)
                 });
                 if digits >= 4 && !fraction {
-                    *cost += 20;
+                    *cost += FITTED_CONSTANT;
                 }
             }
             Expr::Unary(_, a) => walk(a, cost),
