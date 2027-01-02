@@ -998,6 +998,65 @@ const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 
+/// Months in Spanish, Catalan, French, German, Italian and Portuguese, as
+/// names and their usual short forms, lowercase: whole words only, so that
+/// a text such as `General 2026` is no date.
+const OTHER_MONTHS: [&[&str]; 12] = [
+    &[
+        "enero", "ene", "gener", "gen", "janvier", "janv", "januar", "jän", "jänner", "gennaio",
+        "janeiro",
+    ],
+    &[
+        "febrero",
+        "febrer",
+        "febr",
+        "février",
+        "fevrier",
+        "févr",
+        "fevr",
+        "februar",
+        "febbraio",
+        "fevereiro",
+        "fev",
+    ],
+    &[
+        "marzo", "març", "mars", "märz", "maerz", "mrz", "mär", "março",
+    ],
+    &["abril", "abr", "avril", "avr", "aprile"],
+    &["mayo", "maig", "mai", "maggio", "mag", "maio"],
+    &["junio", "juny", "juin", "juni", "giugno", "giu", "junho"],
+    &[
+        "julio", "juliol", "juillet", "juil", "juli", "luglio", "lug", "julho",
+    ],
+    &["agosto", "ago", "agost", "août", "aout", "august"],
+    &[
+        "septiembre",
+        "setiembre",
+        "set",
+        "setembre",
+        "septembre",
+        "settembre",
+        "setembro",
+    ],
+    &[
+        "octubre", "octobre", "oktober", "okt", "ottobre", "ott", "outubro", "out",
+    ],
+    &["noviembre", "novembre", "novembro"],
+    &[
+        "diciembre",
+        "dic",
+        "desembre",
+        "des",
+        "décembre",
+        "decembre",
+        "déc",
+        "dezember",
+        "dez",
+        "dicembre",
+        "dezembro",
+    ],
+];
+
 /// `2026-10-15`, `2026/10/15`, `15/10/2026`, `15.10.2026` (or month first
 /// when `day_first` is false), `Oct 15, 2026`, `15 Oct 2026`. Days since
 /// 1970-01-01.
@@ -1008,18 +1067,26 @@ fn parse_date(s: &str, day_first: bool) -> Option<i64> {
             .flatten()
     };
     let month_name = |p: &str| -> Option<i64> {
-        let p = p.trim_end_matches('.').to_ascii_lowercase();
-        if p.len() < 3 {
+        let p = p.trim_end_matches('.').to_lowercase();
+        if p.chars().count() < 3 {
             return None;
         }
         MONTHS
             .iter()
             .position(|m| p.starts_with(m))
             .map(|i| i as i64 + 1)
+            .or_else(|| {
+                OTHER_MONTHS
+                    .iter()
+                    .position(|names| names.contains(&p.as_str()))
+                    .map(|i| i as i64 + 1)
+            })
     };
+    // `15 de març de 2026`, `März 2026`: the words `de` and `del` join the
+    // parts in Spanish, Catalan and Portuguese.
     let parts: Vec<&str> = s
         .split(['-', '/', '.', ' ', ','])
-        .filter(|p| !p.is_empty())
+        .filter(|p| !p.is_empty() && !["de", "del", "d'"].contains(&p.to_lowercase().as_str()))
         .collect();
     if parts.len() == 2 && !s.contains('.') {
         return parse_month(&parts, number, month_name);
@@ -1273,6 +1340,42 @@ mod tests {
             r.values,
             vec![first(2024, 1), first(2024, 2), first(2024, 3)]
         );
+        // Months in other languages, as names or short forms.
+        let r = read(&[
+            "gener 2026",
+            "Març 2026",
+            "des 2026",
+            "März 2026",
+            "août 2026",
+        ])
+        .unwrap();
+        assert_eq!(
+            r.values,
+            vec![
+                first(2026, 1),
+                first(2026, 3),
+                first(2026, 12),
+                first(2026, 3),
+                first(2026, 8)
+            ]
+        );
+        let r = read(&[
+            "15 de març de 2026",
+            "2 d'abril de 2026",
+            "1 de agosto de 2026",
+        ]);
+        assert!(r.is_none_or(|r| r.values[0] == Some(days_from_civil(2026, 3, 15) as f64)));
+        assert_eq!(
+            read(&["15 de març de 2026", "1 de agosto de 2026"])
+                .unwrap()
+                .values,
+            vec![
+                Some(days_from_civil(2026, 3, 15) as f64),
+                Some(days_from_civil(2026, 8, 1) as f64)
+            ]
+        );
+        // A word that starts like a month is no month.
+        assert!(read(&["General 2026", "Setup 2025"]).is_none_or(|r| !r.timestamp));
         // Codes and numbers stay what they are.
         assert!(read(&["4532-05", "4533-06"]).is_none_or(|r| !r.timestamp));
         assert!(read(&["2024.5", "2025.5"]).is_none_or(|r| !r.timestamp));
