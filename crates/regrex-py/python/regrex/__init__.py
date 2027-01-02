@@ -909,7 +909,7 @@ def fit(
 
 
 def check_report(
-    path: str,
+    path: Any,
     report: Any,
     *,
     sheet: Optional[str] = None,
@@ -926,6 +926,9 @@ def check_report(
     of its rows, ``broken`` under half the rows, ``missing_columns`` or
     ``not_checkable``), ``match_ratio_before`` and ``match_ratio``, and the
     ``result`` with the rows that break it and their diagnosis.
+
+    ``path`` may also be the data itself: a DataFrame, a mapping of column
+    name to values or a list of records, as for :func:`fill`.
     """
     if isinstance(report, (str, os.PathLike)):
         name = str(report)
@@ -934,6 +937,11 @@ def check_report(
     else:
         name = "report"
         text = json.dumps(report)
+    if not isinstance(path, (str, os.PathLike)):
+        if sheet is not None or with_ is not None:
+            raise ValueError("sheet and with_ are for a file, not for data")
+        header, rows = _all_text(_table(path))
+        return json.loads(_native.check_report_rows_json(header, rows, text, name))
     out = _native.check_report_json(
         _path(path), text, name, sheet, None if with_ is None else _path(with_)
     )

@@ -76,6 +76,9 @@ def fill_file_json(
     min_confidence: str = "likely",
     formulas: Sequence[str] = ...,
 ) -> str: ...
+def check_report_rows_json(
+    header: Sequence[str], rows: Sequence[Sequence[str]], report: str, report_name: str
+) -> str: ...
 def describe_file_json(
     path: str, sheet: Optional[str] = None, with_path: Optional[str] = None
 ) -> str: ...

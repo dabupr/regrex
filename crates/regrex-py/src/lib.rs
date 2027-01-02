@@ -721,6 +721,24 @@ fn check_report_json(
         .map_err(value_error)
 }
 
+/// check_report_rows(header, rows, report, report_name) -> JSON
+///
+/// Like check_report, for a table given as text cells (a data frame).
+#[pyfunction]
+fn check_report_rows_json(
+    py: Python<'_>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    report: String,
+    report_name: String,
+) -> PyResult<String> {
+    let saved: serde_json::Value = serde_json::from_str(&report).map_err(value_error)?;
+    let loaded = regrex_io::load_rows(header, rows).map_err(value_error)?;
+    py.detach(|| regrex_io::recheck::recheck("data", &loaded, &saved, &report_name))
+        .map(|r| r.to_json())
+        .map_err(value_error)
+}
+
 /// describe_file(path, sheet, with_path) -> JSON
 #[pyfunction]
 #[pyo3(signature = (path, sheet=None, with_path=None))]
@@ -953,6 +971,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(describe_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(fill_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(check_report_rows_json, m)?)?;
     m.add_function(wrap_pyfunction!(scan_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_file_json, m)?)?;
     m.add_function(wrap_pyfunction!(fit_rows_json, m)?)?;

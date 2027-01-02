@@ -293,6 +293,9 @@ def test_check_report_on_a_new_file(tmp_path):
     assert regrex.check_report(str(old), saved_path)["checks"][0]["status"] == "holds"
     with pytest.raises(ValueError):
         regrex.check_report(str(new), {"nothing": []})
+    # The data itself, not only a file (#652).
+    frame = {"net": net, "vat": [round(0.21 * n, 2) for n in net]}
+    assert regrex.check_report(frame, saved)["checks"][0]["status"] == "holds"
 
 
 
