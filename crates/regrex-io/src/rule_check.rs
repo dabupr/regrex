@@ -32,6 +32,7 @@ fn normalized(text: &str) -> String {
         .replace('≠', "!=")
         .replace(" && ", " and ")
         .replace(",else ", ", else ");
+    let text = condition_words(&text);
     if let Some(rule) = call_as_rule(&text) {
         return rule;
     }
@@ -70,6 +71,81 @@ fn normalized(text: &str) -> String {
         None if joined.is_empty() => text,
         None => format!("{joined}, else {last}"),
     }
+}
+
+/// Conditions as a spreadsheet or pandas writes them, in the rule's words
+/// (#681): `OR(a, b)` and `AND(a, b)`, `x.isin(['a', 'b'])` as `x in ('a',
+/// 'b')`, and pandas' `(a) & (b)` and `(a) | (b)`.
+fn condition_words(text: &str) -> String {
+    let mut text = text.replace(" & ", " and ").replace(" | ", " or ");
+    // `OR(…)` and `AND(…)`, innermost first.
+    'calls: loop {
+        let lower = text.to_ascii_lowercase();
+        for (name, join) in [("or(", " or "), ("and(", " and ")] {
+            let mut from = 0;
+            while let Some(i) = lower[from..].find(name).map(|i| i + from) {
+                from = i + 1;
+                let at_word = lower[..i]
+                    .chars()
+                    .last()
+                    .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+                if !at_word {
+                    continue;
+                }
+                let open = i + name.len();
+                let Some(close) = closing(&text, open) else {
+                    continue;
+                };
+                let Some(args) = top_level_args(&text[open..close]) else {
+                    continue;
+                };
+                if args.len() < 2 {
+                    continue;
+                }
+                let joined: Vec<&str> = args.iter().map(|a| a.trim()).collect();
+                text = format!("{}{}{}", &text[..i], joined.join(join), &text[close + 1..]);
+                continue 'calls;
+            }
+        }
+        break;
+    }
+    // `region.isin(['north', 'south'])`.
+    while let Some(i) = text.find(".isin(") {
+        let open = i + ".isin(".len();
+        let Some(close) = closing(&text, open) else {
+            break;
+        };
+        let inner = text[open..close].trim();
+        let inner = inner
+            .strip_prefix('[')
+            .and_then(|x| x.strip_suffix(']'))
+            .or_else(|| inner.strip_prefix('(').and_then(|x| x.strip_suffix(')')))
+            .unwrap_or(inner);
+        text = format!("{} in ({inner}){}", &text[..i], &text[close + 1..]);
+    }
+    text
+}
+
+/// Where the parenthesis opened just before `open` closes.
+fn closing(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 1;
+    let mut quote = None;
+    for (j, c) in text[open..].char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The parts of a condition joined by `or` (or `||`), outside parentheses
@@ -927,6 +1003,18 @@ mod tests {
         .unwrap();
         assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
         assert!(check_rule(&t, None, "late = yes when (n = 3 or n = 4), else no").is_err());
+        // Spreadsheet and pandas conditions (#681).
+        assert_eq!(
+            normalized("late = IF(OR(n = 3, AND(n = 4, due = 12)), 'yes', 'no')"),
+            "late = 'yes' when n = 3 or n = 4 and due = 12, else 'no'"
+        );
+        let r = check_rule(
+            &t,
+            None,
+            "late = np.where((n >= 6) | n.isin([3]), 'yes', 'no')",
+        )
+        .unwrap();
+        assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
         // A formula with no `if` is left as it is.
         assert!(!is_rule("late = 0.5 * n"));
     }
