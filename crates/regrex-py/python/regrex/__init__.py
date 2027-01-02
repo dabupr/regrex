@@ -1237,6 +1237,13 @@ def check(
     ``check(df, "late = yes when delivered > due, else no")``, is checked
     too: the result has the ``rule``, ``matched_rows``, ``checked_rows``
     and the ``wrong_rows`` (from 1) that break it.
+
+    Both may be written as pandas code writes them:
+    ``check(df, "df['vat'] = round(df['net'] * 0.21, 2)")``,
+    ``"fee = np.where(df.segment == 'retail', 0.1 * df.amount, 0)"``, or as
+    a spreadsheet (``IF(…)``) or SQL (``CASE WHEN … END``) writes them.
+    When most rows that break a formula miss it by a few fixed amounts,
+    ``off_by`` lists them.
     """
     text = column if formula is None else formula
     if _native.is_rule(text):
