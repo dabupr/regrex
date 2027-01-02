@@ -745,6 +745,21 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
   for (const name of [...columns].sort((a, b) => b.length - a.length)) {
     if (!/^[A-Za-z_][\w]*$/.test(name) && t.includes(name)) t = t.split(name).join(keep(name));
   }
+  // A range along a row (`B2:M2`) is its cells: `SUM(B2:M2)`.
+  if (sheet && cells.size) {
+    const index = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
+    const letter = (n: number) => {
+      let out = "";
+      for (; n > 0; n = Math.floor((n - 1) / 26)) out = String.fromCharCode(65 + ((n - 1) % 26)) + out;
+      return out;
+    };
+    t = t.replace(/\$?\b([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)\b/g, (range, a: string, r1: string, b: string, r2: string) => {
+      if (r1 !== r2 || index(b) < index(a) || index(b) - index(a) > 200) return range;
+      const refs: string[] = [];
+      for (let n = index(a); n <= index(b); n++) refs.push(`${letter(n)}${r1}`);
+      return refs.join(", ");
+    });
+  }
   // Cells of a spreadsheet formula (`=F2-G2`) are the columns they're in.
   if (sheet && cells.size) {
     t = t.replace(/\$?\b([A-Z]{1,3})\$?\d+\b/g, (ref: string, letters: string) => {
@@ -752,7 +767,7 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
       return name && !column.has(ref) ? keep(name) : ref;
     });
   }
-  t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
+  t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/[−–]/g, "-");
   // Python's power, x ** 2, is x ^ 2.
   t = t.replace(/\*\*/g, "^");
   // 21% with nothing after it is a percentage; 7 % 3 stays a remainder.
@@ -761,6 +776,7 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
     if (!column.has(x)) t = t.replace(new RegExp(`(?<=[\\w.)])\\s+${x}\\s+(?=[\\w.(])`, "g"), " * ");
   }
   t = t.replace(/\b([A-Za-z][A-Za-z0-9]*)(?=\s*\()/g, (name) => (column.has(name) ? name : name.toLowerCase()));
+  t = spreadsheetLists(t);
   // Spreadsheet names of functions Regrex writes otherwise.
   t = t
     .replace(/\blog10\s*\(/g, "(1 / log(10)) * log(")
@@ -769,6 +785,44 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
   const round = /^round\s*\((.*),\s*-?\d+\s*\)$/.exec(t);
   if (round) t = round[1].trim();
   return t.replace(/\u0000(\d+)\u0000/g, (_, i: string) => kept[Number(i)]);
+}
+
+/**
+ * `sum(a, b, c)`, `average(a, b)` and `product(a, b)`, as spreadsheets write
+ * them, as `(a + b + c)`, `((a + b) / 2)` and `(a * b)`.
+ */
+function spreadsheetLists(text: string): string {
+  const call = /\b(sum|average|product)\s*\(/;
+  let t = text;
+  for (let guard = 0; guard < 20; guard++) {
+    const m = call.exec(t);
+    if (!m) break;
+    const open = m.index + m[0].length;
+    const args: string[] = [];
+    let depth = 0, start = open, end = -1;
+    for (let i = open; i < t.length; i++) {
+      const c = t[i];
+      if (c === "(") depth++;
+      else if (c === ")" && depth > 0) depth--;
+      else if (c === ")") {
+        end = i;
+        break;
+      } else if ((c === "," || c === ";") && depth === 0) {
+        args.push(t.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    if (end < 0) break;
+    args.push(t.slice(start, end).trim());
+    const joined =
+      m[1] === "product"
+        ? `(${args.join(" * ")})`
+        : m[1] === "sum"
+          ? `(${args.join(" + ")})`
+          : `((${args.join(" + ")}) / ${args.length})`;
+    t = t.slice(0, m.index) + joined + t.slice(end + 1);
+  }
+  return t;
 }
 
 /**

@@ -537,3 +537,22 @@ test("own formula: LOG10, LN and PI() as a spreadsheet writes them", async ({ pa
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.locator("#own-result")).toContainText("all 8 rows");
 });
+
+test("own formula: SUM over a range of cells and an en dash for minus", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 10 }, (_, i) => {
+    const m = [i * 3 + 1, i * 7 + 2, i * 5 + 4, (i * 11) % 9];
+    return `r${i},${m.join(",")},${m.reduce((a, b) => a + b, 0)}`;
+  });
+  await open(page, "q.csv", `region,q1,q2,q3,q4,year\n${rows.join("\n")}\n`);
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("year");
+  await page.locator("#own-formula").fill("=SUM(B2:E2)");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("Read as (q1 + q2 + q3 + q4)");
+  await expect(page.locator("#own-result")).toContainText("all 10 rows");
+  await page.locator("#own-column").selectOption("q4");
+  await page.locator("#own-formula").fill("year – q1 – q2 – q3");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("all 10 rows");
+});
