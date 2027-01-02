@@ -685,7 +685,7 @@ async function checkOwnFormula() {
   }
   const names = state.info.columns.map((c) => c.name);
   const written = text;
-  text = fromSpreadsheet(text, names);
+  text = fromSpreadsheet(text, names, cellColumns());
   const readAs = text.replace(/\s+/g, "") !== written.replace(/\s+/g, "")
     ? [el("p", { class: "own-note muted" }, "Read as ", el("code", {}, text), ".")]
     : [];
@@ -712,9 +712,46 @@ async function checkOwnFormula() {
  * × and ÷, Python's **, 21%, "price x quantity", SQRT( and round(..., 2), whose rounding
  * Regrex finds by itself.
  */
-function fromSpreadsheet(text: string, columns: string[]): string {
+/**
+ * The numeric columns by their spreadsheet letter (A, B, …, AA), as the file
+ * lays them out, for formulas copied from a sheet: `=F2-G2`.
+ */
+function cellColumns(): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!state) return out;
+  const { header, columns } = state.info;
+  header.forEach((h, i) => {
+    const c = columns.find((c) => c.name === h || c.header === h);
+    if (!c) return;
+    let n = i + 1, letters = "";
+    while (n > 0) {
+      letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters;
+      n = Math.floor((n - 1) / 26);
+    }
+    out.set(letters, c.name);
+  });
+  return out;
+}
+
+function fromSpreadsheet(text: string, columns: string[], cells = new Map<string, string>()): string {
   const column = new Set(columns);
-  let t = text.trim().replace(/^=/, "").trim();
+  let t = text.trim();
+  const sheet = t.startsWith("=");
+  t = t.replace(/^=/, "").trim();
+  // Column names are kept as written while the rest is read: `Tax (15%)`
+  // is no function call and no percentage.
+  const kept: string[] = [];
+  const keep = (name: string) => `\u0000${kept.push(name) - 1}\u0000`;
+  for (const name of [...columns].sort((a, b) => b.length - a.length)) {
+    if (!/^[A-Za-z_][\w]*$/.test(name) && t.includes(name)) t = t.split(name).join(keep(name));
+  }
+  // Cells of a spreadsheet formula (`=F2-G2`) are the columns they're in.
+  if (sheet && cells.size) {
+    t = t.replace(/\$?\b([A-Z]{1,3})\$?\d+\b/g, (ref: string, letters: string) => {
+      const name = cells.get(letters);
+      return name && !column.has(ref) ? keep(name) : ref;
+    });
+  }
   t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/−/g, "-");
   // Python's power, x ** 2, is x ^ 2.
   t = t.replace(/\*\*/g, "^");
@@ -726,7 +763,7 @@ function fromSpreadsheet(text: string, columns: string[]): string {
   t = t.replace(/\b([A-Za-z]+)(?=\s*\()/g, (name) => (column.has(name) ? name : name.toLowerCase()));
   const round = /^round\s*\((.*),\s*-?\d+\s*\)$/.exec(t);
   if (round) t = round[1].trim();
-  return t;
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i: string) => kept[Number(i)]);
 }
 
 /**

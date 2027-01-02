@@ -503,3 +503,22 @@ test("the own formula panel says that times count in minutes", async ({ page }) 
   await page.getByText("Test your own formula").click();
   await expect(page.locator("#own-units")).toHaveText("In formulas, Start and End count in minutes (8 hours is 480).");
 });
+
+test("own formula: names with brackets and %, and cells of a spreadsheet formula", async ({ page }) => {
+  await page.goto("./");
+  const rows = Array.from({ length: 12 }, (_, i) => {
+    const gross = 300 + i * 37.5, tax = Math.round(gross * 15) / 100;
+    return `e${i},${gross.toFixed(2)},${tax.toFixed(2)},${(gross - tax).toFixed(2)}`;
+  });
+  await open(page, "pay.csv", `Employee,Gross pay,Tax (15%),Net pay\n${rows.join("\n")}\n`);
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("Net pay");
+  await page.locator("#own-formula").fill("Gross pay - Tax (15%)");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("all 12 rows");
+  // B is Gross pay and C is Tax (15%), as in the sheet the file came from.
+  await page.locator("#own-formula").fill("=B2-C2");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("Read as Gross pay-Tax (15%)");
+  await expect(page.locator("#own-result")).toContainText("all 12 rows");
+});
