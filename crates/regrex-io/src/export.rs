@@ -759,7 +759,7 @@ impl Writer<'_> {
                 "{name} holds minutes and seconds, such as 5:28, which a spreadsheet reads as hours and minutes"
             )),
             Target::Python => Ok(format!(
-                "(pd.to_timedelta(\"0:\" + df[{}].astype(str).str.strip()) / pd.Timedelta(minutes=1))",
+                "(pd.to_timedelta(\"0:\" + df[{}].astype(str).str.strip().str.replace(\"'\", \":\", regex=False).str.rstrip('\"')) / pd.Timedelta(minutes=1))",
                 py_string(header)
             )),
         })
@@ -1497,6 +1497,11 @@ mod tests {
         assert!(export(&l, std::slice::from_ref(&d), Target::Excel)[0]
             .code
             .is_none());
+        // As sports watches write it: 5'28".
+        let csv = "Distance (km),Time,Pace\n6.62,0:36:13,5'28\"\n14.08,1:15:27,5'22\"\n10.66,1:04:32,6'03\"\n";
+        let l = crate::load_bytes("runs.csv", csv.as_bytes(), None).unwrap();
+        let pace = l.table.names.iter().position(|n| n == "Pace").unwrap();
+        assert!((l.table.columns[pace][2] - (6.0 + 3.0 / 60.0)).abs() < 1e-9);
         // Without a header that says minutes, `5:28` is a time of day.
         let l = crate::load_bytes("t.csv", b"a,b\n5:28,1\n6:03,2\n", None).unwrap();
         assert_eq!(l.table.columns[0][0], 328.0);

@@ -528,12 +528,48 @@ pub(crate) fn minutes_header(header: &str) -> bool {
             .any(|m| h.contains(m))
 }
 
-/// `M:SS` or `MM:SS`, minutes and seconds, as minutes (`5:28` is 5.47).
+/// A column of minutes and seconds (`5:28`, `5'28"`) under a header that
+/// says so ([`minutes_header`]), as minutes.
+pub(crate) fn read_minutes_seconds(cells: &[&str]) -> Option<Reading> {
+    let values: Vec<Option<f64>> = cells
+        .iter()
+        .map(|s| {
+            if is_missing(s) {
+                Some(None)
+            } else {
+                minutes_seconds(s).map(Some)
+            }
+        })
+        .collect::<Option<_>>()?;
+    values.iter().any(Option::is_some).then(|| Reading {
+        values,
+        // Whole seconds are 1/60 of a minute: a tenth of a minute is the
+        // closest tolerance in decimals.
+        decimals: Some(1),
+        unit_text: None,
+        note: MIN_SEC_NOTE.to_string(),
+        timestamp: false,
+    })
+}
+
+/// `M:SS`, `MM:SS` or `M'SS"`, minutes and seconds, as minutes (`5:28` is
+/// 5.47).
 pub(crate) fn minutes_seconds(cell: &str) -> Option<f64> {
     let t = cell.trim();
     let (sign, t) = match t.strip_prefix('-') {
         Some(rest) => (-1.0, rest),
         None => (1.0, t),
+    };
+    // `5'28"`, `5'28''` or `5′28″`, as sports watches write a pace.
+    let primed;
+    let t = if t.contains(['\'', '′']) {
+        primed = t
+            .trim_end_matches(['"', '″'])
+            .trim_end_matches("''")
+            .replacen(['\'', '′'], ":", 1);
+        primed.as_str()
+    } else {
+        t
     };
     let (m, sec) = t.split_once(':')?;
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
