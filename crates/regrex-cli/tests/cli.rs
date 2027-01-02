@@ -2330,3 +2330,22 @@ fn describe_writes_the_range_of_dates_as_dates() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn export_does_not_round_a_column_of_full_floats() {
+    // 0.3333333333333333 is a float as a program prints it, not a column
+    // rounded to 16 decimals (#670).
+    let dir = std::env::temp_dir().join(format!("regrex-export-floats-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ratios.csv");
+    let mut csv = String::from("a,b,ratio\n");
+    for i in 1..=30 {
+        let (a, b) = (f64::from(i), f64::from(i % 7 + 3));
+        csv.push_str(&format!("{a},{b},{}\n", a / b));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap(), "--export", "sql"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("  \"a\" * 1.0 / \"b\" AS \"ratio_regrex\""), "{stdout}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

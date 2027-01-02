@@ -94,6 +94,9 @@ pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec
 
 /// The columns `d` reads: those of its formula, of its other formulas,
 /// and of its regime with the pieces' formulas.
+
+/// Most decimals a column is rounded to in exported code (#670).
+const MAX_ROUNDED: u32 = 9;
 fn reads_of(d: &DerivedColumn) -> Vec<usize> {
     let mut out = d.formula.vars();
     for o in d.other_formulas() {
@@ -554,7 +557,7 @@ impl Writer<'_> {
             let (rounded, note) = self.rounding(&code, rounding);
             code = rounded;
             notes.extend(note);
-        } else if let Some(decimals) = self.table.decimals[d.target] {
+        } else if let Some(decimals) = self.table.decimals[d.target].filter(|&k| k <= MAX_ROUNDED) {
             code = self.round(&code, decimals);
         }
         if d.within.is_some() {
@@ -1349,7 +1352,9 @@ impl Writer<'_> {
         }
     }
 
-    /// Rounding to the column's decimals, as Regrex checks it.
+    /// Rounding to the column's decimals, as Regrex checks it. A column
+    /// written with more than [`MAX_ROUNDED`] decimals holds floats as a
+    /// program prints them (`7.083333333333333`): rounding it is no rule.
     fn round(&self, code: &str, decimals: u32) -> String {
         match self.target {
             Target::Sql => format!("ROUND({code}, {decimals})"),
