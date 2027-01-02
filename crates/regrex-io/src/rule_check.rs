@@ -199,11 +199,7 @@ pub type RowLabel = (Option<String>, Option<bool>);
 /// (`None` where it gives nothing), and whether each row's own value
 /// follows it (`None` where the row has none): what `fill` writes into
 /// empty cells.
-pub fn labels(
-    table: &Table,
-    column: &str,
-    text: &str,
-) -> Result<Vec<RowLabel>, String> {
+pub fn labels(table: &Table, column: &str, text: &str) -> Result<Vec<RowLabel>, String> {
     let rule = Parsed::new(table, Some(column), text)?;
     Ok((0..table.n_rows())
         .map(|r| {
@@ -242,6 +238,13 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
             if let Some(list) = set.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                 let values = list.split(',').map(|v| v.trim().to_string()).collect();
                 let left = operand(table, left.trim(), inputs)?;
+                if !matches!(left, Operand::Column(_) | Operand::Formula(_)) {
+                    let word = text.split(" in ").next().unwrap_or(text).trim();
+                    let word = word.strip_suffix(" not").unwrap_or(word);
+                    return Err(find_column(table, word)
+                        .err()
+                        .unwrap_or_else(|| format!("`{text}` reads no column")));
+                }
                 return Ok(Atom::In(left, values, negated));
             }
         }
@@ -252,10 +255,25 @@ fn atom(table: &Table, text: &str, inputs: &mut Vec<usize>) -> Result<Atom, Stri
             "`{text}` is not a condition: compare with <, <=, >, >=, = or !="
         ));
     }
-    let parts = parts
+    let parts: Vec<Operand> = parts
         .iter()
         .map(|p| operand(table, p.trim(), inputs))
         .collect::<Result<_, String>>()?;
+    // A word that is no column, where a number is needed (`totl >= 90`) or
+    // with no column beside it (`totl = A`), is a misspelled column.
+    let reads = |o: &Operand| matches!(o, Operand::Column(_) | Operand::Formula(_));
+    let ordered = cmps.iter().any(|c| !matches!(c, Cmp::Eq | Cmp::Ne));
+    let no_column = !parts.iter().any(reads);
+    if ordered || no_column {
+        if let Some(Operand::Text(word)) = parts.iter().find(|o| matches!(o, Operand::Text(_))) {
+            return Err(find_column(table, word)
+                .err()
+                .unwrap_or_else(|| format!("`{text}` compares no column")));
+        }
+    }
+    if no_column {
+        return Err(format!("`{text}` compares no column"));
+    }
     Ok(Atom::Compare(parts, cmps))
 }
 
@@ -496,6 +514,18 @@ mod tests {
         assert!(check_rule(&t, None, "lat = yes when n > 3, else no")
             .unwrap_err()
             .contains("did you mean late?"));
+        assert!(
+            check_rule(&t, None, "late = yes when delivred >= 3, else no")
+                .unwrap_err()
+                .contains("did you mean delivered?")
+        );
+        assert!(check_rule(
+            &t,
+            None,
+            "late = yes when n in {3, 4} and duee = 10, else no"
+        )
+        .unwrap_err()
+        .contains("did you mean due?"));
         assert!(check_rule(&t, None, "late = yes when n, else no")
             .unwrap_err()
             .contains("not a condition"));
