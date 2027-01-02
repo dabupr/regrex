@@ -1165,7 +1165,8 @@ fn check_units(args: &Value) -> Result<Value, ToolError> {
     let dims: Vec<Dim> = units.iter().map(|(_, d)| *d).collect();
     // `v = d / t`: the right side is the formula, and the unit given for
     // `v` is the one expected, unless `expected` says otherwise.
-    let text = string(args, "formula")?;
+    // `v**2` and `np.sqrt(…)`, as Python writes them (#676).
+    let text = regrex_io::own_formula::as_regrex_writes(&string(args, "formula")?);
     let (left, right) = regrex_io::own_formula::split_target(&text);
     let formula = parse_expr(right, &names).map_err(|e| e.to_string())?;
     let dimension = dimension_of(&formula, &dims);
@@ -1814,7 +1815,7 @@ mod tests {
     fn check_units_of_energy() {
         let r = call(
             "check_units",
-            json!({ "formula": "0.5 * m * v^2", "units": { "m": "kg", "v": "m/s" }, "expected": "J" }),
+            json!({ "formula": "0.5 * m * v**2", "units": { "m": "kg", "v": "m/s" }, "expected": "J" }),
         );
         assert_eq!(r["structuredContent"]["matches_expected"], true);
         let r = call(
