@@ -242,6 +242,58 @@ fn two_argument_calls(text: &str) -> String {
     }
 }
 
+/// `text` with `unit_price` as the column `unit price` (or `unit-price`),
+/// as code that renames columns to snake case writes it (#687): a word
+/// with `_` that is no column, but one column once spaces and dashes are
+/// `_` and case is left aside. Quoted text is left as it is.
+pub fn with_spaced_names(text: &str, names: &[String]) -> String {
+    let key = |n: &str| n.to_lowercase().replace([' ', '-'], "_");
+    let spaced: Vec<(String, &String)> = names
+        .iter()
+        .filter(|n| n.contains([' ', '-']))
+        .map(|n| (key(n), n))
+        .collect();
+    if spaced.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let exact = names.iter().any(|n| n.eq_ignore_ascii_case(word));
+        let found: Vec<&&String> = spaced
+            .iter()
+            .filter(|(k, _)| word.contains('_') && !exact && *k == key(word))
+            .map(|(_, n)| n)
+            .collect();
+        match found.as_slice() {
+            [one] => out.push_str(&format!("`{one}`")),
+            _ => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        match quote {
+            Some(q) => {
+                out.push(c);
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c.is_alphanumeric() || c == '_' => word.push(c),
+            None => {
+                flush(&mut word, &mut out);
+                if matches!(c, '\'' | '"' | '`') {
+                    quote = Some(c);
+                }
+                out.push(c);
+            }
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// SQL's `expression AS "name"` as `name = expression` (#683); other text
 /// as it is.
 pub fn sql_alias(text: &str) -> String {
@@ -417,7 +469,7 @@ pub fn parse_own_formula(
     // formula (#660): the rounding is found again from the column.
     let (text, margin) = without_scan_suffix(text);
     let text = &without_header_units(text, names);
-    let text = &as_regrex_writes(text);
+    let text = &with_spaced_names(&as_regrex_writes(text), names);
     let (left, formula) = split_target(text);
     // `round(net * 0.21, 2)`: the rounding is the column's (#676).
     let (formula, rounded) = without_round(formula);
@@ -711,6 +763,18 @@ mod tests {
         assert_eq!(
             as_regrex_writes("df[\"end_regrex\"] = pd.Timestamp(\"1970-01-01\") + pd.to_timedelta(np.vectorize(round)(((pd.to_datetime(df[\"start\"]) - pd.Timestamp(\"1970-01-01\")) / pd.Timedelta(minutes=1)) + 90, 0), unit=\"min\")"),
             "end_regrex = (round((start) + 90, 0))"
+        );
+        // snake_case for spaced names (#687).
+        let spaced: Vec<String> = ["unit price", "line-total", "qty"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            with_spaced_names(
+                "line_total = Unit_Price * qty + 'a_b' + unit_pricex",
+                &spaced
+            ),
+            "`line-total` = `unit price` * qty + 'a_b' + unit_pricex"
         );
         // A column whose name holds a function's stays.
         assert_eq!(as_regrex_writes("y = maxlen * 2"), "y = maxlen * 2");

@@ -550,7 +550,7 @@ impl Parsed {
     }
 
     fn read(table: &Table, target: Option<&str>, text: &str, strict: bool) -> Result<Self, String> {
-        let text = normalized(text);
+        let text = crate::own_formula::with_spaced_names(&normalized(text), &table.names);
         let (named, body) = split_rule(&text);
         let regime = regime_as_rule(body);
         let body = regime.as_deref().unwrap_or(body);
