@@ -1071,9 +1071,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 overwrite,
                 min_confidence,
             };
-            let mut filled = regrex_io::fill::fill(loaded, &derived, options);
             let rules = regrex_io::fill::rules_to_fill(loaded, saved.as_ref(), min_confidence);
-            regrex_io::fill::fill_rules(&mut filled, loaded, &rules, options);
+            let filled = regrex_io::fill::fill_with_rules(loaded, &derived, &rules, options);
             if file.json {
                 println!(
                     "{}",

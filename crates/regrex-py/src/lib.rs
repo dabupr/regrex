@@ -593,10 +593,8 @@ fn fill_loaded(
         min_confidence,
     };
     let filled = py.detach(|| {
-        let mut filled = regrex_io::fill::fill(loaded, &derived, options);
         let rules = regrex_io::fill::rules_to_fill(loaded, saved.as_ref(), min_confidence);
-        regrex_io::fill::fill_rules(&mut filled, loaded, &rules, options);
-        filled
+        regrex_io::fill::fill_with_rules(loaded, &derived, &rules, options)
     });
     let mut value = filled.to_json_value(loaded, usize::MAX);
     value["header"] = serde_json::json!(filled.header);

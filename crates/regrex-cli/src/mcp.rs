@@ -1006,9 +1006,8 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 overwrite,
                 min_confidence,
             };
-            let mut filled = regrex_io::fill::fill(loaded, &derived, options);
             let rules = regrex_io::fill::rules_to_fill(loaded, saved.as_ref(), min_confidence);
-            regrex_io::fill::fill_rules(&mut filled, loaded, &rules, options);
+            let filled = regrex_io::fill::fill_with_rules(loaded, &derived, &rules, options);
             Ok(filled.to_json_value(loaded, max_changes))
         }
         "check_units" => check_units(args),

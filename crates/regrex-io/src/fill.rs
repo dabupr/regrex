@@ -420,6 +420,80 @@ pub fn fill(loaded: &Loaded, derived: &[DerivedColumn], options: FillOptions) ->
     }
 }
 
+/// [`fill`] then [`fill_rules`], then the formulas again where a cell a
+/// rule filled gives them an input (`shipping = 4.99 when subtotal < 50,
+/// else 0`, then `total = subtotal + shipping`) (#612).
+pub fn fill_with_rules(
+    loaded: &Loaded,
+    derived: &[DerivedColumn],
+    rules: &[(String, String)],
+    options: FillOptions,
+) -> Filled {
+    let mut filled = fill(loaded, derived, options);
+    let formulas = filled.columns.len();
+    fill_rules(&mut filled, loaded, rules, options);
+    let by_rules: usize = filled.columns[formulas..].iter().map(|c| c.filled).sum();
+    if by_rules == 0 || derived.is_empty() {
+        return filled;
+    }
+    let width = loaded.header.len();
+    let rows: Vec<Vec<String>> = filled
+        .rows
+        .iter()
+        .map(|r| r.iter().take(width).cloned().collect())
+        .collect();
+    let Ok(again) = crate::load_rows(loaded.header.clone(), rows) else {
+        return filled;
+    };
+    if again.table.names != loaded.table.names || again.table.n_rows() != loaded.table.n_rows() {
+        return filled;
+    }
+    let second = fill(
+        &again,
+        derived,
+        FillOptions {
+            flag: false,
+            overwrite: false,
+            ..options
+        },
+    );
+    for c in second.columns.iter().filter(|c| c.filled > 0) {
+        match filled.columns[..formulas]
+            .iter_mut()
+            .find(|f| f.column == c.column && f.formula == c.formula)
+        {
+            Some(f) => f.filled += c.filled,
+            None => filled.columns.push(FillColumn {
+                breaks: 0,
+                breaks_rows: Vec::new(),
+                ..c.clone()
+            }),
+        }
+    }
+    for (r, (row, new)) in filled.rows.iter_mut().zip(&second.rows).enumerate() {
+        if filled.rows_left_as_they_are.contains(&(r + 1)) {
+            continue;
+        }
+        for (c, name) in loaded.header.iter().enumerate() {
+            let (Some(old), Some(cell)) = (row.get(c), new.get(c)) else {
+                continue;
+            };
+            if old != cell {
+                let cell = cell.clone();
+                set(row, c, cell);
+                if let Some(flag) = filled
+                    .header
+                    .iter()
+                    .position(|h| *h == format!("{name}_regrex"))
+                {
+                    set(row, flag, "filled".into());
+                }
+            }
+        }
+    }
+    filled
+}
+
 /// The rules of a saved report (its `rules`, as `(column, rule)`), or,
 /// with none, those found in `loaded`: what [`fill_rules`] fills from.
 /// A scan keeps a rule only when it breaks on at most 1% of the rows (cells
@@ -549,9 +623,24 @@ pub fn fill_rules(
             }
         }
         if options.flag {
-            filled.header.push(format!("{column}_regrex"));
-            for (row, flag) in filled.rows.iter_mut().zip(flags) {
-                row.push(flag);
+            let name = format!("{column}_regrex");
+            match filled.header.iter().position(|h| *h == name) {
+                // A formula solved for the column has its flags already:
+                // one column of flags, the rule's where it says more.
+                Some(at) => {
+                    for (row, flag) in filled.rows.iter_mut().zip(flags) {
+                        let old = row.get(at).map_or("", String::as_str);
+                        if !flag.is_empty() && matches!(old, "" | "ok") {
+                            set(row, at, flag);
+                        }
+                    }
+                }
+                None => {
+                    filled.header.push(name);
+                    for (row, flag) in filled.rows.iter_mut().zip(flags) {
+                        row.push(flag);
+                    }
+                }
             }
         }
         filled.columns.push(report);

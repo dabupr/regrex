@@ -1209,6 +1209,33 @@ fn fill_gives_a_grade_from_its_rule() {
 }
 
 #[test]
+fn fill_uses_a_rule_then_the_formulas_it_feeds() {
+    // shipping from its rule, then total = subtotal + shipping (#612).
+    let dir = std::env::temp_dir().join("regrex-shipping");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ship.csv");
+    let mut text = String::from("subtotal,shipping,total\n");
+    for i in 0..120u32 {
+        let sub = f64::from(500 + i * 937 % 11_000) / 100.0;
+        let ship = if sub >= 50.0 { 0.0 } else { 4.99 };
+        if i == 7 {
+            text.push_str(&format!("{sub:.2},,\n"));
+        } else {
+            text.push_str(&format!("{sub:.2},{ship},{:.2}\n", sub + ship));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    let row = stdout.lines().nth(8).unwrap();
+    assert!(!row.ends_with(','), "{row}\n{stderr}");
+    assert!(
+        stderr.contains("total = subtotal + shipping: 1 filled"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).
