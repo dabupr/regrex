@@ -514,6 +514,8 @@ def test_evaluate_takes_a_formula_with_its_column():
     # `total = qty * price`, as a scan writes it (#606).
     data = {"qty": [3, 2], "price": [1.5, 4.0]}
     assert regrex.evaluate(data, "total = qty * price") == [4.5, 8.0]
+    # As pandas code writes it (#676).
+    assert regrex.evaluate(data, "np.sqrt(qty**2) * price") == [4.5, 8.0]
 
 
 def test_pandas_durations_are_minutes():

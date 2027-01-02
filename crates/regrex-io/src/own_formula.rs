@@ -65,9 +65,10 @@ const FUNCTIONS: [(&str, &str); 12] = [
     ("minimum", "min"),
 ];
 
-/// `text` with `**` as `^` and functions named as the parser names them
-/// (see [`FUNCTIONS`]; `max` and `min` in any case too).
-fn as_regrex_writes(text: &str) -> String {
+/// `text` with `**` as `^` and functions named as the parser names them:
+/// `np.sqrt`, `math.floor`, `SQRT` and `np.maximum` as `sqrt`, `floor`,
+/// `sqrt` and `max` (#676).
+pub fn as_regrex_writes(text: &str) -> String {
     let text = text.replace("**", "^");
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();

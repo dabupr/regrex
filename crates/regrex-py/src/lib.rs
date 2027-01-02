@@ -279,6 +279,8 @@ fn evaluate(
     let vars: Vec<&str> = names.iter().map(String::as_str).collect();
     // `total = qty * price`, as `check` and a scan write it, is the formula
     // after the `=` (#606).
+    // `x**2` and `np.sqrt(y)`, as pandas code writes them (#676).
+    let formula = regrex_io::own_formula::as_regrex_writes(&formula);
     let (_, formula) = regrex_io::own_formula::split_target(&formula);
     let expr = parse_expr(formula, &vars).map_err(value_error)?;
     let rows = columns.first().map_or(0, Vec::len);
