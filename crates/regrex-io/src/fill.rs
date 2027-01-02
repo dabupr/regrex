@@ -499,6 +499,29 @@ pub fn fill_rules(
             ambiguous: 0,
             skipped: None,
         };
+        // A number label is written as the column writes it: `TRUE` for
+        // 1 in a column of TRUE and FALSE.
+        let c = loaded.table.names.iter().position(|n| n == column);
+        let spelled = |label: &str| -> String {
+            let (Some(c), Ok(v)) = (c, label.parse::<f64>()) else {
+                return label.to_string();
+            };
+            (0..loaded.table.n_rows().min(loaded.rows.len()))
+                .find(|&r| loaded.table.columns[c][r] == v)
+                .and_then(|r| loaded.rows.get(r).and_then(|row| row.get(position)))
+                .map(|cell| cell.trim().to_string())
+                .filter(|cell| !cell.is_empty() && cell.parse::<f64>().is_err())
+                .unwrap_or_else(|| label.to_string())
+        };
+        let mut seen: std::collections::HashMap<String, String> = Default::default();
+        let mut written = |label: String| -> String {
+            if let Some(w) = seen.get(&label) {
+                return w.clone();
+            }
+            let w = spelled(&label);
+            seen.insert(label, w.clone());
+            w
+        };
         let mut flags = vec![String::new(); filled.rows.len()];
         for (r, (said, follows)) in labels.into_iter().enumerate() {
             if r >= filled.rows.len() || filled.rows_left_as_they_are.contains(&(r + 1)) {
@@ -509,7 +532,7 @@ pub fn fill_rules(
                 .is_none_or(|c| crate::cells::is_missing(c));
             match (said, follows) {
                 (Some(label), None) if empty => {
-                    set(&mut filled.rows[r], position, label);
+                    set(&mut filled.rows[r], position, written(label));
                     report.filled += 1;
                     flags[r] = "filled".into();
                 }

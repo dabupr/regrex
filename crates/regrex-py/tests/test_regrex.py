@@ -455,6 +455,11 @@ def test_fill_gives_a_category_from_its_rule():
     filled = out["data"]["late"]
     assert filled[5] == ("yes" if done[5] > due[5] else "no")
     assert filled[9] == ("yes" if done[9] > due[9] else "no")
+    # A column of booleans gets a boolean.
+    flags = [e > d for d, e in zip(due, done)]
+    flags[5] = None
+    out = regrex.fill({"due": due, "delivered": done, "late": flags})
+    assert out["data"]["late"][5] is (done[5] > due[5])
 
 
 def test_evaluate_takes_a_formula_with_its_column():

@@ -1018,8 +1018,13 @@ def fill(
 
 def _cell(text: str, like: Any) -> Any:
     """A filled cell's text as a value like ``like``, another value of its
-    column: a number for a column of numbers, else the text."""
-    if isinstance(like, bool) or not isinstance(like, (int, float)) and not (
+    column: a number for a column of numbers, ``True`` or ``False`` for a
+    column of booleans (#612), else the text."""
+    if isinstance(like, bool) or getattr(getattr(like, "dtype", None), "kind", "") == "b":
+        truth = {"true": True, "yes": True, "1": True, "1.0": True,
+                 "false": False, "no": False, "0": False, "0.0": False}
+        return truth.get(text.strip().lower(), text)
+    if not isinstance(like, (int, float)) and not (
         hasattr(like, "dtype") and getattr(like.dtype, "kind", "") in "iuf"
     ):
         return text
