@@ -432,6 +432,7 @@ pub fn fill_with_rules(
     let mut filled = fill(loaded, derived, options);
     let formulas = filled.columns.len();
     fill_rules(&mut filled, loaded, rules, options);
+    fill_lookups(&mut filled, loaded, options);
     let by_rules: usize = filled.columns[formulas..].iter().map(|c| c.filled).sum();
     if by_rules == 0 || derived.is_empty() {
         return filled;
@@ -492,6 +493,84 @@ pub fn fill_with_rules(
         }
     }
     filled
+}
+
+/// Fills the empty cells of a text column set by another (`region = set
+/// by country`, a relation that holds on every row) from the rows with the
+/// same value of that other column (#634).
+pub fn fill_lookups(filled: &mut Filled, loaded: &Loaded, options: FillOptions) {
+    for relation in crate::text_relations(loaded) {
+        let Some(key) = relation
+            .formula
+            .strip_prefix("set by ")
+            .or_else(|| relation.formula.strip_prefix("one to one with "))
+        else {
+            continue;
+        };
+        if relation.matched != relation.checked || relation.checked == 0 {
+            continue;
+        }
+        let (Some(at), Some(by)) = (
+            loaded.header_position(&relation.column),
+            loaded.header_position(key),
+        ) else {
+            continue;
+        };
+        let cell = |row: &Vec<String>, c: usize| row.get(c).map(|v| v.trim().to_string());
+        let mut map: std::collections::HashMap<String, Option<String>> = Default::default();
+        for row in &filled.rows {
+            let (Some(k), Some(v)) = (cell(row, by), cell(row, at)) else {
+                continue;
+            };
+            if crate::cells::is_missing(&k) || crate::cells::is_missing(&v) {
+                continue;
+            }
+            let entry = map.entry(k).or_insert_with(|| Some(v.clone()));
+            if entry.as_deref() != Some(v.as_str()) {
+                *entry = None;
+            }
+        }
+        let mut report = FillColumn {
+            column: relation.column.clone(),
+            formula: relation.formula.clone(),
+            filled: 0,
+            breaks: 0,
+            breaks_rows: Vec::new(),
+            replaced: 0,
+            ambiguous: 0,
+            skipped: None,
+        };
+        let mut flags = vec![String::new(); filled.rows.len()];
+        for (r, row) in filled.rows.iter_mut().enumerate() {
+            if filled.rows_left_as_they_are.contains(&(r + 1)) {
+                continue;
+            }
+            let empty = row.get(at).is_none_or(|c| crate::cells::is_missing(c));
+            let value = cell(row, by).and_then(|k| map.get(&k).cloned().flatten());
+            match value {
+                Some(v) if empty => {
+                    set(row, at, v);
+                    report.filled += 1;
+                    flags[r] = "filled".into();
+                }
+                Some(_) => flags[r] = "ok".into(),
+                None => {}
+            }
+        }
+        if report.filled == 0 {
+            continue;
+        }
+        if options.flag {
+            let name = format!("{}_regrex", relation.column);
+            if !filled.header.contains(&name) {
+                filled.header.push(name);
+                for (row, flag) in filled.rows.iter_mut().zip(flags) {
+                    row.push(flag);
+                }
+            }
+        }
+        filled.columns.push(report);
+    }
 }
 
 /// The rules of a saved report (its `rules`, as `(column, rule)`), or,

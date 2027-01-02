@@ -1252,6 +1252,45 @@ fn fill_uses_a_rule_then_the_formulas_it_feeds() {
 }
 
 #[test]
+fn fill_gives_a_text_column_set_by_another() {
+    // region = set by country: an empty region from the other rows of its
+    // country (#634).
+    let dir = std::env::temp_dir().join("regrex-region");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("orders.csv");
+    let countries = [
+        ("ES", "EU"),
+        ("FR", "EU"),
+        ("DE", "EU"),
+        ("IT", "EU"),
+        ("US", "NA"),
+        ("CA", "NA"),
+        ("MX", "NA"),
+        ("JP", "AS"),
+        ("CN", "AS"),
+        ("IN", "AS"),
+        ("BR", "SA"),
+        ("AR", "SA"),
+        ("CL", "SA"),
+    ];
+    let mut text = String::from("order,country,amount,region\n");
+    for i in 0..200usize {
+        let (c, r) = countries[i * 7 % 13];
+        let r = if i == 3 { "" } else { r };
+        text.push_str(&format!("{i},{c},{},{r}\n", 10 + i * 13 % 90));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("region = set by country: 1 filled"),
+        "{stderr}"
+    );
+    let (_, want) = countries[3 * 7 % 13];
+    assert!(stdout.lines().nth(4).unwrap().ends_with(want), "{stdout}");
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).
