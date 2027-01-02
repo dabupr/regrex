@@ -124,6 +124,9 @@ fn breaks_at(table: &Table, d: &DerivedColumn, r: usize) -> bool {
     table.columns[d.target][r].is_finite()
         && d.exceptions.binary_search(&r).is_ok()
         && !d.in_other_formula(r)
+        // A row the formula gives nothing (its `class` is empty) does not
+        // break it (#664).
+        && formula_value(table, d, r).is_some()
 }
 
 /// Rows listed in `breaks_rows`.

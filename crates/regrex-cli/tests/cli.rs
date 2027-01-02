@@ -2244,3 +2244,29 @@ fn excel_export_leaves_out_a_rule_that_would_loop_with_a_formula() {
     assert!(ok && stdout.contains("AS \"segment_regrex\""), "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn fill_flags_no_break_where_the_formula_gives_nothing() {
+    // pclass = by class, with a class left empty: the formula says nothing
+    // on that row, which is no break (#664).
+    let dir = std::env::temp_dir().join(format!("regrex-fill-nobreak-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("people.csv");
+    let mut csv = String::from("age,class,pclass\n");
+    let classes = ["First", "Second", "Third"];
+    for i in 0..240 {
+        let p = (i * 5) % 3;
+        let class = if i == 11 { "" } else { classes[p] };
+        csv.push_str(&format!("{},{class},{}\n", (i * 7) % 70 + 1, p + 1));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let (ok, stdout, stderr) = regrex(&["fill", path.to_str().unwrap(), "--flag"]);
+    assert!(ok, "{stderr}");
+    let header: Vec<&str> = stdout.lines().next().unwrap().split(',').collect();
+    let Some(at) = header.iter().position(|h| *h == "pclass_regrex") else {
+        panic!("{stdout}\n{stderr}");
+    };
+    let row: Vec<&str> = stdout.lines().nth(12).unwrap().split(',').collect();
+    assert_ne!(row[at], "breaks", "{stdout}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
