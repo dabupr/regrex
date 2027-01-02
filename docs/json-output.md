@@ -191,6 +191,7 @@ Returned by `regrex fit --json` and the `fit_formula` and `fit_values` tools; `r
 | `candidates[].exact` | Whether the formula reproduces the data up to floating point error. |
 | `candidates[].within_1pct` | Share of rows (0 to 1) the formula reproduces within 1%. |
 | `candidates[].known` | The known formula it matches, or `null`; same fields as in a scan report. |
+| `rule` | When the target takes a few values set by conditions on the inputs, the rule that sets it (`"4.99 when subtotal < 50, else 0"`), with the fields of an entry of a scan report's `rules`; the smooth formulas in `candidates` then only imitate its steps. Absent otherwise. |
 
 ## Check report
 

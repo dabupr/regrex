@@ -2383,6 +2383,10 @@ pub struct FitReport {
     pub ranked_by: &'static str,
     /// Formulas, best first.
     pub candidates: Vec<CandidateJson>,
+    /// The rule that sets the column from the inputs, when it takes a few
+    /// values set by conditions (`4.99 when subtotal < 50, else 0`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleJson>,
 }
 
 /// One formula in a [`FitReport`].
@@ -2415,6 +2419,7 @@ impl FitReport {
             inputs: inputs.to_vec(),
             rows,
             ranked_by: "r2",
+            rule: None,
             candidates: found
                 .iter()
                 .map(|c| CandidateJson {
@@ -2455,6 +2460,13 @@ impl FitReport {
             self.inputs.join(", "),
             self.rows
         );
+        if let Some(r) = &self.rule {
+            let _ = writeln!(
+                s,
+                "  Set by a rule: {} = {}   {}/{} rows\n",
+                r.column, r.rule, r.matched_rows, r.checked_rows
+            );
+        }
         if self.ranked_by == "within_1pct" {
             let _ = writeln!(
                 s,

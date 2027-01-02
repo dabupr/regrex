@@ -141,10 +141,72 @@ pub fn fit_column(
         return Err("cancelled".into());
     }
     let names: Vec<String> = input_cols.iter().map(|&c| table.names[c].clone()).collect();
-    Ok(
-        crate::report::FitReport::new(&table.names[t], &names, rows.len(), &found)
-            .ranked_within_1pct(config.relative),
-    )
+    let mut report = crate::report::FitReport::new(&table.names[t], &names, rows.len(), &found)
+        .ranked_within_1pct(config.relative);
+    report.rule = rule_on(table, t, &input_cols);
+    Ok(report)
+}
+
+/// The rule of a fit, for values given directly (MCP `fit_values`): the rule that
+/// sets `y`, named `target`, from the columns `x` named `names`.
+pub fn rule_for_values(
+    names: &[String],
+    x: &[Vec<f64>],
+    y: &[f64],
+    target: &str,
+) -> Option<crate::report::RuleJson> {
+    let n = names.len() + 1;
+    let table = regrex_core::Table {
+        names: names.iter().cloned().chain([target.to_string()]).collect(),
+        columns: x.iter().cloned().chain([y.to_vec()]).collect(),
+        decimals: vec![None; n],
+        units: Vec::new(),
+        timestamps: Vec::new(),
+        labels: vec![None; n],
+    };
+    let inputs: Vec<usize> = (0..names.len()).collect();
+    rule_on(&table, names.len(), &inputs)
+}
+
+/// The rule that sets column `t` from `inputs` alone, if one does: a
+/// column of a few values is most often set by conditions (`shipping =
+/// 4.99 when subtotal < 50, else 0`), which a smooth formula only
+/// imitates (#630).
+fn rule_on(
+    table: &regrex_core::Table,
+    t: usize,
+    inputs: &[usize],
+) -> Option<crate::report::RuleJson> {
+    let distinct: std::collections::BTreeSet<u64> = table.columns[t]
+        .iter()
+        .filter(|v| v.is_finite())
+        .map(|v| v.to_bits())
+        .take(9)
+        .collect();
+    if distinct.len() > 8 {
+        return None;
+    }
+    let cols: Vec<usize> = inputs.iter().copied().chain([t]).collect();
+    let sub = regrex_core::Table {
+        names: cols.iter().map(|&c| table.names[c].clone()).collect(),
+        columns: cols.iter().map(|&c| table.columns[c].clone()).collect(),
+        decimals: cols
+            .iter()
+            .map(|&c| table.decimals.get(c).copied().flatten())
+            .collect(),
+        units: cols.iter().map(|&c| table.unit(c)).collect(),
+        timestamps: cols
+            .iter()
+            .map(|&c| table.timestamps.get(c).copied().unwrap_or(false))
+            .collect(),
+        labels: cols
+            .iter()
+            .map(|&c| table.labels.get(c).cloned().flatten())
+            .collect(),
+    };
+    crate::report::RuleJson::all(&sub)
+        .into_iter()
+        .find(|r| r.column == table.names[t])
 }
 
 /// Writes each candidate's constants as the round numbers that fit as

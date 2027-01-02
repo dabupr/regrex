@@ -1233,6 +1233,22 @@ fn fill_uses_a_rule_then_the_formulas_it_feeds() {
         stderr.contains("total = subtotal + shipping: 1 filled"),
         "{stderr}"
     );
+    // fit gives the rule, not only a smooth step (#630).
+    let (ok, stdout, stderr) = regrex(&[
+        "fit",
+        path.to_str().unwrap(),
+        "-t",
+        "shipping",
+        "--inputs",
+        "subtotal",
+        "--time-limit",
+        "5",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("Set by a rule: shipping = 4.99 when subtotal < 50, else 0   119/119 rows"),
+        "{stdout}"
+    );
 }
 
 #[test]

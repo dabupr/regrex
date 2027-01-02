@@ -593,7 +593,7 @@ fn tools() -> Value {
         {
             "name": "fit_values",
             "title": "Fit formulas for numbers",
-            "description": "Finds candidate formulas target = f(inputs) for values given directly, for example measurements from a conversation.",
+            "description": "Finds candidate formulas target = f(inputs) for values given directly, for example measurements from a conversation. When the target takes a few values set by conditions on the inputs (20 rows or more), rule gives them, such as \"4.99 when subtotal < 50, else 0\".",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1096,7 +1096,10 @@ fn fit_values(args: &Value, call: &Call) -> Result<Value, ToolError> {
     if call.stop.is_stopped() {
         return Err("cancelled".to_string().into());
     }
-    to_value(&FitReport::new("y", &names, target.len(), &found).ranked_within_1pct(config.relative))
+    let mut report =
+        FitReport::new("y", &names, target.len(), &found).ranked_within_1pct(config.relative);
+    report.rule = regrex_io::fit::rule_for_values(&names, &columns, &target, "y");
+    to_value(&report)
 }
 
 fn check_units(args: &Value) -> Result<Value, ToolError> {
