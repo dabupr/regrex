@@ -1166,6 +1166,9 @@ fn scale_folded(ctx: &Context<'_>, c: &Candidate) -> Option<Candidate> {
     let mut e = best.expr.clone();
     for i in 0..constants(&e).len() {
         let k = constants(&e)[i];
+        if k == 0.0 || !k.is_finite() {
+            continue;
+        }
         for digits in 1..=6 {
             let m = 10f64.powi(digits - 1 - k.abs().log10().floor() as i32);
             let short = (k * m).round() / m;
