@@ -2303,3 +2303,30 @@ fn check_says_when_breaking_rows_are_off_by_fixed_amounts() {
     assert_eq!(v["off_by"][0]["amount"], 0.5, "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn describe_writes_the_range_of_dates_as_dates() {
+    // Not minutes since 1970 (#668).
+    let dir = std::env::temp_dir().join(format!("regrex-describe-dates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trips.csv");
+    let mut csv = String::from("pickup,fare\n");
+    for i in 0..20 {
+        csv.push_str(&format!("2019-03-{:02} 10:{:02}:09,{}\n", i + 1, i, 5 + i));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&["describe", file]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("2019-03-01 10:00:09 to 2019-03-20 10:19:09"),
+        "{stdout}"
+    );
+    let (_, stdout, _) = regrex(&["describe", file, "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        v["columns"][0]["max_as_written"], "2019-03-20 10:19:09",
+        "{v}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

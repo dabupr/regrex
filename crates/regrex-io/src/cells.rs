@@ -500,6 +500,14 @@ pub fn written_as_read(value: f64, read_as: &str) -> Option<String> {
             clock(v.abs())
         )),
         DATES_NOTE => Some(date(v)),
+        DATE_TIMES_NOTE if (value - value.round()).abs() > 1e-6 => {
+            // Seconds, as `2019-02-28 23:29:03` (#668).
+            let ms = (value * 60_000.0).round() as i64;
+            let (days, ms) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+            let seconds = format!("{:06.3}", (ms % 60_000) as f64 / 1000.0);
+            let seconds = seconds.trim_end_matches('0').trim_end_matches('.');
+            Some(format!("{} {}:{seconds}", date(days), clock(ms / 60_000)))
+        }
         DATE_TIMES_NOTE => {
             let (days, minutes) = (v.div_euclid(1440), v.rem_euclid(1440));
             Some(if minutes == 0 {
@@ -930,6 +938,11 @@ mod tests {
         assert_eq!(
             written_as_read(19_783.0 * 1440.0 + 615.0, DATE_TIMES_NOTE).as_deref(),
             Some("2024-03-01 10:15")
+        );
+        // With its seconds (#668).
+        assert_eq!(
+            written_as_read(19_783.0 * 1440.0 + 615.0 + 3.0 / 60.0, DATE_TIMES_NOTE).as_deref(),
+            Some("2024-03-01 10:15:03")
         );
         assert_eq!(written_as_read(3.0, "numbers in km"), None);
         assert_eq!(

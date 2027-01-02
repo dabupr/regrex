@@ -150,6 +150,14 @@ pub struct AgentColumn {
     pub min: Option<f64>,
     /// See `min`.
     pub max: Option<f64>,
+    /// `min` and `max` as the file writes them, for dates and times read
+    /// as numbers (`2019-02-28 23:29:03`), so they need no converting back
+    /// (#668).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_as_written: Option<String>,
+    /// See `min_as_written`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_as_written: Option<String>,
     /// Whether every value is larger than the one before (a row number, an
     /// ID or a distance along a line).
     pub increasing: bool,
@@ -507,18 +515,25 @@ pub(crate) fn agent_columns(
                 } else {
                     None
                 };
+                let read_as = loaded
+                    .converted
+                    .iter()
+                    .find(|(h, _)| h == header)
+                    .map(|(_, how)| how.clone());
+                let min = finite.iter().copied().reduce(f64::min);
+                let max = finite.iter().copied().reduce(f64::max);
+                let written =
+                    |v: Option<f64>| crate::cells::written_as_read(v?, read_as.as_deref()?);
                 AgentColumn {
                     name: table.names[c].clone(),
                     kind: "number",
-                    read_as: loaded
-                        .converted
-                        .iter()
-                        .find(|(h, _)| h == header)
-                        .map(|(_, how)| how.clone()),
+                    min_as_written: written(min),
+                    max_as_written: written(max),
+                    read_as,
                     distinct,
                     missing: values.len() - finite.len(),
-                    min: finite.iter().copied().reduce(f64::min),
-                    max: finite.iter().copied().reduce(f64::max),
+                    min,
+                    max,
                     increasing: finite.len() > 1 && finite.windows(2).all(|w| w[1] > w[0]),
                     searched: not_searched.is_none(),
                     not_searched,
@@ -548,6 +563,8 @@ pub(crate) fn agent_columns(
                     missing: cells.len() - present.len(),
                     min: None,
                     max: None,
+                    min_as_written: None,
+                    max_as_written: None,
                     increasing: false,
                     searched: false,
                     not_searched: Some("text"),

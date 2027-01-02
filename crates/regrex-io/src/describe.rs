@@ -250,6 +250,18 @@ impl Description {
             let word = if c.distinct == 1 { "value" } else { "values" };
             let mut line = format!("  {:<width$}  {:<11}  {distinct} {word}", c.name, role);
             match (c.min, c.max) {
+                _ if c.min_as_written.is_some() => {
+                    let lo = c.min_as_written.as_deref().unwrap_or_default();
+                    let hi = c.max_as_written.as_deref().unwrap_or_default();
+                    match lo == hi {
+                        true => {
+                            let _ = write!(line, ", {lo}");
+                        }
+                        false => {
+                            let _ = write!(line, ", {lo} to {hi}");
+                        }
+                    }
+                }
                 (Some(lo), Some(hi)) if lo == hi => {
                     let _ = write!(line, ", {}", fmt(lo));
                 }
