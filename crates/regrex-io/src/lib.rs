@@ -1395,11 +1395,16 @@ fn build_table(header: Vec<String>, rows: TextRows, sheets: Vec<String>) -> Load
         n if 2 * n < rows.len() => n,
         _ => 0,
     };
-    let rows = if header_rows_left_out == 0 {
+    // Blank rows between blocks of a sheet hold nothing: no row of data.
+    let blank_row = |r: &text_rows::Row<'_>| r.iter().all(|c| c.trim().is_empty());
+    let rows = if header_rows_left_out == 0 && !rows.iter().any(|r| blank_row(&r)) {
         rows
     } else {
         let mut kept = TextRows::new();
-        for r in rows.iter().filter(|r| !same_as_header(r)) {
+        for r in rows
+            .iter()
+            .filter(|r| !blank_row(r) && (header_rows_left_out == 0 || !same_as_header(r)))
+        {
             kept.push(r.iter());
         }
         kept
@@ -1897,6 +1902,9 @@ mod tests {
 
     #[test]
     fn decimal_comma_is_detected_for_the_whole_file() {
+        // Blank rows between blocks are no rows of data.
+        let l = load_bytes("b.csv", b"a,b\n1,2\n,\n3,4\n , \n5,6\n", None).unwrap();
+        assert_eq!(l.table.n_rows(), 3);
         // `="00123"` keeps a code's zeros in Excel: the text inside.
         let (_, rows) = parse_csv("ref,qty\n=\"00123\",2\n=\"00124\",4\n").unwrap();
         assert_eq!(rows.row(0).iter().collect::<Vec<_>>(), ["00123", "2"]);
