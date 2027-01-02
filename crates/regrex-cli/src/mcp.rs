@@ -17,6 +17,9 @@ use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 
+/// Most row numbers `check_formula` lists; the counts give the rest.
+const MAX_EXCEPTION_ROWS: usize = 100;
+
 /// Protocol versions this server understands, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -611,7 +614,7 @@ fn tools() -> Value {
         {
             "name": "check_formula",
             "title": "Check a formula against a file",
-            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the rows that do not. Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result). A rule as scan_dataset gives it for a flag or a category, such as \"late = yes when delivered > due, else no\", is checked too: matched_rows, checked_rows, the wrong_rows that break it, and for the first of them wrong: what the column holds (actual), what the rule says (expected) and the values it reads.",
+            "description": "Checks how many rows of a column follow a given formula over other columns, and lists the first 100 rows that do not; off_by gives the few fixed amounts most of them miss by, when they do (a term the formula leaves out). Names that are not columns are constants to fit: \"rate * net\" finds the rate, given in constants. Names written in another case are read as the column; warnings lists those and any constant that looks like a misspelled column name (check it before trusting the result). A rule as scan_dataset gives it for a flag or a category, such as \"late = yes when delivered > due, else no\", is checked too: matched_rows, checked_rows, the wrong_rows that break it, and for the first of them wrong: what the column holds (actual), what the rule says (expected) and the values it reads.",
             "inputSchema": {
                 "type": "object",
                 "properties": with_file(json!({
@@ -956,6 +959,16 @@ fn call_tool(name: &str, args: &Value, access: &Access, call: &Call) -> Result<V
                 crate::scan_config(regrex_core::Depth::Normal, 0.9, None, tolerance, None)?;
             let (found, mut value) =
                 regrex_io::own_formula::check_own_formula(table, &own, &config)?;
+            // Thousands of row numbers tell an agent nothing the counts and
+            // `off_by` do not (#665).
+            if let Some(rows) = value["exception_rows"].as_array_mut() {
+                if rows.len() > MAX_EXCEPTION_ROWS {
+                    let all = rows.len();
+                    rows.truncate(MAX_EXCEPTION_ROWS);
+                    value["exception_rows_shown"] =
+                        json!(format!("the first {MAX_EXCEPTION_ROWS} of {all}"));
+                }
+            }
             if let Some(t) = export {
                 let code = regrex_io::export::export_on(loaded, table, &[found], t);
                 value["export"] = regrex_io::export::checked_to_json(&code, t, &table_name);
@@ -1930,6 +1943,28 @@ mod tests {
             json!({ "path": a.to_str().unwrap(), "sheet": "Sheet1" }),
         ));
         assert!(t.contains("is a CSV file, which has no sheets"), "{t}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn check_formula_lists_the_first_rows_that_break_it() {
+        // 300 rows off by 1: 100 row numbers and the amount (#665).
+        let dir = std::env::temp_dir().join(format!("regrex-mcp-many-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        let mut csv = String::from("a,b\n");
+        for i in 1..=400 {
+            csv.push_str(&format!("{i},{}\n", i + usize::from(i > 100)));
+        }
+        std::fs::write(&path, csv).unwrap();
+        let r = call(
+            "check_formula",
+            json!({ "path": path.to_str().unwrap(), "formula": "b = a" }),
+        );
+        let out = &r["structuredContent"];
+        assert_eq!(out["exception_rows"].as_array().unwrap().len(), 100, "{r}");
+        assert_eq!(out["exception_rows_shown"], "the first 100 of 300", "{r}");
+        assert_eq!(out["off_by"][0]["rows"], 300, "{r}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

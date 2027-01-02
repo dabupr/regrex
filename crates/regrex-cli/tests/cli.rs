@@ -2270,3 +2270,36 @@ fn fill_flags_no_break_where_the_formula_gives_nothing() {
     assert_ne!(row[at], "breaks", "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn check_says_when_breaking_rows_are_off_by_fixed_amounts() {
+    // total = fare + tip + a surcharge of 0.5 or 1: checking fare + tip
+    // names the surcharges, not a typo per row (#665).
+    let dir = std::env::temp_dir().join(format!("regrex-off-by-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rides.csv");
+    let mut csv = String::from("fare,tip,total\n");
+    for i in 0..120 {
+        let fare = 5 + (i * 7) % 40;
+        let tip = (i * 3) % 9;
+        let extra = [0.0, 0.5, 1.0][i % 3];
+        csv.push_str(&format!(
+            "{fare},{tip},{}\n",
+            fare as f64 + tip as f64 + extra
+        ));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&["check", file, "--formula", "total = fare + tip"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("off by a fixed amount: +0.5 on 40 rows, +1 on 40 rows"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("(off by +0.5, as 40 rows are)"), "{stdout}");
+    let (ok, stdout, _) = regrex(&["check", file, "--formula", "total = fare + tip", "--json"]);
+    assert!(ok);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["off_by"][0]["amount"], 0.5, "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

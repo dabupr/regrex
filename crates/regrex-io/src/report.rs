@@ -148,7 +148,8 @@ pub struct OffsetJson {
     pub checked_rows: usize,
 }
 
-/// One amount of an [`OffsetJson`].
+/// One amount of an [`OffsetJson`], or of [`DerivedJson::off_by`]: what
+/// the file says minus what the formula gives.
 #[derive(Debug, Clone, Serialize)]
 pub struct AmountJson {
     /// The amount.
@@ -790,6 +791,11 @@ pub struct DerivedJson {
     pub exception_rows: Vec<usize>,
     /// Details of the first [`MAX_EXCEPTION_DETAILS`] exceptions.
     pub exceptions: Vec<ExceptionJson>,
+    /// When most rows that break the formula miss it by one of a few fixed
+    /// amounts (a surcharge the formula leaves out), those amounts, most
+    /// rows first; empty otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off_by: Vec<AmountJson>,
     /// The well-known formula this is, if it is one.
     pub known: Option<KnownJson>,
     /// A second formula that many of the exceptions follow, when the column
@@ -1362,6 +1368,50 @@ impl KnownJson {
     }
 }
 
+/// Fewest exceptions for [`fixed_amounts`] to look at.
+const MIN_FIXED_AMOUNT_ROWS: usize = 20;
+
+/// The few amounts most exceptions of `d` miss it by, when at most 6 amounts,
+/// each on 3 rows or more, cover 80% of them (#665).
+fn fixed_amounts(table: &Table, d: &DerivedColumn) -> Vec<AmountJson> {
+    let wrong: Vec<usize> = d
+        .exceptions
+        .iter()
+        .copied()
+        .filter(|&r| !d.in_other_formula(r))
+        .collect();
+    if wrong.len() < MIN_FIXED_AMOUNT_ROWS || d.regime.is_some() || d.steps || d.within.is_some() {
+        return Vec::new();
+    }
+    let mut counts: Vec<(f64, usize)> = Vec::new();
+    for &r in &wrong {
+        let row: Vec<f64> = table.columns.iter().map(|c| c[r]).collect();
+        let actual = table.columns[d.target][r];
+        let expected = as_written(table, d.target, d.formula.eval_row(&row, &[]));
+        let diff = actual - expected;
+        if !diff.is_finite() || diff == 0.0 {
+            continue;
+        }
+        // Rounded to what the column writes, so 0.5 and 0.5000001 are one.
+        let diff = (diff * 1e6).round() / 1e6;
+        match counts.iter_mut().find(|(a, _)| (a - diff).abs() <= 1e-9) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((diff, 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.total_cmp(&b.0)));
+    counts.retain(|&(_, n)| n >= 3);
+    counts.truncate(6);
+    let covered: usize = counts.iter().map(|&(_, n)| n).sum();
+    if covered * 5 < wrong.len() * 4 {
+        return Vec::new();
+    }
+    counts
+        .into_iter()
+        .map(|(amount, rows)| AmountJson { amount, rows })
+        .collect()
+}
+
 /// A mistake that explains an exception, see [`regrex_core::diagnose`].
 #[derive(Debug, Clone, Serialize)]
 pub struct DiagnosisJson {
@@ -1429,6 +1479,7 @@ impl DerivedJson {
         } else {
             MAX_EXCEPTION_DETAILS
         };
+        let off_by = fixed_amounts(table, d);
         let exceptions = d
             .exceptions
             .iter()
@@ -1438,20 +1489,31 @@ impl DerivedJson {
                 let follows_other = other
                     .as_ref()
                     .filter(|o| o.rows.binary_search(&(r + 1)).is_ok());
-                let diagnosis = match follows_other {
-                    Some(o) => Some(DiagnosisJson {
-                        kind: "other_formula".to_string(),
-                        description: format!("follows the other formula, {}", o.summary()),
-                        formula: Some(o.formula.clone()),
+                let expected = as_written(table, d.target, d.formula.eval_row(&row, &[]));
+                let diff = ((table.columns[d.target][r] - expected) * 1e6).round() / 1e6;
+                // One of the amounts many rows share: no typo of its own.
+                let shared = off_by.iter().find(|a| (a.amount - diff).abs() <= 1e-9);
+                let diagnosis = match (follows_other, shared) {
+                    (_, Some(a)) if follows_other.is_none() => Some(DiagnosisJson {
+                        kind: "fixed_amount".to_string(),
+                        description: format!("off by {}, as {} rows are", signed(a.amount), a.rows),
+                        formula: None,
                     }),
-                    None => diagnose_exception(table, d, all, r, &ScanConfig::default())
-                        .into_iter()
-                        .next()
-                        .map(|m| DiagnosisJson {
-                            kind: m.kind.id().to_string(),
-                            description: m.description,
-                            formula: m.formula.map(|f| f.display_with(names).to_string()),
+                    (follows_other, _) => match follows_other {
+                        Some(o) => Some(DiagnosisJson {
+                            kind: "other_formula".to_string(),
+                            description: format!("follows the other formula, {}", o.summary()),
+                            formula: Some(o.formula.clone()),
                         }),
+                        None => diagnose_exception(table, d, all, r, &ScanConfig::default())
+                            .into_iter()
+                            .next()
+                            .map(|m| DiagnosisJson {
+                                kind: m.kind.id().to_string(),
+                                description: m.description,
+                                formula: m.formula.map(|f| f.display_with(names).to_string()),
+                            }),
+                    },
                 };
                 ExceptionJson {
                     row: r + 1,
@@ -1481,6 +1543,7 @@ impl DerivedJson {
             confidence_caveats: sure.caveats,
             exception_rows: d.exceptions.iter().map(|r| r + 1).collect(),
             exceptions,
+            off_by,
             // A product with an on/off state is no law of physics, even when
             // it has the shape of one.
             // A copy in other units (`kelvin = celsius + 273.15`) is named
@@ -2224,6 +2287,18 @@ impl ScanReport {
                 if more > 0 {
                     let _ = write!(s, " and {more} more");
                 }
+                if !d.off_by.is_empty() {
+                    let amounts: Vec<String> = d
+                        .off_by
+                        .iter()
+                        .map(|a| format!("{} on {} rows", signed(a.amount), a.rows))
+                        .collect();
+                    let _ = write!(
+                        s,
+                        "\n      most of them are off by a fixed amount: {} (a term the formula leaves out?)",
+                        amounts.join(", ")
+                    );
+                }
                 // Explain the first few, when there is something to say.
                 for x in d
                     .exceptions
@@ -2523,4 +2598,13 @@ impl FitReport {
 /// `5`, `0.005` is `0.5`.
 pub(crate) fn percent(share: f64) -> String {
     regrex_core::expr::format_number(share * 100.0)
+}
+
+/// `+0.5` or `-1`.
+fn signed(v: f64) -> String {
+    if v > 0.0 {
+        format!("+{}", format_number(v))
+    } else {
+        format_number(v)
+    }
 }
