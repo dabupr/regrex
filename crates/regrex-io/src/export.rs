@@ -350,21 +350,24 @@ impl Writer<'_> {
     /// each database counts dates and times in its own way.
     fn as_written(&self, code: &str, how: &str) -> Option<Result<(String, &'static str), String>> {
         use crate::cells::{DATES_NOTE, DATE_TIMES_NOTE, TIMES_NOTE};
-        let (python, excel, note) = match how {
+        let (python, excel, excel_note, python_note) = match how {
             DATES_NOTE => (
                 format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"D\")"),
                 format!("DATE(1970, 1, 1) + {code}"),
                 "a date: format the Excel cells as dates",
+                "a date (pandas Timestamp)",
             ),
             DATE_TIMES_NOTE => (
                 format!("pd.Timestamp(\"1970-01-01\") + pd.to_timedelta({code}, unit=\"min\")"),
                 format!("DATE(1970, 1, 1) + {code} / 1440"),
                 "a date and time: format the Excel cells as date and time",
+                "a date and time (pandas Timestamp)",
             ),
             TIMES_NOTE => (
                 format!("pd.to_timedelta({code}, unit=\"min\").round(\"ms\")"),
                 format!("{code} / 1440"),
                 "a time: format the Excel cells as times",
+                "a time (pandas Timedelta)",
             ),
             _ => return None,
         };
@@ -372,8 +375,8 @@ impl Writer<'_> {
             Target::Sql => {
                 Err("holds dates or times, which each database counts in its own way".into())
             }
-            Target::Python => Ok((python, note)),
-            Target::Excel => Ok((excel, note)),
+            Target::Python => Ok((python, python_note)),
+            Target::Excel => Ok((excel, excel_note)),
         })
     }
 
@@ -1349,10 +1352,10 @@ mod tests {
             Some("ROUND((A2 * 1440) + B2, 0) / 1440")
         );
         assert!(excel.note.unwrap().contains("as times"));
-        assert!(code(Target::Python)
-            .code
-            .unwrap()
-            .starts_with("pd.to_timedelta("));
+        let python = code(Target::Python);
+        assert!(python.code.unwrap().starts_with("pd.to_timedelta("));
+        // A pandas note, not the one for Excel cells.
+        assert_eq!(python.note.as_deref(), Some("a time (pandas Timedelta)"));
         assert!(code(Target::Sql).code.is_none());
     }
 
