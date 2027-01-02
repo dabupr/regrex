@@ -176,7 +176,9 @@ pub fn find_rules(table: &Table, skip: &[usize]) -> Vec<Rule> {
             // A yes/no label set by one column above another (`late = yes
             // when delivered > due`) is a flag too (#607).
             .or_else(|| if k == 2 { ctx.difference() } else { None })
-            .or_else(|| if flag { ctx.both() } else { ctx.one_apart() });
+            // Two conditions for a yes/no label too (`vip = yes when spend
+            // >= 1000 and visits >= 10`, #628).
+            .or_else(|| if k == 2 { ctx.both() } else { ctx.one_apart() });
         if let Some(rule) = rule {
             out.push(rule);
         }
@@ -1361,6 +1363,35 @@ mod tests {
             vec![None, Some(vec!["A", "B", "C", "F"])],
         );
         assert!(texts(&t).is_empty(), "{:?}", texts(&t));
+    }
+
+    #[test]
+    fn a_yes_no_label_set_by_two_conditions() {
+        // vip = yes when spend >= 1000 and visits >= 10 (#628).
+        let mut seed = 31u64;
+        let (mut spend, mut visits) = (vec![], vec![]);
+        for _ in 0..300 {
+            spend.push((3000.0 * lcg(&mut seed)).round());
+            visits.push((30.0 * lcg(&mut seed)).round());
+        }
+        let vip: Vec<f64> = spend
+            .iter()
+            .zip(&visits)
+            .map(|(&s, &v)| f64::from(u8::from(s >= 1000.0 && v >= 10.0)))
+            .collect();
+        let t = table(
+            &["spend", "visits", "vip"],
+            vec![spend, visits, vip],
+            vec![None, None, Some(vec!["no", "yes"])],
+        );
+        let found = texts(&t);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("vip = yes when "), "{found:?}");
+        assert!(
+            found[0].contains("spend >= 1000") && found[0].contains("visits >= 10"),
+            "{found:?}"
+        );
+        assert!(found[0].ends_with(", else no"), "{found:?}");
     }
 
     #[test]
