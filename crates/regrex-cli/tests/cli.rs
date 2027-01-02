@@ -2206,3 +2206,37 @@ fn agent_report_measures_a_formula_per_category_by_its_pieces() {
     assert!(fee["max_error"].as_f64().unwrap() <= 0.0051, "{fee}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn excel_export_leaves_out_a_rule_that_would_loop_with_a_formula() {
+    // fee = by segment (0.1 * amount for retail, 0 for staff), and
+    // segment = retail when fee >= 1: in a sheet the two would loop (#659).
+    let dir = std::env::temp_dir().join(format!("regrex-export-loop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("fees.csv");
+    let mut csv = String::from("segment,amount,fee\n");
+    for i in 0..300u32 {
+        let retail = (i * 7 + i / 5) % 2 == 0;
+        let amount = f64::from((i * 7919) % 79_000 + 500) / 100.0;
+        let fee = if retail { 0.1 * amount } else { 0.0 };
+        let segment = if retail { "retail" } else { "staff" };
+        csv.push_str(&format!("{segment},{amount:.2},{fee:.2}\n"));
+    }
+    std::fs::write(&path, &csv).unwrap();
+    let file = path.to_str().unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", file, "--export", "excel"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("fee: =ROUND(IF(A2 = \"retail\""),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("segment: ="), "{stdout}");
+    assert!(
+        stdout.contains("would make a circular reference"),
+        "{stdout}"
+    );
+    // SQL adds columns that read the file's: no loop, the rule stays.
+    let (ok, stdout, _) = regrex(&["scan", file, "--export", "sql"]);
+    assert!(ok && stdout.contains("AS \"segment_regrex\""), "{stdout}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

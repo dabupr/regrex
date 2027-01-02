@@ -72,9 +72,84 @@ pub struct Exported {
 pub fn export(loaded: &Loaded, derived: &[DerivedColumn], target: Target) -> Vec<Exported> {
     let mut out = export_on(loaded, &loaded.table, derived, target);
     let rules = crate::report::RuleJson::all(&loaded.table);
+    // Excel formulas go into the columns themselves; SQL and Python add
+    // `_regrex` columns that read the file's, and make no loop.
+    let (rules, circular) = if target == Target::Excel {
+        let written: Vec<&DerivedColumn> = derived
+            .iter()
+            .filter(|d| {
+                let column = &loaded.table.names[d.target];
+                out.iter().any(|e| e.column == *column && e.code.is_some())
+            })
+            .collect();
+        without_circular_rules(&loaded.table, &written, rules)
+    } else {
+        (rules, Vec::new())
+    };
     out.extend(export_rules(loaded, &loaded.table, &rules, target));
+    out.extend(circular);
     out.extend(export_lookups(loaded, target));
     out
+}
+
+/// The columns `d` reads: those of its formula, of its other formulas,
+/// and of its regime with the pieces' formulas.
+fn reads_of(d: &DerivedColumn) -> Vec<usize> {
+    let mut out = d.formula.vars();
+    for o in d.other_formulas() {
+        out.extend(o.formula.vars());
+    }
+    if let Some(r) = &d.regime {
+        out.push(r.column);
+        for p in &r.pieces {
+            out.extend(p.formula.vars());
+        }
+    }
+    out
+}
+
+/// `rules` less those that would make a circular reference in a sheet with
+/// a formula exported before them, or with an earlier rule (`segment = retail when
+/// fee >= 1` beside `fee = by segment: …`), each with a note instead (#659).
+fn without_circular_rules(
+    table: &Table,
+    derived: &[&DerivedColumn],
+    rules: Vec<crate::report::RuleJson>,
+) -> (Vec<crate::report::RuleJson>, Vec<Exported>) {
+    let name = |c: usize| table.names[c].as_str();
+    // (column computed, columns it reads)
+    let mut sets: Vec<(String, Vec<String>)> = derived
+        .iter()
+        .map(|d| {
+            let reads = reads_of(d)
+                .into_iter()
+                .map(|c| name(c).to_string())
+                .collect();
+            (name(d.target).to_string(), reads)
+        })
+        .collect();
+    let (mut kept, mut left_out) = (Vec::new(), Vec::new());
+    for r in rules {
+        let loop_with = sets
+            .iter()
+            .find(|(set, reads)| r.inputs.contains(set) && reads.contains(&r.column))
+            .map(|(set, _)| set.clone());
+        match loop_with {
+            Some(other) => left_out.push(Exported {
+                column: r.column.clone(),
+                code: None,
+                note: Some(format!(
+                    "left out: {other} is computed from {}, so this rule would make a circular reference",
+                    r.column
+                )),
+            }),
+            None => {
+                sets.push((r.column.clone(), r.inputs.clone()));
+                kept.push(r);
+            }
+        }
+    }
+    (kept, left_out)
 }
 
 /// The key pandas reads file column `header` by, quoted: `"net"`, or
