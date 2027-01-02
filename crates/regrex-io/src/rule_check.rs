@@ -32,7 +32,10 @@ fn normalized(text: &str) -> String {
         .replace('≠', "!=")
         .replace(" && ", " and ")
         .replace(",else ", ", else ");
-    let text = condition_words(&text);
+    let text = condition_words(&sql_words(&text));
+    if let Some(rule) = case_as_rule(&text) {
+        return rule;
+    }
     if let Some(rule) = call_as_rule(&text) {
         return rule;
     }
@@ -124,6 +127,95 @@ fn condition_words(text: &str) -> String {
         text = format!("{} in ({inner}){}", &text[..i], &text[close + 1..]);
     }
     text
+}
+
+/// SQL's `AND`, `OR`, `IN`, `NOT IN` and `<>` in the rule's words, outside
+/// quotes (#682).
+fn sql_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ' ') => {
+                let word = [
+                    (" NOT IN ", " not in "),
+                    (" AND ", " and "),
+                    (" OR ", " or "),
+                    (" IN ", " in "),
+                    (" <> ", " != "),
+                ]
+                .iter()
+                .find(|(sql, _)| rest.starts_with(sql));
+                if let Some((sql, ours)) = word {
+                    out.push_str(ours);
+                    rest = &rest[sql.len()..];
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// SQL's `CASE WHEN c1 THEN a WHEN c2 THEN b ELSE d END` as the rule `a
+/// when c1; b when c2, else d` (#682). `None` for other text.
+fn case_as_rule(text: &str) -> Option<String> {
+    let (named, body) = match split_rule(text) {
+        (Some(name), body) => (format!("{name} = "), body),
+        (None, body) => (String::new(), body),
+    };
+    let body = body.trim();
+    let upper = body.to_ascii_uppercase();
+    if !upper.starts_with("CASE ") || !upper.ends_with(" END") {
+        return None;
+    }
+    // Keywords outside quotes, in order.
+    let mut marks: Vec<(usize, &str)> = Vec::new();
+    let mut quote = None;
+    for (i, c) in body.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ' ') => {
+                for k in [" WHEN ", " THEN ", " ELSE ", " END"] {
+                    if upper[i..].starts_with(k) {
+                        marks.push((i, k.trim()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut cases = Vec::new();
+    let mut otherwise = None;
+    for (n, &(at, word)) in marks.iter().enumerate() {
+        let start = at + word.len() + 1;
+        let end = marks.get(n + 1).map_or(body.len(), |m| m.0);
+        let part = body.get(start..end)?.trim();
+        match word {
+            "WHEN" => cases.push((part, None)),
+            "THEN" => cases.last_mut()?.1 = Some(part),
+            "ELSE" => otherwise = Some(part),
+            _ => {}
+        }
+    }
+    let branches = cases
+        .iter()
+        .map(|(cond, label)| Some(format!("{} when {cond}", (*label)?)))
+        .collect::<Option<Vec<_>>>()?;
+    if branches.is_empty() {
+        return None;
+    }
+    let else_part = otherwise.map(|o| format!(", else {o}")).unwrap_or_default();
+    Some(format!("{named}{}{else_part}", branches.join("; ")))
 }
 
 /// Where the parenthesis opened just before `open` closes.
@@ -1015,6 +1107,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!((r.matched_rows, r.checked_rows), (5, 5));
+        // SQL (#682).
+        assert_eq!(
+            normalized("late = CASE WHEN n IN (3, 6) AND due <> 5 THEN 'yes' WHEN n = 7 THEN 'yes' ELSE 'no' END"),
+            "late = 'yes' when n in (3, 6) and due != 5; 'yes' when n = 7, else 'no'"
+        );
         // A formula with no `if` is left as it is.
         assert!(!is_rule("late = 0.5 * n"));
     }
