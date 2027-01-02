@@ -9,19 +9,26 @@ use crate::parse_number_with;
 /// Whether a cell stands for a missing value: empty, `-`, `NA`, `null`...
 pub fn is_missing(s: &str) -> bool {
     let s = s.trim();
-    // No marker is longer than 7 bytes or starts with a digit: most cells
+    // No marker is longer than 10 bytes or starts with a digit: most cells
     // are told at once.
-    if s.len() > 7 || s.starts_with(|c: char| c.is_ascii_digit()) {
+    if s.len() > 10 || s.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
     s.is_empty()
         || matches!(
             s,
-            "-" | "--" | "—" | "?" | "#N/A" | "#NA" | "#VALUE!" | "#DIV/0!"
+            "-" | "--" | "—" | "–" | "?" | "#N/A" | "#NA" | "#VALUE!" | "#DIV/0!" | "#REF!" | "#NUM!"
+                | "#NAME?" | "#NULL!"
+                // Spreadsheet errors in Spanish, Catalan, French and German.
+                | "#N/D" | "#¡VALOR!" | "#¡DIV/0!" | "#¡REF!" | "#VALEUR!" | "#NV" | "#WERT!"
         )
-        || ["na", "n/a", "nan", "null", "none", "nil", "missing"]
-            .iter()
-            .any(|m| s.eq_ignore_ascii_case(m))
+        || [
+            "na", "n/a", "nan", "null", "none", "nil", "missing",
+            // No data, in Spanish and Catalan (`s/d`, `n/d`), French and German.
+            "s/d", "n/d", "n.d.", "n.a.", "k.a.", "k. a.",
+        ]
+        .iter()
+        .any(|m| s.eq_ignore_ascii_case(m))
 }
 
 /// A column read from cells that are not plain numbers.
@@ -1166,6 +1173,22 @@ mod tests {
         for s in ["", " - ", "NA", "n/a", "NULL", "NaN", "#N/A", "None"] {
             assert!(is_missing(s), "{s:?}");
         }
+        // Other languages and spreadsheet errors.
+        for s in [
+            "s/d",
+            "N/D",
+            "n.d.",
+            "#N/D",
+            "#¡DIV/0!",
+            "#REF!",
+            "–",
+            "k.A.",
+        ] {
+            assert!(is_missing(s), "{s:?}");
+        }
+        // A state or a code, not a marker.
+        assert!(!is_missing("ND"));
+        assert!(!is_missing("NV"));
         assert!(!is_missing("0"));
         assert!(!is_missing("-1"));
     }

@@ -602,9 +602,27 @@ impl Writer<'_> {
         }
         Ok(match self.target {
             Target::Sql => sql_name(header),
+            // `-`, `s/d` or `#DIV/0!` for a missing value: pandas reads the
+            // column as text unless told.
+            Target::Python if self.unknown_to_pandas(position) => format!(
+                "pd.to_numeric(df[{}], errors=\"coerce\")",
+                py_string(header)
+            ),
             Target::Python => format!("df[{}]", py_string(header)),
             Target::Excel => self.column_cell(position),
         })
+    }
+
+    /// Whether the column at `position` marks a missing value in a way
+    /// `pd.read_csv` doesn't know (`-`, `s/d`, `#DIV/0!`).
+    fn unknown_to_pandas(&self, position: usize) -> bool {
+        const PANDAS: [&str; 12] = [
+            "", "#N/A", "#NA", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null", "<NA>",
+        ];
+        let rows = &self.loaded.rows;
+        (0..rows.len())
+            .map(|r| rows.cell(r, position).trim())
+            .any(|c| crate::cells::is_missing(c) && !PANDAS.contains(&c))
     }
 
     /// The spreadsheet cell of the first data row of the file's column at
@@ -1447,6 +1465,24 @@ mod tests {
         // A pandas note, not the one for Excel cells.
         assert_eq!(python.note.as_deref(), Some("a time (pandas Timedelta)"));
         assert!(code(Target::Sql).code.is_none());
+    }
+
+    #[test]
+    fn missing_markers_pandas_does_not_know_are_read_as_missing() {
+        let l = crate::load_bytes("m.csv", b"a;b;c\n1;2;3\n2;-;\n4;1;5\n5;s/d;\n", None).unwrap();
+        let d = derived_on(&l, "a + b");
+        let code = export(&l, std::slice::from_ref(&d), Target::Python)[0]
+            .code
+            .clone()
+            .unwrap();
+        assert!(
+            code.contains("pd.to_numeric(df[\"b\"], errors=\"coerce\")"),
+            "{code}"
+        );
+        assert!(
+            code.contains("df[\"a\"]") && !code.contains("to_numeric(df[\"a\"]"),
+            "{code}"
+        );
     }
 
     #[test]
