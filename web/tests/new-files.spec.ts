@@ -651,7 +651,7 @@ test("month names in Catalan put a stock sheet in order", async ({ page }) => {
   const months = ["gener", "febrer", "març", "abril", "maig", "juny", "juliol", "agost", "setembre", "octubre", "novembre", "desembre"];
   let stock = 120;
   const rows = months.map((m, i) => {
-    const [inn, out] = [20 + ((i * 17) % 60), 10 + ((i * 23) % 70)];
+    const [inn, out] = [[35, 61, 22, 48, 77, 30, 52, 41, 69, 26, 58, 44][i], [74, 18, 55, 39, 81, 27, 63, 12, 46, 70, 33, 59][i]];
     const row = `${m} 2026;${stock};${inn};${out};${stock + inn - out}`;
     stock += inn - out;
     return row;
