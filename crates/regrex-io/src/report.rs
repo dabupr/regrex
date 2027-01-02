@@ -1512,6 +1512,9 @@ impl DerivedJson {
 /// library matches a formula of `price` and `qty` only when given those
 /// two, not every input the fit was offered.
 fn known_candidate(expr: &regrex_core::Expr, inputs: &[String], target: &str) -> Option<KnownJson> {
+    if picks_a_branch(expr) {
+        return None;
+    }
     let used = expr.vars();
     let names: Vec<String> = used.iter().map(|&v| inputs[v].clone()).collect();
     let candidate = |values: &[f64]| {
@@ -1592,11 +1595,26 @@ impl SheetFormula {
     }
 }
 
+/// Whether `e` takes the larger or smaller of two parts. The library is
+/// matched at a few points where one part is always the larger, so
+/// `max(hours * rate, 1.5 * rate * (hours - 13.33))` would be named
+/// "Gross pay (hours × rate)"; none of its formulas picks a branch (#605).
+fn picks_a_branch(e: &regrex_core::Expr) -> bool {
+    use regrex_core::expr::BinaryOp;
+    match e {
+        regrex_core::Expr::Binary(op, a, b) => {
+            matches!(op, BinaryOp::Max | BinaryOp::Min) || picks_a_branch(a) || picks_a_branch(b)
+        }
+        regrex_core::Expr::Unary(_, a) => picks_a_branch(a),
+        _ => false,
+    }
+}
+
 /// Looks up the formula of a derived column in the library.
 fn known_column(table: &Table, d: &DerivedColumn) -> Option<KnownJson> {
     // The library is matched on random real inputs, where `x div 100` looks
     // like `0.01 * x`; none of its formulas uses whole-number arithmetic.
-    if d.formula.has_integer_ops() {
+    if d.formula.has_integer_ops() || picks_a_branch(&d.formula) {
         return None;
     }
     let n = table.columns.len();

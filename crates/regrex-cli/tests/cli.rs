@@ -1111,6 +1111,26 @@ fn a_copy_in_other_units_is_named() {
 }
 
 #[test]
+fn overtime_pay_has_no_library_name() {
+    // max(hours * rate, ...) is not "Gross pay (hours × rate)" (#605).
+    let dir = std::env::temp_dir().join("regrex-overtime");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hours.csv");
+    let mut text = String::from("hours,rate,pay\n");
+    for i in 0..60u32 {
+        let h = f64::from([20, 30, 35, 38, 40, 42, 45, 48, 50][(i % 9) as usize]);
+        let r = [12.5, 15.0, 18.0, 22.0][(i * 7 % 4) as usize];
+        let p = r * h.min(40.0) + 1.5 * r * (h - 40.0).max(0.0);
+        text.push_str(&format!("{h},{r},{p:.2}\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let (ok, stdout, stderr) = regrex(&["scan", path.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("pay = max("), "{stdout}");
+    assert!(!stdout.contains("Gross pay"), "{stdout}");
+}
+
+#[test]
 fn fitted_constants_are_rounded_together() {
     // 0.9 * 42.95 = 38.655 rounds to 38.66: only -0.1 and 10 together
     // match that row, where the fit gave -0.10003 and 9.997 (#552).
