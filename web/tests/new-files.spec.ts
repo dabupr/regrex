@@ -615,3 +615,10 @@ test("a bill with decimal commas reads 12.000 kWh as twelve thousand", async ({ 
   await page.getByRole("button", { name: "Find derived columns" }).click();
   await expect(page.locator("#cards")).toContainText("Consum = Lectura actual - Lectura anterior", { timeout: 45_000 });
 });
+
+test("a CSV that starts with Excel's sep=; line", async ({ page }) => {
+  await page.goto("./");
+  await open(page, "sep.csv", "sep=;\r\nqty;price;total\r\n2;3,5;7\r\n4;1,25;5\r\n3;2;6\r\n5;4,1;20,5\r\n6;1,5;9\r\n7;2,5;17,5\r\n");
+  await expect(page.locator("#file-summary")).toContainText("6 rows, 3 numeric columns");
+  await expect(page.locator("#file-summary")).not.toContainText("above the header");
+});

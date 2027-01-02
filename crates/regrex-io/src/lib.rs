@@ -342,7 +342,7 @@ fn parse_bytes(
     } else {
         let text = decode_text(bytes);
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let above = header_line(text);
+        let above = header_line(sep_line(text).map_or(text, |(_, rest)| rest));
         let (header, rows) = parse_csv(text)?;
         let shape = Shape {
             above,
@@ -537,6 +537,19 @@ fn whitespace_table(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// Excel's first line naming the delimiter, `sep=;`, and the text after it.
+fn sep_line(text: &str) -> Option<(u8, &str)> {
+    let end = text.find('\n').unwrap_or(text.len());
+    let line = text[..end].trim_end_matches('\r').trim();
+    let d = line
+        .strip_prefix("sep=")
+        .or_else(|| line.strip_prefix("SEP="))?;
+    let &[b] = d.as_bytes() else {
+        return None;
+    };
+    Some((b, text.get(end + 1..).unwrap_or("")))
+}
+
 /// The delimiter a CSV header line uses: the most frequent of `|`, `;`,
 /// tab and `,` (a comma when none is there).
 fn delimiter_of(line: &str) -> u8 {
@@ -550,6 +563,11 @@ fn delimiter_of(line: &str) -> u8 {
 /// Parses CSV text, guessing the delimiter (`,`, `;`, tab or `|`) from the
 /// header line. Returns the header and the rows as text.
 pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
+    // `sep=;`, as Excel writes and reads it, names the delimiter.
+    let (text, named) = match sep_line(text) {
+        Some((d, rest)) => (rest, Some(d)),
+        None => (text, None),
+    };
     // Tables drawn with box characters (`│ a │ b │`, `║`, psql's unicode
     // style, tabulate's fancy grid): their bars are `|`.
     let boxed;
@@ -592,7 +610,7 @@ pub fn parse_csv(text: &str) -> Result<(Vec<String>, TextRows), LoadError> {
         None => text,
     };
     let first_line = csv_lines(text, 1).first().map_or("", |&(_, l)| l);
-    let delimiter = delimiter_of(first_line);
+    let delimiter = named.unwrap_or_else(|| delimiter_of(first_line));
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
@@ -1859,6 +1877,12 @@ mod tests {
 
     #[test]
     fn decimal_comma_is_detected_for_the_whole_file() {
+        // Excel's `sep=;` line names the delimiter and is no row.
+        let (header, rows) = parse_csv("sep=;\r\nqty;price\r\n2;3,5\r\n4;1,25\r\n").unwrap();
+        assert_eq!(header, ["qty", "price"]);
+        assert_eq!(rows.row(0).iter().collect::<Vec<_>>(), ["2", "3,5"]);
+        let (header, _) = parse_csv("sep=,\na,b;c\n1,2;3\n").unwrap();
+        assert_eq!(header, ["a", "b;c"]);
         let (header, rows) = parse_csv("x;y\n1,5;1,234\n2,25;2,000\n").unwrap();
         let loaded = build_table(header, rows, Vec::new());
         assert_eq!(loaded.table.columns[1], vec![1.234, 2.0]);
