@@ -47,3 +47,15 @@ test("a unit such as km/h is searched as words, not as a formula", async ({ page
   await page.locator("#q").fill("E=mc2");
   await expect(page.locator("#list article")).toHaveCount(1);
 });
+
+test("the library finds everyday words, and shows near matches rather than nothing", async ({ page }) => {
+  await page.goto("./library.html");
+  const titles = page.locator("#list article h2");
+  await page.locator("#q").fill("monthly mortgage payment");
+  await expect(titles.first()).toHaveText(/^Loan payment/);
+  await page.locator("#q").fill("L/100km");
+  await expect(titles).toContainText(["Fuel consumption per 100 km"]);
+  await page.locator("#q").fill("body mass index children");
+  await expect(page.locator("#count")).toHaveText(/^No formula has every word you typed\. \d+ have some of them:$/);
+  await expect(titles.first()).toHaveText("Body mass index");
+});

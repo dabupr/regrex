@@ -69,10 +69,19 @@ async function main() {
   const domains = new Map(lib.domains.map((d) => [d.id, d.name]));
   ui.domain.append(...lib.domains.map((d) => el("option", { value: d.id }, d.name)));
   const words = (s: string) => fold(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // Words of a search: "100km" is "100 km", and everyday names find the
+  // library's own word ("mortgage" finds the loan formulas).
+  const SAME: Record<string, string> = {
+    mortgage: "loan",
+    petrol: "fuel",
+    gasoline: "fuel",
+  };
+  const searched = (s: string) =>
+    words(s.replace(/(\p{L})(\p{N})|(\p{N})(\p{L})/gu, "$1$3 $2$4")).map((w) => SAME[w] ?? w);
   const cards = lib.formulas.map((f, order) => {
     const name = words(f.name);
     const all = new Set(
-      words([f.id, f.name, f.description ?? "", f.expression, f.domain, ...f.tags, f.output.name, ...f.variables.map((v) => v.name)].join(" ")),
+      words([f.id, f.name, f.description ?? "", f.expression, f.domain, f.source_title, ...f.tags, f.output.name, ...f.variables.map((v) => v.name)].join(" ")),
     );
     // "bmi" finds "Body mass index": the initials of the name, before any parenthesis.
     const initials = words(f.name.split("(")[0]).map((w) => w[0]).join("");
@@ -122,14 +131,32 @@ async function main() {
   const filter = () => {
     // A formula typed as such, "E=mc2" or "a^2 + b^2", is looked for in the formulas.
     const typed = /[=*/^+]/.test(ui.q.value) ? compact(ui.q.value) : "";
-    let shown = search(typed ? [] : words(ui.q.value), typed);
+    const query = searched(ui.q.value);
+    let shown = search(typed ? [] : query, typed);
     // "km/h" or "m/s" is a unit, not a formula: its words then.
-    if (typed && !shown.length) shown = search(words(ui.q.value), "");
+    if (typed && !shown.length) shown = search(query, "");
     shown.sort((a, b) => a.rank - b.rank || a.c.order - b.c.order);
+    // No formula has every word ("monthly mortgage payment"): those with the
+    // most of them, rather than nothing.
+    let some = false;
+    if (!shown.length && query.length > 1) {
+      for (let keep = query.length - 1; keep >= 1 && !shown.length; keep--) {
+        const byCount = new Map<(typeof cards)[number], number>();
+        for (const w of query)
+          for (const { c } of search([w], "")) byCount.set(c, (byCount.get(c) ?? 0) + 1);
+        shown = [...byCount]
+          .filter(([, n]) => n >= keep)
+          .sort((a, b) => b[1] - a[1] || a[0].order - b[0].order)
+          .map(([c], i) => ({ c, rank: i }));
+      }
+      some = shown.length > 0;
+    }
     matching = shown.map((s) => s.c);
     limit = PAGE;
     render();
-    ui.count.textContent = `${shown.length} of ${cards.length} formulas`;
+    ui.count.textContent = some
+      ? `No formula has every word you typed. ${shown.length} ${shown.length === 1 ? "has" : "have"} some of them:`
+      : `${shown.length} of ${cards.length} formulas`;
   };
   ui.q.addEventListener("input", filter);
   ui.domain.addEventListener("change", filter);

@@ -294,6 +294,7 @@ checks = [{ inputs = [1210, 0.1, 2], output = 1000 }]
 [[formula]]
 id = "loan_payment"
 name = "Loan payment (annuity, French amortisation)"
+description = "The fixed payment, such as the monthly payment of a mortgage, that pays back a loan with its interest in n equal payments."
 expr = "P * r / (1 - (1 + r)^(-n))"
 output = { symbol = "PMT", name = "payment per period", unit = "currency", aliases = ["payment", "instalment", "quota"] }
 variables = [
