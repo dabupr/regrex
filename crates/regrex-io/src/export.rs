@@ -1088,7 +1088,7 @@ impl Writer<'_> {
                             _ => operand(p, text),
                         })
                         .collect::<Result<Vec<_>, String>>()?;
-                    let each: Vec<String> = cmps
+                    let mut each: Vec<String> = cmps
                         .iter()
                         .enumerate()
                         .map(|(i, &c)| {
@@ -1099,6 +1099,24 @@ impl Writer<'_> {
                             }
                         })
                         .collect();
+                    // Excel reads an empty cell as 0, so `D2 < 16` holds
+                    // on a row with no age; the rule does not (#655).
+                    if self.target == Target::Excel && !text {
+                        let guards: Vec<String> = parts
+                            .iter()
+                            .zip(&codes)
+                            .filter_map(|(p, code)| match p {
+                                Operand::Column(c) if self.has_gaps(*c) && self.boolean(*c) => {
+                                    Some(format!("NOT(ISBLANK({code}))"))
+                                }
+                                Operand::Column(c) if self.has_gaps(*c) => {
+                                    Some(format!("ISNUMBER({code})"))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        each.splice(0..0, guards);
+                    }
                     Ok(both(each))
                 }
                 Atom::In(o, set, negated) => {
@@ -1169,6 +1187,11 @@ impl Writer<'_> {
             None => self.missing(),
         };
         Ok(self.cases(&cases, &otherwise))
+    }
+
+    /// Whether column `c` has empty cells.
+    fn has_gaps(&self, c: usize) -> bool {
+        self.table.columns[c].iter().any(|v| !v.is_finite())
     }
 
     /// Column `c`, a flag written as true and false, as it is in the file.
@@ -1604,6 +1627,48 @@ mod tests {
             code(Target::Sql)[1].contains("\"alone\" = TRUE"),
             "{:?}",
             code(Target::Sql)
+        );
+    }
+
+    #[test]
+    fn excel_rules_skip_empty_cells_as_the_rule_does() {
+        // who = child when age < 16; otherwise by sex, with ages missing
+        // (#655): Excel reads an empty age as 0, a child.
+        let mut text = String::from("age,sex,who\n");
+        for i in 0..60usize {
+            let age = (i * 7) % 60 + 1;
+            let sex = if i % 2 == 0 { "male" } else { "female" };
+            let who = match (age < 16, sex) {
+                (true, _) => "child",
+                (false, "male") => "man",
+                _ => "woman",
+            };
+            let age = if i % 9 == 0 {
+                String::new()
+            } else {
+                age.to_string()
+            };
+            text.push_str(&format!("{age},{sex},{who}\n"));
+        }
+        let loaded = crate::load_bytes("t.csv", text.as_bytes(), None).unwrap();
+        let rule = crate::report::RuleJson {
+            column: "who".into(),
+            rule: "child when age < 16; otherwise man when sex = male; woman when sex = female"
+                .into(),
+            inputs: Vec::new(),
+            matched_rows: 60,
+            checked_rows: 60,
+            wrong_count: 0,
+            wrong_rows: Vec::new(),
+            wrong: Vec::new(),
+        };
+        let code = export_rules(&loaded, &loaded.table, &[rule], Target::Excel)
+            .remove(0)
+            .code
+            .unwrap();
+        assert!(
+            code.starts_with("IF(AND(ISNUMBER(A2), A2 < 16), \"child\""),
+            "{code}"
         );
     }
 
