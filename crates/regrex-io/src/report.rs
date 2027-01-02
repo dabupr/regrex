@@ -1500,7 +1500,9 @@ fn fixed_amounts(table: &Table, d: &DerivedColumn) -> Vec<AmountJson> {
         .map(|(a, n)| (a as f64 / 1e6, n))
         .collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.total_cmp(&b.0)));
-    counts.retain(|&(_, n)| n >= 3);
+    // A miss of one unit of the last decimal is rounding, not a surcharge.
+    let step = table.decimals[d.target].map_or(0.0, |k| 10f64.powi(-(k as i32)));
+    counts.retain(|&(amount, n)| n >= 3 && amount.abs() > step * 1.000_001);
     counts.truncate(6);
     let covered: usize = counts.iter().map(|&(_, n)| n).sum();
     if covered * 5 < wrong.len() * 4 {
