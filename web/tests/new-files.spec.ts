@@ -556,3 +556,25 @@ test("own formula: SUM over a range of cells and an en dash for minus", async ({
   await page.getByRole("button", { name: "Check" }).click();
   await expect(page.locator("#own-result")).toContainText("all 10 rows");
 });
+
+test("own formula: a spreadsheet formula with times counts them in days, as the sheet does", async ({ page }) => {
+  await page.goto("./");
+  const rows = [
+    ["08:00", "16:30", 30],
+    ["09:15", "17:45", 45],
+    ["07:30", "15:00", 30],
+    ["08:45", "18:15", 60],
+    ["09:00", "17:00", 30],
+    ["08:30", "16:00", 45],
+  ].map(([s, e, b]) => {
+    const min = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+    return `${s},${e},${b},${(min(e as string) - min(s as string) - (b as number)) / 60}`;
+  });
+  await open(page, "shift.csv", `Start,End,Break,Hours\n${rows.join("\n")}\n`);
+  await page.getByText("Test your own formula").click();
+  await page.locator("#own-column").selectOption("Hours");
+  await page.locator("#own-formula").fill("=(B2-A2)*24-C2/60");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator("#own-result")).toContainText("counts dates and times in days");
+  await expect(page.locator("#own-result")).toContainText("all 6 rows");
+});

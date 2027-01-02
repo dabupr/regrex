@@ -685,9 +685,19 @@ async function checkOwnFormula() {
   }
   const names = state.info.columns.map((c) => c.name);
   const written = text;
-  text = fromSpreadsheet(text, names, cellColumns());
+  const found: { days?: boolean } = {};
+  const kinds = new Map(state.info.columns.map((c) => [c.name, c.read_as]));
+  text = fromSpreadsheet(text, names, cellColumns(), kinds, column, found);
   const readAs = text.replace(/\s+/g, "") !== written.replace(/\s+/g, "")
-    ? [el("p", { class: "own-note muted" }, "Read as ", el("code", {}, text), ".")]
+    ? [
+        el(
+          "p",
+          { class: "own-note muted" },
+          "Read as ",
+          el("code", {}, text),
+          found.days ? ". A spreadsheet counts dates and times in days, and Regrex in minutes (days for dates)." : ".",
+        ),
+      ]
     : [];
   showOwnError(null);
   ui.ownResult.replaceChildren(el("p", { class: "muted" }, "Checking…"));
@@ -733,7 +743,25 @@ function cellColumns(): Map<string, string> {
   return out;
 }
 
-function fromSpreadsheet(text: string, columns: string[], cells = new Map<string, string>()): string {
+/** How a spreadsheet counts a column read as `read_as`, in the engine's terms. */
+const SHEET_DAYS: Record<string, { cell: (name: string) => string; result: (expr: string) => string }> = {
+  // A time is a fraction of a day, and a date a day counted from 1899-12-30.
+  "times as minutes": { cell: (n) => `(${n} / 1440)`, result: (e) => `1440 * (${e})` },
+  "dates as days since 1970-01-01": { cell: (n) => `(${n} + 25569)`, result: (e) => `(${e}) - 25569` },
+  "dates and times as minutes since 1970-01-01": {
+    cell: (n) => `(${n} / 1440 + 25569)`,
+    result: (e) => `1440 * ((${e}) - 25569)`,
+  },
+};
+
+function fromSpreadsheet(
+  text: string,
+  columns: string[],
+  cells = new Map<string, string>(),
+  readAs = new Map<string, string | null>(),
+  target?: string,
+  found: { days?: boolean } = {},
+): string {
   const column = new Set(columns);
   let t = text.trim();
   const sheet = t.startsWith("=");
@@ -764,7 +792,11 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
   if (sheet && cells.size) {
     t = t.replace(/\$?\b([A-Z]{1,3})\$?\d+\b/g, (ref: string, letters: string) => {
       const name = cells.get(letters);
-      return name && !column.has(ref) ? keep(name) : ref;
+      if (!name || column.has(ref)) return ref;
+      // A spreadsheet counts times in days: `=(C2-B2)*24` is in hours.
+      const days = SHEET_DAYS[readAs.get(name) ?? ""];
+      if (days) found.days = true;
+      return days ? days.cell(keep(name)) : keep(name);
     });
   }
   t = t.replace(/[×·]/g, "*").replace(/÷/g, "/").replace(/[−–]/g, "-");
@@ -784,6 +816,8 @@ function fromSpreadsheet(text: string, columns: string[], cells = new Map<string
     .replace(/\bpi\s*\(\s*\)/g, String(Math.PI));
   const round = /^round\s*\((.*),\s*-?\d+\s*\)$/.exec(t);
   if (round) t = round[1].trim();
+  const days = found.days && target !== undefined ? SHEET_DAYS[readAs.get(target) ?? ""] : undefined;
+  if (days) t = days.result(t);
   return t.replace(/\u0000(\d+)\u0000/g, (_, i: string) => kept[Number(i)]);
 }
 
