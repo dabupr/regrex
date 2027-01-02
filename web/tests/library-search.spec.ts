@@ -55,6 +55,11 @@ test("the library finds everyday words, and shows near matches rather than nothi
   await expect(titles.first()).toHaveText(/^Loan payment/);
   await page.locator("#q").fill("L/100km");
   await expect(titles).toContainText(["Fuel consumption per 100 km"]);
+  // Spanish and Catalan words find the formula's English name.
+  await page.locator("#q").fill("interès compost");
+  await expect(titles.first()).toHaveText("Compound interest");
+  await page.locator("#q").fill("IVA");
+  await expect(titles.first()).toHaveText(/VAT/);
   await page.locator("#q").fill("body mass index children");
   await expect(page.locator("#count")).toHaveText(/^No formula has every word you typed\. \d+ have some of them:$/);
   await expect(titles.first()).toHaveText("Body mass index");
