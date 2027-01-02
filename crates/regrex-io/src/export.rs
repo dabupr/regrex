@@ -1059,8 +1059,8 @@ fn number(v: f64) -> String {
 /// `(396.83)` and `123.45-` are negative, currency signs, units and
 /// thousands separators are left out.
 const PY_NUMBER: &str = r#"def _number(column, decimal="."):
-    """Numbers written as text, as Regrex reads them: 21 %, $1,234.50, (396.83), 123.45-."""
-    text = column.astype(str).str.strip()
+    """Numbers written as text, as Regrex reads them: 21 %, $1,234.50, (396.83), 123.45-, 1,234[3]."""
+    text = column.astype(str).str.strip().str.replace(r"(\s*\[[^\]]{1,8}\])+$", "", regex=True)
     negative = text.str.match(r"^\(.*\)$") | text.str.startswith("-") | text.str.endswith("-")
     percent = text.str.endswith("%")
     digits = text.str.replace(r"[^0-9.,]", "", regex=True)

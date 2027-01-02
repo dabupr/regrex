@@ -973,6 +973,21 @@ pub fn parse_number_with(s: &str, comma_decimal: bool) -> Option<(f64, u32)> {
             return Some(plain);
         }
     }
+    // A footnote after the number, as tables copied from Wikipedia have
+    // them: `48,592,909[3]`, `10,467,366[a]`.
+    let mut s = s;
+    while let Some(rest) = s.strip_suffix(']') {
+        match rest.rfind('[') {
+            Some(i)
+                if (1..=8).contains(&(rest.len() - i - 1))
+                    && i > 0
+                    && !rest[i + 1..].contains('[') =>
+            {
+                s = rest[..i].trim_end();
+            }
+            _ => break,
+        }
+    }
     // The minus sign of typeset text (U+2212), as word processors and
     // web pages write it: −5%.
     let typeset;
@@ -1685,6 +1700,16 @@ mod tests {
         assert_eq!(parse_number_with("1,234", true), Some((1.234, 3)));
         // Among decimal commas a dot groups thousands: 12.000 is twelve thousand.
         assert_eq!(parse_number_with("12.000", true), Some((12000.0, 0)));
+        // Footnotes after a number, as in tables copied from Wikipedia.
+        assert_eq!(
+            parse_number_with("48,592,909[3]", false),
+            Some((48_592_909.0, 0))
+        );
+        assert_eq!(
+            parse_number_with("10,467,366 [a][4]", false),
+            Some((10_467_366.0, 0))
+        );
+        assert_eq!(parse_number_with("[3]", false), None);
         assert_eq!(parse_number_with("1.234.567", true), Some((1234567.0, 0)));
         assert_eq!(parse_number_with("12.000", false), Some((12.0, 3)));
         assert_eq!(parse_number_with("0.500", true), Some((0.5, 3)));
